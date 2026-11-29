@@ -5,9 +5,13 @@
 上游基线：WeKnora v0.9.1，归档 SHA-256 `183b0538d895b85906da030b8b62a93bd884cd1967d10bcb38020b549b3bc5cd`
 用途：作为下一步服务端功能裁剪和权限验收的路由基线；本文件不代表任何 API 已在 testkb 禁用。
 
+## 当前代码与运行态（2026-11-29）
+
+PR #263 的服务端 allowlist 和 PR #265 的升级并发保护均已进入 `main`，当前 main 为 `318c7fe4cf9a5e9bd4efb4652b18e31e578325f8`。固定 v0.9.1 发布 overlay 已设置 `WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin`，但 testkb 当前 active release 仍为 `a763d735c68f9e4224c33ca78ee59dafd2ea4099`，运行容器尚未启用该 profile。2026-11-29 只读回读：API/UI=200，users=1、system_admins=1、tenants=0、knowledge_bases=0；工作区升级守卫返回 `not_ready`。新建快照 `/var/backups/cnz-weknora/20261129T024914Z-a763d735c68f9e4224c33ca78ee59dafd2ea4099.1mocMf` 的 8 项 SHA-256 全部通过，快照发生在管理员注册后、创建工作区前。须由管理员先创建“中汽零部件”工作区，再对新状态备份并部署；当前运行态不能据此宣称 API allowlist 已生效。
+
 ## 结论
 
-目前 `0004-cnz-knowledge-workspace-profile.patch` 只约束前端菜单、页面路由和设置分区。上游 `internal/router/router.go` 仍注册整套 API；已登录用户可以绕过前端直接请求它们。所以下一阶段应在服务器路由层按中汽 profile 关闭无关能力，并通过直接 HTTP 请求验证拒绝结果。不能只靠前端隐藏来宣称功能已裁剪。
+历史基线（PR #263 合并前）：`0004-cnz-knowledge-workspace-profile.patch` 只约束前端菜单、页面路由和设置分区；当时上游 `internal/router/router.go` 仍注册整套 API，已登录用户可以绕过前端直接请求。PR #263 后增加了可选服务端 allowlist，但只有当发布代码实际部署且运行容器启用中汽 profile 后才生效。当前 testkb 尚未完成该部署，不能只靠源码或 Compose overlay 宣称线上已裁剪。
 
 在 API 客户端调用、系统设置依赖和身份路径未逐项核对之前，不应删除整个路由组。建议先采用显式路由 allowlist：默认关闭；中汽部署启用；未被列入 allowlist 的认证 API 返回 404/403；健康检查、登录/登出、OIDC、知识库、知识导入/管理、模型/解析设置、审计与系统管理按需开放。每一个放行路由都要有对应角色及租户权限检查。
 
@@ -59,7 +63,7 @@
 
 ## 当前实现状态
 
-2026-11-27，已合并的 PR #263 增加 `0008-cnz-server-feature-profile.patch`：仅当 `WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin` 时启用服务端路由 allowlist；空值保持上游兼容模式，未知值让服务启动失败。profile 拒绝 WeKnora 自助注册/邀请注册、自动开户、创建/删除租户、跨租户枚举、全租户配额操作及工作站目录/沙箱检测。testkb Compose overlay 已设置该 profile。allowlist 保留登录/OIDC 身份、租户成员、知识库与资料管理、无状态知识检索、模型/初始化/系统管理、文件与知识编辑辅助接口；通用聊天/Agent、自动化、MCP、沙箱、嵌入/IM、网页搜索、云功能等未列入开放集合。PR #263 已通过三项 CI 并合并至 main `1b0b2d4`；合并后只读回读 testkb 仍为旧 release `a763d735`，工作区就绪检查为 `not_ready`，所以该 profile 尚未部署。
+2026-11-29 代码与部署状态：PR #263 将 `0008-cnz-server-feature-profile.patch` 合并到 main，PR #265 又将工作区检查前的 CNZ app/bootstrap quiescence 与失败恢复合并；main=`318c7fe4cf9a5e9bd4efb4652b18e31e578325f8`。仅当 `WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin` 时启用服务端路由 allowlist；变量空值保持上游兼容，未知值使服务启动失败。profile 拒绝 WeKnora 自助注册/邀请注册、自动开户、创建/删除租户、跨租户枚举、全租户配额操作及工作站目录/沙箱检测。发布 overlay 包含该 profile，当前 testkb 运行容器仍是旧 release，不能认为限制已线上生效。allowlist 保留登录/OIDC 身份、租户成员、知识库与资料管理、无状态知识检索、模型/初始化/系统管理、文件与知识编辑辅助接口；通用聊天/Agent、自动化、MCP、沙箱、嵌入/IM、网页搜索、云功能等未列入开放集合。testkb 仍有 0 个工作区；管理员创建工作区并完成 Owner/Admin 归属后，需重新备份再部署并按真实运行态接口逐项验收。
 
 ## 平台密钥管理与工作区密钥管理（2026-11-27 逐接口跟进）
 

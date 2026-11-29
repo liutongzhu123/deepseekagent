@@ -4,17 +4,20 @@
 
 角色口径：以用户提供的需求表为准，中汽项目仅设 **新客户/小微客户、业务经理、系统管理员、技术部门** 四类角色。后文账号对比中的 reviewer/sales/viewer、owner/contributor 等是现有系统技术角色，不是拟新增的中汽角色。技术部门按人员开户并记录部门归属，不使用部门多人共用账号。此次修订只更新设计，尚未迁移运行中的账号或权限。
 
-## 当前交付状态（2026-11-27，PR #263 合并后）
+## 当前交付状态（2026-11-29，PR #263/#264/#265 合并后）
 
 本文保留 11 月 24 日原始核查及后续过程记录；现阶段开发基线为官方 **v0.9.1**，不是下文原始建议中的 v0.9.0。以下表格区分代码交付与目标环境验收。
 
 | 项目 | 已核实证据 | 尚待完成 |
 | --- | --- | --- |
-| 代码与 CI | [PR #263](https://github.com/liutongzhu123/deepseekagent/pull/263) 已合并；main=`1b0b2d4ca7a7157e27ddc872bfb2ef51df0ab500`；三项 CI 成功 | 合并不等于 testkb 已部署 |
-| 发布复现 | 已从该 main 重新打包；固定归档 6,441 文件校验、八补丁重放、源码指纹通过；包 SHA-256=`97c0a676c01401c67bff775f415cafe88c7c613975620d5b4337d426b6d68605` | 临时包仅供复核；部署器仍须从当时干净且匹配远端的 main 重建，不能绕过部署检查 |
-| testkb 运行 | 合并后只读回读仍为 release `a763d735c68f9e4224c33ca78ee59dafd2ea4099`；工作区检查 `not_ready`；yunan-persist 五项健康 | 指定管理员完成中汽工作区及 Owner/Admin 成员初始化后，生成新快照，再升级 app |
+| 代码与 CI | [PR #263](https://github.com/liutongzhu123/deepseekagent/pull/263)、[#264](https://github.com/liutongzhu123/deepseekagent/pull/264)、[#265](https://github.com/liutongzhu123/deepseekagent/pull/265) 已合并；main=`318c7fe4cf9a5e9bd4efb4652b18e31e578325f8`；各 PR 检查通过 | 合并不等于 testkb 已部署 |
+| 发布复现 | #263 的固定归档 6,441 文件校验、八补丁重放和源码指纹通过；此前复核包 SHA-256=`97c0a676c01401c67bff775f415cafe88c7c613975620d5b4337d426b6d68605` | 临时包仅供复核；部署器须从匹配远端的干净 main 重建 |
+| testkb 运行 | 2026-11-29 active release 仍为 `a763d735c68f9e4224c33ca78ee59dafd2ea4099`；users=1、system_admins=1、tenants=0、knowledge_bases=0；API/UI=200；yunan-persist 五项健康 | 管理员先创建“中汽零部件”工作区并有有效 Owner/Admin 成员，再备份并部署功能档 |
+| 备份 | CNZ-only 快照 `/var/backups/cnz-weknora/20261129T024914Z-a763d735c68f9e4224c33ca78ee59dafd2ea4099.1mocMf`，目录 0700，8 项 SHA-256 均通过 | 快照先于工作区创建；部署前必须在工作区就绪后重新备份 |
 | 知识与业务联调 | 已有明确标记的合成资料与 22 条问答集；本轮未导入客户资料 | 上传/解析/索引、真实 WeKnora 检索引用、四角色及跨项目拒绝、资料删除验收 |
 | 身份与恢复 | 本地合成 OIDC 和服务端限制定向检查通过；Redis 8→2 已分类为心跳到期 | 可信 IdP/双 RP 配置、显式账号绑定、同浏览器联跳/退出、持久数据及整栈冷恢复验收 |
+
+2026-11-29 管理员账号注册已完成，但 Web 工作区尚未建立；只读门禁仍为 `not_ready`，所以没有部署新 profile。部署升级器现会在最终就绪检查前停止 CNZ app/bootstrap，并在失败时恢复本轮停止的服务，以关闭并发修改窗口。当前只等待管理员通过 testkb Web UI 建立唯一工作区；成功后生成新快照再升级。
 
 GitHub CLI 已用放开网络限制的只读检查确认登录有效。沙箱内网络失败曾被误判成凭据失效；不应因此要求用户反复重新登录。账号密码、keyring 内容和服务密钥不进入代码或报告。
 
