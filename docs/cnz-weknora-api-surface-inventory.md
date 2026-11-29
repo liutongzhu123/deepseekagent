@@ -79,3 +79,9 @@ PR #263 的服务端 allowlist 和 PR #265 的升级并发保护均已进入 `ma
 ## 证据边界
 
 此清单基于固定 v0.9.1 源码的 `internal/router/router.go` 与路由注册函数静态检查，代码图谱检查亦覆盖 52 个 router Go 文件（925 个节点、2,506 条边）。它不是运行态 endpoint 清单，不证明角色权限已符合业务，也没有在 testkb 执行任何请求或修改线上配置。当前活动版本与管理员账号状态另见 `docs/BACKLOG.yaml` 的 `KB_IDENTITY_STACK` 续记。
+
+### 2026-11-29 testkb 匿名路由探测
+
+通过 SSH 对 app loopback 端口 `39301` 只读探测，当前 active release 为 `a763d735c68f9e4224c33ca78ee59dafd2ea4099`，容器环境变量 `WEKNORA_FEATURE_PROFILE` 未设置。未携带 Authorization 的 `GET /api/v1/system/admin/users` 返回 401，符合路由开放后由认证中间件拒绝匿名访问；同样未携带凭据的 `GET /api/v1/system/admin/api-keys` 与空 JSON `POST /api/v1/agent-chat/cnz-probe` 也返回 401。后两条在 `cnz-knowledge-admin` profile 下应由全局 allowlist 在认证前返回 404，因此本次运行态结果确认该 profile 尚未启用。POST 请求在认证中间件处终止，没有创建会话或触发业务处理；未修改配置、账号、数据库或资料。
+
+该探测只确认 profile 开关与路由 guard 的线上状态，不验证有效用户、管理员/Owner 角色、租户隔离或知识库权限。工作区创建并完成成员归属、重新备份、部署带 allowlist 的版本后，仍须使用有效测试账号复测 404/401 区分及四角色权限矩阵。
