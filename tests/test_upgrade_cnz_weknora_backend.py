@@ -398,12 +398,17 @@ def test_workspace_guard_is_read_only_and_rechecked_before_app_replacement():
     checks = [i for i in range(len(script)) if script.startswith('\nrequire_cnz_workspace\n', i)]
     assert len(checks) == 2
     assert script.index('flock -n 9') < checks[0] < script.index('compose_new build app')
-    assert script.index('compose_new build app') < checks[1] < script.index('phase=app_replace')
+    assert script.index('compose_new build app') < script.index('phase=workspace_quiesce')
+    assert script.index('phase=workspace_quiesce') < script.index('docker stop --time 60 cnz-weknora-app') < checks[1]
+    assert script.index('docker stop --time 60 cnz-weknora-bootstrap') < checks[1]
+    assert checks[1] < script.index('phase=app_replace')
 
 
 @pytest.mark.parametrize('replacement_started', [0, 1])
+@pytest.mark.parametrize('app_quiescence_started', [0, 1])
+@pytest.mark.parametrize('bootstrap_quiescence_started', [0, 1])
 @pytest.mark.parametrize('bootstrap_present', [0, 1])
-def test_rollback_does_not_restart_app_when_workspace_check_fails_before_replacement(replacement_started, bootstrap_present):
+def test_rollback_restores_quiesced_app_and_bootstrap_after_workspace_gate_failure(replacement_started, app_quiescence_started, bootstrap_quiescence_started, bootstrap_present):
     script = upgrade.UPGRADE
     rollback = script[script.index('rollback() {'):script.index('\ntrap rollback EXIT')]
     # Exercise the actual rollback function with every external operation mocked.
@@ -412,6 +417,8 @@ phase=app_build; switch_started=1
 old_image=synthetic; runtime_profile=old; bootstrap_present="$CNZ_TEST_BOOTSTRAP"
 old_active=/synthetic/old; new_project=/synthetic/new; root=/synthetic; sha=synthetic
 app_replace_started="$CNZ_TEST_REPLACED"
+app_quiesce_started="$CNZ_TEST_QUIESCED"
+bootstrap_quiesce_started="$CNZ_TEST_BOOTSTRAP_QUIESCED"
 docker() { echo IMAGE_TAG_RESTORED; }
 compose_old() { echo APP_RECREATED; }
 wait_app() { echo APP_WAITED; }
@@ -420,10 +427,16 @@ wait_bootstrap() { echo BOOTSTRAP_WAITED; }
 readlink() { echo /synthetic/old; }
 ''' + rollback + '\ntrap rollback EXIT\nexit 35\n'
     result = subprocess.run(['bash', '-c', harness], capture_output=True, text=True,
-                            env={**os.environ, 'CNZ_TEST_REPLACED': str(replacement_started), 'CNZ_TEST_BOOTSTRAP': str(bootstrap_present)})
+                            env={**os.environ,
+                                 'CNZ_TEST_REPLACED': str(replacement_started),
+                                 'CNZ_TEST_QUIESCED': str(app_quiescence_started),
+                                 'CNZ_TEST_BOOTSTRAP_QUIESCED': str(bootstrap_quiescence_started),
+                                 'CNZ_TEST_BOOTSTRAP': str(bootstrap_present)})
     assert result.returncode == 35
     assert 'IMAGE_TAG_RESTORED' in result.stdout
-    assert ('APP_RECREATED' in result.stdout) == bool(replacement_started)
-    assert ('APP_WAITED' in result.stdout) == bool(replacement_started)
-    assert ('BOOTSTRAP_RECREATED' in result.stdout) == bool(replacement_started and bootstrap_present)
-    assert ('BOOTSTRAP_WAITED' in result.stdout) == bool(replacement_started and bootstrap_present)
+    restore_app = bool(replacement_started or app_quiescence_started)
+    restore_bootstrap = bool(bootstrap_present and (replacement_started or bootstrap_quiescence_started))
+    assert ('APP_RECREATED' in result.stdout) == restore_app
+    assert ('APP_WAITED' in result.stdout) == restore_app
+    assert ('BOOTSTRAP_RECREATED' in result.stdout) == restore_bootstrap
+    assert ('BOOTSTRAP_WAITED' in result.stdout) == restore_bootstrap

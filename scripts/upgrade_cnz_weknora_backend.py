@@ -10,8 +10,10 @@ F5 app build or health failure: restore the previous app image and runtime Compo
 F6 post-start schema, sibling container, volume, API/UI, or isolation mismatch: rollback app.
 F7 missing completion markers: report failure instead of claiming deployment.
 F8 zero/multiple workspaces or no active system-admin owner/admin membership: refuse profile upgrade.
-F9 workspace query errors/malformed output: fail closed; recheck under lock and before app replacement.
-F10 failure before app replacement: restore image tag without recreating the running app.
+F9 workspace query errors/malformed output: fail closed; recheck under lock and after app writers are stopped.
+F10 failure before app replacement: restore the image tag; restart only CNZ services stopped in this run.
+F11 workspace can change between the final query and app replacement: stop the main/bootstrap writers,
+    query again, and restart the prior release if quiescence or the final guard fails.
 """
 from __future__ import annotations
 import argparse, hashlib, importlib.util, json, re, shlex, subprocess, sys, tarfile, tempfile
@@ -274,18 +276,19 @@ if docker image inspect "$rollback_tag" >/dev/null 2>&1; then
  test "$(docker image inspect -f '{{.Id}}' "$rollback_tag")" = "$old_image"
 else docker image tag "$old_image" "$rollback_tag"; fi
 phase=app_build; switch_started=1; app_replace_started=0
+app_quiesce_started=0; bootstrap_quiesce_started=0
 rollback() {
  code=$?; trap - EXIT; set +e
  if [ "$code" -ne 0 ]; then echo "BACKEND_UPGRADE_FAILED_PHASE=$phase"; fi
  if [ "$code" -ne 0 ] && [ "$switch_started" -eq 1 ]; then
   docker image tag "$old_image" cnz-weknora-app:dev || { echo BACKEND_ROLLBACK_IMAGE_TAG_FAILED; exit 90; }
-  if [ "$app_replace_started" -eq 1 ]; then
+  if [ "$app_replace_started" -eq 1 ] || [ "$app_quiesce_started" -eq 1 ]; then
   compose_old up -d --no-deps app || { echo BACKEND_ROLLBACK_RECREATE_FAILED; exit 90; }
   wait_app "$old_image" "$runtime_profile" || { echo BACKEND_ROLLBACK_HEALTH_FAILED; exit 90; }
-  if [ "$bootstrap_present" = 1 ]; then
+  fi
+  if [ "$bootstrap_present" = 1 ] && { [ "$app_replace_started" -eq 1 ] || [ "$bootstrap_quiesce_started" -eq 1 ]; }; then
    compose_bootstrap_old up -d --no-deps --no-build bootstrap-app || { echo BACKEND_ROLLBACK_BOOTSTRAP_RECREATE_FAILED; exit 90; }
    wait_bootstrap "$old_image" || { echo BACKEND_ROLLBACK_BOOTSTRAP_HEALTH_FAILED; exit 90; }
-  fi
   fi
   current_active="$(readlink -f "$root/active-release" 2>/dev/null || true)"
   if [ "$current_active" = "$new_project" ]; then
@@ -306,6 +309,13 @@ fi
 compose_new build app
 new_image="$(docker image inspect -f '{{.Id}}' cnz-weknora-app:dev)"
 test -n "$new_image" && test "$new_image" != "$old_image"
+phase=workspace_quiesce
+if [ "$bootstrap_present" = 1 ]; then
+ bootstrap_quiesce_started=1
+ docker stop --time 60 cnz-weknora-bootstrap >/dev/null
+fi
+app_quiesce_started=1
+docker stop --time 60 cnz-weknora-app >/dev/null
 require_cnz_workspace
 phase=app_replace; app_replace_started=1
 compose_new up -d --no-deps app
