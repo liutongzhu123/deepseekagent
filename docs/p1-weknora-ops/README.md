@@ -3,6 +3,8 @@
 > 状态：发布幂等/元数据对齐、运营脚本、22 条问答评测集与本地基线已完成；
 > 服务器上的知识库清理、摘要模型配置和生产评测需要 WeKnora 管理权限，尚未执行（见 §7）。
 
+2026-11-29 testkb 门禁状态：首位系统管理员已注册；当前只有 1 个管理员、0 个工作区、0 个知识库。CNZ app 尚未启用 `cnz-knowledge-admin` profile，因为 profile 会禁止后续创建工作区。管理员须先在 [testkb](https://testkb.yunanht.com/login) 登录并创建“中汽零部件”工作区；部署前再生成 CNZ-only 快照，然后按 `KB_IDENTITY_STACK` 升级器执行部署。部署前守卫会验证唯一活动工作区与有效 Owner/Admin 成员关系，并在停用 CNZ app/bootstrap 后复查；不满足条件时恢复本轮停止的服务。当前合成评测集尚未上传，不含客户资料。
+
 ## 1. 目标与范围
 
 WeKnora 是 P0 的唯一知识底座。本轮处理计划中的四件事：
