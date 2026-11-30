@@ -60,7 +60,8 @@ EMPTY_BOOTSTRAP_QUERY = """SELECT CASE WHEN
   ((SELECT count(*) FROM public.tenants) = 0
    AND (SELECT count(*) FROM public.storage_backends) = 0 AND EXISTS (
    SELECT 1 FROM public.users u WHERE u.deleted_at IS NULL AND u.is_active
-     AND u.is_system_admin AND u.tenant_id = 0 AND NOT u.can_access_all_tenants
+     AND u.is_system_admin AND (u.tenant_id IS NULL OR u.tenant_id = 0)
+     AND NOT u.can_access_all_tenants
      AND lower(u.email) = lower(:'bootstrap_email')
   ))
   OR
@@ -75,7 +76,8 @@ EMPTY_BOOTSTRAP_QUERY = """SELECT CASE WHEN
         AND sb.status = 'active' AND sb.deleted_at IS NULL
      )
      AND u.deleted_at IS NULL AND u.is_active AND u.is_system_admin
-     AND u.tenant_id IN (0, t.id) AND NOT u.can_access_all_tenants
+     AND (u.tenant_id IS NULL OR u.tenant_id IN (0, t.id))
+     AND NOT u.can_access_all_tenants
      AND NOT EXISTS (
       SELECT 1 FROM public.tenant_members m
       WHERE m.tenant_id = t.id AND m.user_id = u.id AND m.deleted_at IS NULL
