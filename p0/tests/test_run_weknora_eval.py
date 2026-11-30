@@ -1,6 +1,25 @@
+import json
+from pathlib import Path
+
 import pytest
 
 from scripts import run_weknora_eval as evaluator
+
+
+def test_demo_hit_cases_pin_complete_citation_metadata():
+    path = Path(__file__).resolve().parents[1] / "eval" / "weknora_qa.demo.json"
+    dataset = json.loads(path.read_text(encoding="utf-8"))
+    hits = [case for case in dataset["cases"] if case["expect"] == "hit"]
+
+    assert len(hits) == 14
+    assert all(
+        case.get("expected_kind") in {"requirement", "method"}
+        and case.get("expected_item_name")
+        and isinstance(case.get("expected_page"), int)
+        for case in hits
+    )
+    method_case = next(case for case in hits if case["id"] == "q14")
+    assert (method_case["expected_kind"], method_case["expected_page"]) == ("method", 3)
 
 
 def _dataset():
@@ -14,19 +33,112 @@ def _dataset():
                 "expect": "hit",
                 "standard_no": "Q/DEMO 001-2026",
                 "clause": "5.1",
+                "expected_kind": "requirement",
+                "expected_item_name": "外观检查",
+                "expected_page": 2,
                 "tag": "direct",
             }
         ],
     }
 
 
-def _answer(mode):
+def _answer(mode, citation=None):
     return {
         "found": True,
         "answer": "合成答案",
-        "citations": [{"standard_no": "Q/DEMO 001-2026", "clause": "5.1"}],
+        "citations": [citation or {
+            "standard_no": "Q/DEMO 001-2026",
+            "clause": "5.1",
+            "kind": "requirement",
+            "item_name": "外观检查",
+            "page": 2,
+        }],
         "retrieval": {"mode": mode, "top_score": 0.8},
     }
+
+
+@pytest.mark.parametrize(
+    "wrong_field,citation",
+    [
+        ("kind", {"kind": "method", "item_name": "外观检查", "page": 2}),
+        ("item_name", {"kind": "requirement", "item_name": "密封性能", "page": 2}),
+        ("page", {"kind": "requirement", "item_name": "外观检查", "page": 3}),
+        ("missing_metadata", {"kind": "requirement", "page": 2}),
+    ],
+)
+def test_supplied_citation_metadata_must_match(monkeypatch, wrong_field, citation):
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    monkeypatch.setattr(
+        evaluator.standard_qa,
+        "answer",
+        lambda *args, **kwargs: _answer(
+            "weknora",
+            {"standard_no": "Q/DEMO 001-2026", "clause": "5.1", **citation},
+        ),
+    )
+
+    report = evaluator.evaluate(_dataset(), mode="weknora")
+
+    assert report["results"][0]["citation_ok"] is False, wrong_field
+    assert report["hit"]["ok"] == 0
+
+
+def test_one_fully_matching_citation_is_enough(monkeypatch):
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    answer = _answer("weknora")
+    answer["citations"].insert(0, {
+        "standard_no": "Q/DEMO 001-2026",
+        "clause": "5.1",
+        "kind": "method",
+        "item_name": "外观检查",
+        "page": 3,
+    })
+    monkeypatch.setattr(evaluator.standard_qa, "answer", lambda *args, **kwargs: answer)
+
+    report = evaluator.evaluate(_dataset(), mode="weknora")
+
+    assert report["results"][0]["citation_ok"] is True
+
+
+def test_method_citation_passes_when_method_is_expected(monkeypatch):
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    dataset = _dataset()
+    dataset["cases"][0].update(
+        clause="5.3",
+        expected_kind="method",
+        expected_item_name="阻燃性能",
+        expected_page=3,
+    )
+    answer = _answer(
+        "weknora",
+        {
+            "standard_no": "Q/DEMO 001-2026",
+            "clause": "5.3",
+            "kind": "method",
+            "item_name": "阻燃性能",
+            "page": 3,
+        },
+    )
+    monkeypatch.setattr(evaluator.standard_qa, "answer", lambda *args, **kwargs: answer)
+
+    report = evaluator.evaluate(dataset, mode="weknora")
+
+    assert report["results"][0]["citation_ok"] is True
+    assert report["hit"]["ok"] == 1
+
+
+def test_legacy_cases_keep_standard_clause_contract(monkeypatch):
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    dataset = _dataset()
+    case = dataset["cases"][0]
+    for key in ("expected_kind", "expected_item_name", "expected_page"):
+        case.pop(key)
+    answer = _answer("weknora", {"standard_no": "Q/DEMO 001-2026", "clause": "5.1"})
+    monkeypatch.setattr(evaluator.standard_qa, "answer", lambda *args, **kwargs: answer)
+
+    report = evaluator.evaluate(dataset, mode="weknora")
+
+    assert report["results"][0]["ok"] is True
 
 
 def test_explicit_weknora_mode_requires_configuration(monkeypatch):

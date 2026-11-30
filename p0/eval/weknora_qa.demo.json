@@ -162,6 +162,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.1",
+   "expected_kind": "requirement",
+   "expected_item_name": "外观检查",
+   "expected_page": 2,
    "tag": "direct"
   },
   {
@@ -170,6 +173,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.2",
+   "expected_kind": "requirement",
+   "expected_item_name": "密封性能",
+   "expected_page": 2,
    "tag": "direct"
   },
   {
@@ -178,6 +184,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.3",
+   "expected_kind": "requirement",
+   "expected_item_name": "阻燃性能",
+   "expected_page": 2,
    "tag": "direct"
   },
   {
@@ -186,6 +195,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.4",
+   "expected_kind": "requirement",
+   "expected_item_name": "耐化学试剂",
+   "expected_page": 2,
    "tag": "direct"
   },
   {
@@ -194,6 +206,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.5",
+   "expected_kind": "requirement",
+   "expected_item_name": "雾化性能",
+   "expected_page": 2,
    "tag": "direct"
   },
   {
@@ -202,6 +217,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.6",
+   "expected_kind": "requirement",
+   "expected_item_name": "插接器插拔力",
+   "expected_page": 2,
    "tag": "direct"
   },
   {
@@ -210,6 +228,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.1",
+   "expected_kind": "requirement",
+   "expected_item_name": "外观检查",
+   "expected_page": 2,
    "tag": "paraphrase"
   },
   {
@@ -218,6 +239,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.2",
+   "expected_kind": "requirement",
+   "expected_item_name": "密封性能",
+   "expected_page": 2,
    "tag": "paraphrase"
   },
   {
@@ -226,6 +250,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.3",
+   "expected_kind": "requirement",
+   "expected_item_name": "阻燃性能",
+   "expected_page": 2,
    "tag": "paraphrase"
   },
   {
@@ -234,6 +261,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.4",
+   "expected_kind": "requirement",
+   "expected_item_name": "耐化学试剂",
+   "expected_page": 2,
    "tag": "paraphrase"
   },
   {
@@ -242,6 +272,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.5",
+   "expected_kind": "requirement",
+   "expected_item_name": "雾化性能",
+   "expected_page": 2,
    "tag": "paraphrase"
   },
   {
@@ -250,6 +283,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.6",
+   "expected_kind": "requirement",
+   "expected_item_name": "插接器插拔力",
+   "expected_page": 2,
    "tag": "paraphrase"
   },
   {
@@ -258,6 +294,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.2",
+   "expected_kind": "requirement",
+   "expected_item_name": "密封性能",
+   "expected_page": 2,
    "tag": "paraphrase"
   },
   {
@@ -266,6 +305,9 @@
    "expect": "hit",
    "standard_no": "Q/DEMO 001-2026",
    "clause": "5.3",
+   "expected_kind": "method",
+   "expected_item_name": "阻燃性能",
+   "expected_page": 3,
    "tag": "paraphrase"
   },
   {

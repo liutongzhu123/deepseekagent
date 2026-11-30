@@ -8,7 +8,9 @@ Dataset shape (JSON)::
       "kbs": [ ... published kb documents ... ],   # optional with --from-store
       "cases": [
         {"id":"q01","question":"...","expect":"hit",
-         "standard_no":"Q/DEMO 001-2026","clause":"5.1","tag":"direct"},
+         "standard_no":"Q/DEMO 001-2026","clause":"5.1",
+         "expected_kind":"requirement","expected_item_name":"外观检查",
+         "expected_page":2,"tag":"direct"},
         {"id":"q02","question":"...","expect":"refuse","tag":"out_of_kb"}
       ]
     }
@@ -44,7 +46,16 @@ def _percentile(values: list[float], percent: float) -> float:
     return ordered[index]
 
 
-def _citation_matches(citations: list[dict], expected_no: str, expected_clause: str) -> bool:
+def _citation_matches(
+    citations: list[dict],
+    expected_no: str,
+    expected_clause: str,
+    expected_kind: str | None = None,
+    expected_item_name: str | None = None,
+    expected_page: int | str | None = None,
+) -> bool:
+    # F3: when a dataset names citation metadata, missing metadata fails closed;
+    # do not let a same-clause citation of the wrong kind/page pass.
     for citation in citations:
         if expected_no and str(citation.get("standard_no") or "").strip() != expected_no:
             continue
@@ -52,6 +63,15 @@ def _citation_matches(citations: list[dict], expected_no: str, expected_clause: 
         if expected_clause and not (
             clause == expected_clause or clause.startswith(expected_clause + ".")
         ):
+            continue
+        actual_kind = str(citation.get("kind") or "").strip().lower()
+        if expected_kind is not None and actual_kind != expected_kind:
+            continue
+        actual_item = str(citation.get("item_name") or "").strip()
+        if expected_item_name is not None and actual_item != expected_item_name:
+            continue
+        actual_page = str(citation.get("page") or "").strip()
+        if expected_page is not None and actual_page != str(expected_page):
             continue
         return True
     return False
@@ -108,11 +128,32 @@ def evaluate(dataset: dict, *, mode: str = "auto", from_store: bool = False) -> 
         citations = answer.get("citations") or []
         expected_no = str(case.get("standard_no") or "").strip()
         expected_clause = str(case.get("clause") or "").strip()
+        # F1: older evaluation cases may omit the optional citation fields;
+        # retain their standard/clause-only contract. F2: evaluate every
+        # supplied field together, and accept any one citation matching all.
+        expected_kind = (
+            str(case["expected_kind"]).strip().lower()
+            if case.get("expected_kind") is not None
+            else None
+        )
+        expected_item_name = (
+            str(case["expected_item_name"]).strip()
+            if case.get("expected_item_name") is not None
+            else None
+        )
+        expected_page = case.get("expected_page")
         if expected == "refuse":
             ok = not found and not error
             citation_ok = not citations
         else:
-            citation_ok = found and _citation_matches(citations, expected_no, expected_clause)
+            citation_ok = found and _citation_matches(
+                citations,
+                expected_no,
+                expected_clause,
+                expected_kind,
+                expected_item_name,
+                expected_page,
+            )
             ok = citation_ok and not error
         results.append(
             {
@@ -122,6 +163,9 @@ def evaluate(dataset: dict, *, mode: str = "auto", from_store: bool = False) -> 
                 "tag": case.get("tag", ""),
                 "expected_standard_no": expected_no,
                 "expected_clause": expected_clause,
+                "expected_kind": expected_kind,
+                "expected_item_name": expected_item_name,
+                "expected_page": expected_page,
                 "found": found,
                 "ok": ok,
                 "citation_ok": citation_ok,
