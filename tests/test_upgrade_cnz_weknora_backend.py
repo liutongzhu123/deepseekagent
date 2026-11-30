@@ -163,7 +163,7 @@ def test_bootstrap_state_guard_fails_closed(reply, expected_state, code, allowed
     function = script[start:end]
     harness = '''set -eu
 docker() { printf '%s' "$CNZ_TEST_REPLY"; return "$CNZ_TEST_CODE"; }
-''' + function + f'\nrequire_bootstrap_state admin@example.test {expected_state}\necho BOOTSTRAP_ALLOWED\n'
+''' + upgrade.BOOTSTRAP_STATE_GUARD + function + f'\nrequire_bootstrap_state admin@example.test {expected_state}\necho BOOTSTRAP_ALLOWED\n'
     result = subprocess.run(['bash', '-c', harness], capture_output=True, text=True,
                             env={**os.environ, 'CNZ_TEST_REPLY': reply, 'CNZ_TEST_CODE': str(code)})
     assert (result.returncode == 0) == allowed
