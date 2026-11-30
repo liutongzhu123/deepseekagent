@@ -20,6 +20,9 @@ SPEC.loader.exec_module(upgrade)
 
 
 def test_preflight_requires_valid_snapshot_and_pinned_runtime_state():
+    assert "(SELECT count(*) FROM public.tenants) = 1" in upgrade.WORKSPACE_QUERY
+    assert "t.name = '中汽零部件'" in upgrade.WORKSPACE_QUERY
+    assert "NOT u.can_access_all_tenants" in upgrade.WORKSPACE_QUERY
     for required in (
         "sha256sum -c SHA256SUMS", "active_source_sha=$active_sha",
         "runtime_source_sha=$runtime_sha", "database_schema=138|f",
@@ -28,12 +31,12 @@ def test_preflight_requires_valid_snapshot_and_pinned_runtime_state():
         "127.0.0.1:39301/health", "127.0.0.1:18082/", "DEPLOYED_FROM_CODE", "DEPLOYED_FROM_MAIN",
         "realpath -e -- \"$backup\"",
         "cnz-weknora_data-files", "cnz-weknora_WeKnora-network",
-        "BOOTSTRAP_PRESENT=%s", "cnz-weknora-bootstrap", "127.0.0.1:39302",
-        "bootstrap_source_sha=$bootstrap_source_sha", "bootstrap_config_sha256=",
-        "registration_mode\")==\"self_serve\"",
-        "BACKEND_BOOTSTRAP_PROFILE_MUST_BE_ABSENT",
+        "cnz-weknora-bootstrap", "BACKEND_PERSISTENT_BOOTSTRAP_CONTAINER_FORBIDDEN",
+        "WORKSPACE_STATE=", "bootstrap_required", "bootstrap_resume_required", "BACKEND_BOOTSTRAP_EMPTY_STATE_REJECTED",
+        "BACKEND_PERSISTENT_BOOTSTRAP_CONTAINER_FORBIDDEN",
     ):
         assert required in upgrade.PREFLIGHT
+    assert "WORKSPACE_BOOTSTRAP_CREATED=" in upgrade.UPGRADE
 
 
 def test_preflight_docker_go_templates_use_literal_double_quotes():
@@ -54,15 +57,20 @@ def test_upgrade_builds_and_replaces_only_app_with_rollback():
     assert "compose_new build app" in script
     assert "compose_new up -d --no-deps app" in script
     assert "compose_old up -d --no-deps app" in script
-    assert "compose_bootstrap_new up -d --no-deps --no-build bootstrap-app" in script
-    assert "compose_bootstrap_old up -d --no-deps --no-build bootstrap-app" in script
-    assert "wait_bootstrap \"$new_image\"" in script
-    assert "len(p)==1" in script
+    assert "compose_bootstrap_new run --rm --no-deps bootstrap-app" in script
+    assert "WEKNORA_BOOTSTRAP_TENANT_NAME='中汽零部件'" in script
+    assert "WORKSPACE_BOOTSTRAP_CREATED=1" in script
+    assert 's.get("container_name") is None and s["restart"]=="no"' in script
+    assert 's.get("ports",[])==[]' in script
+    assert 'assert s.get("container_name") is None' in script
     assert script.index("compose_new build app") < script.index("phase=app_replace") < script.index("compose_new up -d --no-deps app")
     assert "BACKEND_ROLLBACK_OK_NON_APP_CONTAINERS_UNTOUCHED" in script
     assert "BACKEND_ROLLBACK_POINTER_VERIFY_FAILED" in script
     assert "BACKEND_ACTIVE_POINTER_CHANGED" in script
     assert "flock -n 9" in script
+    assert "trap 'exit 129' HUP" in script
+    assert "trap 'exit 130' INT" in script
+    assert "trap 'exit 143' TERM" in script
     assert 'exec 9>"$root/.deploy.lock"' in script
     assert 'assert not definition.get("external",False)' in script
     assert 'assert not definition.get("driver_opts")' in script
@@ -73,15 +81,78 @@ def test_upgrade_builds_and_replaces_only_app_with_rollback():
     assert 'set(c["networks"])=={"WeKnora-network"}' in script
 
 
-def test_bootstrap_from_active_release_is_upgraded_and_rollback_restores_that_release():
+def test_bootstrap_is_transient_and_persistent_bootstrap_services_are_rejected():
     preflight = upgrade.PREFLIGHT
-    assert 'test "$bootstrap_source_sha" = "$active_sha"' in preflight
-    assert 'test "$bootstrap_project" = "$active"' in preflight
-    assert 'test "$(docker inspect -f \'{{index .Config.Labels "com.docker.compose.project.working_dir"}}\' cnz-weknora-bootstrap)" = "$runtime_project"' not in preflight
+    assert "BACKEND_PERSISTENT_BOOTSTRAP_CONTAINER_FORBIDDEN" in preflight
     script = upgrade.UPGRADE
-    assert 'active_release="$root/releases/$active_sha"; active_project="$active_release/source/WeKnora-0.9.1"' in script
-    assert 'compose_bootstrap_old() { docker compose -p cnz-weknora --project-directory "$active_project"' in script
-    assert 'compose_bootstrap_old up -d --no-deps --no-build bootstrap-app' in script
+    assert 'compose_bootstrap_new run --rm --no-deps bootstrap-app' in script
+    assert 'docker stop --time 60 cnz-weknora-app' in script
+
+
+def test_empty_bootstrap_query_allows_only_clean_database_and_single_bound_admin():
+    import sqlite3
+    query = upgrade.EMPTY_BOOTSTRAP_QUERY.replace("public.", "").replace(":'bootstrap_email'", "'admin@example.test'")
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+            CREATE TABLE tenants(id INTEGER,name TEXT,status TEXT,deleted_at TEXT,default_storage_backend_id TEXT);
+            CREATE TABLE storage_backends(id TEXT,tenant_id INTEGER,status TEXT,deleted_at TEXT);
+            CREATE TABLE tenant_members(tenant_id INTEGER,user_id TEXT,role TEXT,status TEXT,deleted_at TEXT);
+            CREATE TABLE users(id TEXT, email TEXT, is_active BOOLEAN, is_system_admin BOOLEAN,
+                               tenant_id INTEGER, can_access_all_tenants BOOLEAN, deleted_at TEXT);
+            CREATE TABLE organizations(id INTEGER);
+            CREATE TABLE knowledge_bases(id INTEGER);
+            CREATE TABLE knowledges(id INTEGER);
+            CREATE TABLE resources(id INTEGER);
+            CREATE TABLE data_sources(id INTEGER);
+            CREATE TABLE chunks(id INTEGER);
+            CREATE TABLE messages(id INTEGER);
+            INSERT INTO users VALUES('admin','admin@example.test',1,1,0,0,NULL);
+        """)
+        assert db.execute(query).fetchone() == ("bootstrap_ready",)
+        db.execute("INSERT INTO storage_backends VALUES('orphan',0,'active',NULL)")
+        assert db.execute(query).fetchone() == ("not_ready",)
+        db.execute("DELETE FROM storage_backends")
+        db.execute("INSERT INTO tenants VALUES(1,'中汽零部件','active',NULL,'backend-1')")
+        assert db.execute(query).fetchone() == ("not_ready",)
+        db.execute("INSERT INTO storage_backends VALUES('backend-1',1,'active',NULL)")
+        assert db.execute(query).fetchone() == ("bootstrap_resume_ready",)
+        db.execute("INSERT INTO storage_backends VALUES('extra',1,'active',NULL)")
+        assert db.execute(query).fetchone() == ("not_ready",)
+        db.execute("DELETE FROM storage_backends WHERE id='extra'")
+        db.execute("INSERT INTO tenant_members VALUES(1,'admin','owner','active',NULL)")
+        assert db.execute(query).fetchone() == ("bootstrap_resume_ready",)
+        db.execute("UPDATE tenant_members SET role='admin'")
+        assert db.execute(query).fetchone() == ("not_ready",)
+        db.execute("DELETE FROM tenant_members")
+        db.execute("UPDATE storage_backends SET status='disabled'")
+        assert db.execute(query).fetchone() == ("not_ready",)
+        db.execute("DELETE FROM tenants"); db.execute("DELETE FROM storage_backends")
+        db.execute("INSERT INTO resources VALUES (1)")
+        assert db.execute(query).fetchone() == ("not_ready",)
+        db.execute("DELETE FROM resources")
+        db.execute("UPDATE users SET tenant_id=42")
+        assert db.execute(query).fetchone() == ("not_ready",)
+
+
+@pytest.mark.parametrize('reply,expected_state,code,allowed', [
+    ('bootstrap_ready', 'bootstrap_ready', 0, True),
+    ('bootstrap_resume_ready', 'bootstrap_resume_ready', 0, True),
+    ('not_ready', 'bootstrap_ready', 0, False),
+    ('', 'bootstrap_ready', 0, False),
+    ('bootstrap_ready', 'bootstrap_ready', 1, False),
+])
+def test_bootstrap_state_guard_fails_closed(reply, expected_state, code, allowed):
+    script = upgrade.UPGRADE
+    start = script.index('require_bootstrap_state() {')
+    end = script.index('\n}\ncase "$workspace_state"', start) + 2
+    function = script[start:end]
+    harness = '''set -eu
+docker() { printf '%s' "$CNZ_TEST_REPLY"; return "$CNZ_TEST_CODE"; }
+''' + function + f'\nrequire_bootstrap_state admin@example.test {expected_state}\necho BOOTSTRAP_ALLOWED\n'
+    result = subprocess.run(['bash', '-c', harness], capture_output=True, text=True,
+                            env={**os.environ, 'CNZ_TEST_REPLY': reply, 'CNZ_TEST_CODE': str(code)})
+    assert (result.returncode == 0) == allowed
+    assert ('BOOTSTRAP_ALLOWED' in result.stdout) == allowed
 
 
 def test_old_app_compose_uses_active_overlay_for_current_ollama_service():
@@ -94,36 +165,29 @@ def test_old_app_compose_uses_active_overlay_for_current_ollama_service():
     assert 'check_compose "$new_project/config/config.yaml" cnz-knowledge-admin compose_new' in script
     assert 'assert s["app"]["environment"].get("WEKNORA_FEATURE_PROFILE","")==sys.argv[2]' in script
     assert 'BACKEND_RUNTIME_PROFILE_UNKNOWN' in script
-    assert 'profile_absent' in script
 
 
-def test_bootstrap_rollback_uses_staged_override_and_preflights_before_app_replacement():
-    script = upgrade.UPGRADE
-    rollback_compose = next(line for line in script.splitlines() if line.startswith("compose_bootstrap_old()"))
-    assert '"$new_release/docker-compose.testkb.bootstrap.override.yml"' in rollback_compose
-    assert '"$active_release/docker-compose.testkb.bootstrap.override.yml"' not in rollback_compose
-    assert 'test -f "$new_release/docker-compose.testkb.bootstrap.override.yml"' in script
-    assert '"$new_release/BOOTSTRAP_OVERRIDE_SHA256"' in script
-    assert 'compose_bootstrap_old config --format json' in script
-    assert 'b["environment"].get("WEKNORA_FEATURE_PROFILE","")==""' in script
-    assert 's["environment"].get("WEKNORA_FEATURE_PROFILE","")==""' in script
-    assert script.index('compose_bootstrap_old config --format json') < script.index('phase=app_build; switch_started=1')
 
-
-def test_bootstrap_override_is_loopback_only_and_keeps_registration_separate():
+def test_bootstrap_override_is_one_shot_and_cannot_accept_requests():
     override = (ROOT / "weknora/docker-compose.testkb.bootstrap.override.yml").read_text()
-    assert "ports: !override" in override
-    assert '"127.0.0.1:39302:8080"' in override
-    assert 'DISABLE_REGISTRATION: "false"' in override
+    assert 'container_name: !reset null' in override
+    assert 'ports: !override []' in override
+    assert 'restart: "no"' in override
+    assert 'DISABLE_REGISTRATION: "true"' in override
     assert 'OIDC_AUTH_ENABLE: "false"' in override
+    assert 'WEKNORA_TENANT_SELF_SERVICE_CREATION_ENABLED: "false"' in override
+    assert 'WEKNORA_TENANT_ENABLE_CROSS_TENANT_ACCESS: "false"' in override
+    assert 'WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_EMAIL: ${WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_EMAIL:-}' in override
+    assert 'WEKNORA_BOOTSTRAP_TENANT_NAME: ${WEKNORA_BOOTSTRAP_TENANT_NAME:-}' in override
     assert "OLLAMA_BASE_URL: http://ollama:11434" in override
     assert "WEKNORA_FEATURE_PROFILE" not in override
 
 
 def test_bootstrap_runtime_is_profile_free_while_main_app_requires_profile():
     script = upgrade.UPGRADE
-    assert 'docker inspect -f \'{{range .Config.Env}}{{println .}}{{end}}\' cnz-weknora-bootstrap' in script
-    assert 'profile_absent=1' in script
+    assert 'compose_bootstrap_new run --rm --no-deps bootstrap-app' in script
+    assert 'require_bootstrap_state' in script
+    assert "WEKNORA_BOOTSTRAP_TENANT_NAME='中汽零部件'" in script
     assert 'wait_app "$new_image" cnz-knowledge-admin' in script
     assert 'wait_app "$old_image" "$runtime_profile"' in script
 
@@ -268,8 +332,7 @@ def test_unmerged_branch_is_rejected_before_fetch_or_remote_call(tmp_path, monke
     assert remote_calls == []
 
 
-@pytest.mark.parametrize("bootstrap_present", ["0", "1"])
-def test_success_path_uses_clean_commit_and_verified_backup(monkeypatch, tmp_path, bootstrap_present):
+def test_success_path_uses_clean_commit_and_verified_backup(monkeypatch, tmp_path):
     sha = "a" * 40
     archive = tmp_path / "upstream.tar.gz"
     archive.write_bytes(b"fixture")
@@ -286,9 +349,9 @@ def test_success_path_uses_clean_commit_and_verified_backup(monkeypatch, tmp_pat
     monkeypatch.setattr(upgrade.base, "run", fake_git)
     monkeypatch.setattr(upgrade, "make_bundle", lambda *_: (bundle, "d" * 64))
     responses = [
-        Result(b"BACKEND_PREFLIGHT_OK\nACTIVE_SHA=" + b"e" * 40 + b"\nRUNTIME_SHA=" + b"b" * 40 + b"\nOLD_IMAGE=sha256:" + b"c" * 64 + b"\nBOOTSTRAP_PRESENT=" + bootstrap_present.encode() + b"\n"),
+        Result(b"BACKEND_PREFLIGHT_OK\nACTIVE_SHA=" + b"e" * 40 + b"\nRUNTIME_SHA=" + b"b" * 40 + b"\nOLD_IMAGE=sha256:" + b"c" * 64 + b"\nWORKSPACE_STATE=ready\n"),
         Result(b""), Result(b"BACKEND_RELEASE_READY\n"),
-        Result(b"BACKEND_UPGRADE_OK_APP_ONLY\nACTIVE_RELEASE=" + sha.encode() + b"\nDATABASE_SCHEMA=138|f\nOIDC_AUTH_ENABLE=false\n" + (b"BOOTSTRAP_AUTH_CONFIG=self_serve\n" if bootstrap_present == "1" else b"")),
+        Result(b"BACKEND_UPGRADE_OK_APP_ONLY\nACTIVE_RELEASE=" + sha.encode() + b"\nDATABASE_SCHEMA=138|f\nOIDC_AUTH_ENABLE=false\nWORKSPACE_BOOTSTRAP_CREATED=0\n"),
     ]
     remote_calls = []
     def fake_remote(target, script, *args, **kwargs):
@@ -301,7 +364,7 @@ def test_success_path_uses_clean_commit_and_verified_backup(monkeypatch, tmp_pat
     assert len(remote_calls) == 4
     assert remote_calls[0][0] == upgrade.PREFLIGHT
     assert remote_calls[-1][0] == upgrade.UPGRADE
-    assert remote_calls[-1][1][-1] == bootstrap_present
+    assert remote_calls[-1][1][-2:] == ("ready", "")
 
 
 def test_remote_shell_scripts_pass_bash_parser(tmp_path):
@@ -334,7 +397,7 @@ def test_all_remote_deploy_transactions_share_nonblocking_lock():
     ("UPDATE tenant_members SET role='admin'", 'ready'),
     ('DELETE FROM tenant_members', 'not_ready'),
     ('DELETE FROM tenants', 'not_ready'),
-    ("INSERT INTO tenants VALUES (2,'active',NULL)", 'not_ready'),
+    ("INSERT INTO tenants VALUES (2,'中汽零部件','active',NULL,'backend-2')", 'not_ready'),
     ("UPDATE tenants SET status='suspended'", 'not_ready'),
     ("UPDATE tenants SET deleted_at='deleted'", 'not_ready'),
     ("UPDATE tenant_members SET status='suspended'", 'not_ready'),
@@ -346,7 +409,11 @@ def test_all_remote_deploy_transactions_share_nonblocking_lock():
     ("UPDATE tenant_members SET user_id='other'", 'not_ready'),
     ('UPDATE users SET is_active=0', 'not_ready'),
     ('UPDATE users SET is_system_admin=0', 'not_ready'),
+    ('UPDATE users SET can_access_all_tenants=1', 'not_ready'),
+    ('UPDATE users SET tenant_id=2', 'not_ready'),
     ("UPDATE users SET deleted_at='deleted'", 'not_ready'),
+    ('DELETE FROM storage_backends', 'not_ready'),
+    ("UPDATE storage_backends SET status='disabled'", 'not_ready'),
 ])
 def test_workspace_query_requires_single_active_workspace_and_admin_membership(change, expected):
     import sqlite3
@@ -354,11 +421,13 @@ def test_workspace_query_requires_single_active_workspace_and_admin_membership(c
     with sqlite3.connect(':memory:') as db:
         db.execute("ATTACH DATABASE ':memory:' AS public")
         db.executescript("""
-            CREATE TABLE public.tenants (id INTEGER, status TEXT, deleted_at TEXT);
-            CREATE TABLE public.users (id TEXT, is_active BOOLEAN, is_system_admin BOOLEAN, deleted_at TEXT);
+            CREATE TABLE public.tenants (id INTEGER, name TEXT, status TEXT, deleted_at TEXT, default_storage_backend_id TEXT);
+            CREATE TABLE public.storage_backends (id TEXT, tenant_id INTEGER, status TEXT, deleted_at TEXT);
+            CREATE TABLE public.users (id TEXT, email TEXT, is_active BOOLEAN, is_system_admin BOOLEAN, can_access_all_tenants BOOLEAN, tenant_id INTEGER, deleted_at TEXT);
             CREATE TABLE public.tenant_members (tenant_id INTEGER, user_id TEXT, role TEXT, status TEXT, deleted_at TEXT);
-            INSERT INTO public.tenants VALUES (1,'active',NULL);
-            INSERT INTO public.users VALUES ('synthetic-admin',1,1,NULL);
+            INSERT INTO public.tenants VALUES (1,'中汽零部件','active',NULL,'backend-1');
+            INSERT INTO public.storage_backends VALUES ('backend-1',1,'active',NULL);
+            INSERT INTO public.users VALUES ('synthetic-admin','admin@example.test',1,1,0,1,NULL);
             INSERT INTO public.tenant_members VALUES (1,'synthetic-admin','owner','active',NULL);
         """)
         if change:
@@ -393,50 +462,64 @@ def test_workspace_guard_is_read_only_and_rechecked_before_app_replacement():
     assert 'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000"' in upgrade.WORKSPACE_GUARD
     assert '-X' in upgrade.WORKSPACE_GUARD and 'ON_ERROR_STOP=1' in upgrade.WORKSPACE_GUARD
     assert upgrade.WORKSPACE_GUARD in upgrade.PREFLIGHT
-    assert upgrade.PREFLIGHT.count('\nrequire_cnz_workspace\n') == 1
+    # Bootstrap-capable preflight uses the shared read-only workspace query
+    # to classify ready/empty/resumable states instead of rejecting an empty DB.
+    assert 'workspace_ready="$(docker exec cnz-weknora-postgres' in upgrade.PREFLIGHT
+    assert 'workspace_state=bootstrap_required' in upgrade.PREFLIGHT
+    assert '\nrequire_cnz_workspace\n' not in upgrade.PREFLIGHT
     script = upgrade.UPGRADE
-    checks = [i for i in range(len(script)) if script.startswith('\nrequire_cnz_workspace\n', i)]
-    assert len(checks) == 2
-    assert script.index('flock -n 9') < checks[0] < script.index('compose_new build app')
+    pre_bootstrap_ready_gate = script.index('ready) require_cnz_workspace ;;')
+    post_bootstrap_ready_gate = script.index('\nrequire_cnz_workspace\n')
+    assert script.index('flock -n 9') < pre_bootstrap_ready_gate < script.index('compose_new build app')
     assert script.index('compose_new build app') < script.index('phase=workspace_quiesce')
-    assert script.index('phase=workspace_quiesce') < script.index('docker stop --time 60 cnz-weknora-app') < checks[1]
-    assert script.index('docker stop --time 60 cnz-weknora-bootstrap') < checks[1]
-    assert checks[1] < script.index('phase=app_replace')
+    assert script.index('phase=workspace_quiesce') < script.index('docker stop --time 60 cnz-weknora-app') < post_bootstrap_ready_gate
+    assert script.index('compose_bootstrap_new run --rm --no-deps bootstrap-app') < post_bootstrap_ready_gate
+    assert script.index('docker stop --time 60 cnz-weknora-app') < script.index('require_bootstrap_state "$bootstrap_email" bootstrap_ready', script.index('docker stop --time 60 cnz-weknora-app'))
+    assert post_bootstrap_ready_gate < script.index('phase=app_replace')
 
 
 @pytest.mark.parametrize('replacement_started', [0, 1])
 @pytest.mark.parametrize('app_quiescence_started', [0, 1])
-@pytest.mark.parametrize('bootstrap_quiescence_started', [0, 1])
-@pytest.mark.parametrize('bootstrap_present', [0, 1])
-def test_rollback_restores_quiesced_app_and_bootstrap_after_workspace_gate_failure(replacement_started, app_quiescence_started, bootstrap_quiescence_started, bootstrap_present):
+def test_rollback_restores_quiesced_app_after_workspace_gate_failure(replacement_started, app_quiescence_started):
     script = upgrade.UPGRADE
     rollback = script[script.index('rollback() {'):script.index('\ntrap rollback EXIT')]
-    # Exercise the actual rollback function with every external operation mocked.
-    harness = '''set -eu
+    harness = """set -eu
 phase=app_build; switch_started=1
-old_image=synthetic; runtime_profile=old; bootstrap_present="$CNZ_TEST_BOOTSTRAP"
+old_image=synthetic; runtime_profile=old
 old_active=/synthetic/old; new_project=/synthetic/new; root=/synthetic; sha=synthetic
 app_replace_started="$CNZ_TEST_REPLACED"
 app_quiesce_started="$CNZ_TEST_QUIESCED"
-bootstrap_quiesce_started="$CNZ_TEST_BOOTSTRAP_QUIESCED"
 docker() { echo IMAGE_TAG_RESTORED; }
 compose_old() { echo APP_RECREATED; }
 wait_app() { echo APP_WAITED; }
-compose_bootstrap_old() { echo BOOTSTRAP_RECREATED; }
-wait_bootstrap() { echo BOOTSTRAP_WAITED; }
 readlink() { echo /synthetic/old; }
-''' + rollback + '\ntrap rollback EXIT\nexit 35\n'
+""" + rollback + '\ntrap rollback EXIT\nexit 35\n'
     result = subprocess.run(['bash', '-c', harness], capture_output=True, text=True,
-                            env={**os.environ,
-                                 'CNZ_TEST_REPLACED': str(replacement_started),
-                                 'CNZ_TEST_QUIESCED': str(app_quiescence_started),
-                                 'CNZ_TEST_BOOTSTRAP_QUIESCED': str(bootstrap_quiescence_started),
-                                 'CNZ_TEST_BOOTSTRAP': str(bootstrap_present)})
+                            env={**os.environ, 'CNZ_TEST_REPLACED': str(replacement_started),
+                                 'CNZ_TEST_QUIESCED': str(app_quiescence_started)})
     assert result.returncode == 35
     assert 'IMAGE_TAG_RESTORED' in result.stdout
     restore_app = bool(replacement_started or app_quiescence_started)
-    restore_bootstrap = bool(bootstrap_present and (replacement_started or bootstrap_quiescence_started))
     assert ('APP_RECREATED' in result.stdout) == restore_app
     assert ('APP_WAITED' in result.stdout) == restore_app
-    assert ('BOOTSTRAP_RECREATED' in result.stdout) == restore_bootstrap
-    assert ('BOOTSTRAP_WAITED' in result.stdout) == restore_bootstrap
+
+
+def test_term_signal_runs_exit_rollback_after_app_quiescence():
+    script = upgrade.UPGRADE
+    rollback = script[script.index('rollback() {'):script.index("\ntrap 'exit 129' HUP")]
+    harness = """set -eu
+phase=workspace_bootstrap; switch_started=1; app_replace_started=0; app_quiesce_started=1
+old_image=synthetic; runtime_profile=old; old_active=/synthetic/old
+new_project=/synthetic/new; root=/synthetic; sha=synthetic
+docker() { echo IMAGE_TAG_RESTORED; }
+compose_old() { echo APP_RECREATED; }
+wait_app() { echo APP_WAITED; }
+readlink() { echo /synthetic/old; }
+""" + rollback + """
+trap 'exit 143' TERM
+trap rollback EXIT
+kill -TERM $$
+"""
+    result = subprocess.run(['bash', '-c', harness], capture_output=True, text=True)
+    assert result.returncode == 143
+    assert 'APP_RECREATED' in result.stdout and 'APP_WAITED' in result.stdout
