@@ -1,0 +1,45 @@
+diff --git a/frontend/src/config/cnzFeatureProfile.ts b/frontend/src/config/cnzFeatureProfile.ts
+--- a/frontend/src/config/cnzFeatureProfile.ts
++++ b/frontend/src/config/cnzFeatureProfile.ts
+@@ -27,5 +27,6 @@
+   'system-audit-log',
+   'userprofile',
+   'tenant',
+   'members',
++  'integrations.api',
+ ])
+diff --git a/frontend/src/config/cnzFeatureProfile.test.ts b/frontend/src/config/cnzFeatureProfile.test.ts
+--- a/frontend/src/config/cnzFeatureProfile.test.ts
++++ b/frontend/src/config/cnzFeatureProfile.test.ts
+@@ -3,6 +3,22 @@
+   isCnzFeatureMenuPathEnabled,
+   isCnzFeatureRouteEnabled,
+   isCnzFeatureSettingSectionEnabled,
+ } from './cnzFeatureProfile'
++import { INTEGRATION_TAB_CAPABILITY, INTEGRATION_TAB_MIN_ROLE } from './integrations'
+ 
++test('CNZ API integration settings stay tenant-owner only', () => {
++  assert.equal(INTEGRATION_TAB_MIN_ROLE.api, 'owner')
++  assert.equal(INTEGRATION_TAB_CAPABILITY.api, 'integrations.api')
++})
++
++// Failure cases: F1 tenant API key setup is hidden; F2 platform-wide keys are
++// exposed; F3 unrelated integrations are reopened. Each is asserted below.
++test('CNZ exposes only tenant-scoped API integration settings', () => {
++  assert.equal(isCnzFeatureSettingSectionEnabled('integrations.api'), true)
++  assert.equal(isCnzFeatureSettingSectionEnabled('platform-api-keys'), false)
++  for (const section of ['integrations.im', 'integrations.embed', 'integrations.mcpserver', 'integrations.cli', 'integrations.chrome', 'integrations.claw']) {
++    assert.equal(isCnzFeatureSettingSectionEnabled(section), false, section)
++  }
++})
++
+ test('CNZ navigation keeps knowledge administration and account settings', () => {
+@@ -34,7 +50,7 @@
+ })
+ 
+ test('CNZ settings hide unrelated extensions and reject direct links', () => {
+-  for (const section of ['ollama', 'weknoracloud', 'websearch', 'chathistory', 'defaults', 'memory', 'vectorstore', 'storage', 'sandbox', 'platform-api-keys', 'assistant', 'envvars', 'credentialvault', 'integrations.api', 'unknown']) {
++  for (const section of ['ollama', 'weknoracloud', 'websearch', 'chathistory', 'defaults', 'memory', 'vectorstore', 'storage', 'sandbox', 'platform-api-keys', 'assistant', 'envvars', 'credentialvault', 'integrations.im', 'integrations.embed', 'integrations.mcpserver', 'unknown']) {
+     assert.equal(isCnzFeatureSettingSectionEnabled(section), false, section)
+   }
+ })

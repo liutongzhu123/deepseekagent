@@ -30,6 +30,7 @@ PATCHES = (
     ROOT / "weknora/patches/0007-cnz-oidc-nonce-binding.patch",
     ROOT / "weknora/patches/0008-cnz-server-feature-profile.patch",
     ROOT / "weknora/patches/0009-cnz-first-workspace-bootstrap.patch",
+    ROOT / "weknora/patches/0010-cnz-owner-scoped-api-settings.patch",
 )
 
 
