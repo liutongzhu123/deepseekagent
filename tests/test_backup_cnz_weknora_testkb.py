@@ -94,8 +94,11 @@ def test_remote_script_quiesces_and_restarts_only_cnz_services_in_safe_order():
     assert script.index('test ! -L "$backup_root"') < script.index('install -d -m 0700 "$backup_root"')
     assert 'app_stopped=1; docker stop --time 60 cnz-weknora-app' in script
     assert "CNZ_PERSISTENT_BOOTSTRAP_CONTAINER_FORBIDDEN" in script
-    assert 'WEKNORA_TENANT_SELF_SERVICE_CREATION_ENABLED=false' in script
-    assert 'WEKNORA_TENANT_ENABLE_CROSS_TENANT_ACCESS=false' in script
+    assert "app_env=\"$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app)\"" in script
+    assert "grep -Fxq 'DISABLE_REGISTRATION=true' <<<\"$app_env\"" in script
+    assert "grep -Fxq 'OIDC_AUTH_ENABLE=false' <<<\"$app_env\"" in script
+    assert "grep -Fxq 'WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin' <<<\"$app_env\"" in script
+    assert script.index("grep -Fxq 'WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin'") < script.index('app_stopped=1; docker stop --time 60 cnz-weknora-app')
 
 
 def test_backup_archives_are_verified_private_and_do_not_copy_credentials():

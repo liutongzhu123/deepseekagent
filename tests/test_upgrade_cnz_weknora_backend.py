@@ -60,7 +60,7 @@ def test_upgrade_builds_and_replaces_only_app_with_rollback():
     assert "compose_bootstrap_new run --rm --no-deps bootstrap-app" in script
     assert "WEKNORA_BOOTSTRAP_TENANT_NAME='中汽零部件'" in script
     assert "WORKSPACE_BOOTSTRAP_CREATED=1" in script
-    assert 'assert s["restart"]=="no"' in script
+    assert 's.get("container_name") is None and s["restart"]=="no"' in script
     assert 'assert s.get("ports",[])==[]' in script
     assert 'assert s.get("container_name") is None' in script
     assert script.index("compose_new build app") < script.index("phase=app_replace") < script.index("compose_new up -d --no-deps app")
@@ -462,16 +462,20 @@ def test_workspace_guard_is_read_only_and_rechecked_before_app_replacement():
     assert 'PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000"' in upgrade.WORKSPACE_GUARD
     assert '-X' in upgrade.WORKSPACE_GUARD and 'ON_ERROR_STOP=1' in upgrade.WORKSPACE_GUARD
     assert upgrade.WORKSPACE_GUARD in upgrade.PREFLIGHT
-    assert upgrade.PREFLIGHT.count('\nrequire_cnz_workspace\n') == 1
+    # Bootstrap-capable preflight uses the shared read-only workspace query
+    # to classify ready/empty/resumable states instead of rejecting an empty DB.
+    assert 'workspace_ready="$(docker exec cnz-weknora-postgres' in upgrade.PREFLIGHT
+    assert 'workspace_state=bootstrap_required' in upgrade.PREFLIGHT
+    assert '\nrequire_cnz_workspace\n' not in upgrade.PREFLIGHT
     script = upgrade.UPGRADE
-    checks = [i for i in range(len(script)) if script.startswith('\nrequire_cnz_workspace\n', i)]
-    assert len(checks) == 2
-    assert script.index('flock -n 9') < checks[0] < script.index('compose_new build app')
+    pre_bootstrap_ready_gate = script.index('ready) require_cnz_workspace ;;')
+    post_bootstrap_ready_gate = script.index('\nrequire_cnz_workspace\n')
+    assert script.index('flock -n 9') < pre_bootstrap_ready_gate < script.index('compose_new build app')
     assert script.index('compose_new build app') < script.index('phase=workspace_quiesce')
-    assert script.index('phase=workspace_quiesce') < script.index('docker stop --time 60 cnz-weknora-app') < checks[1]
-    assert script.index('compose_bootstrap_new run --rm --no-deps bootstrap-app') < checks[1]
+    assert script.index('phase=workspace_quiesce') < script.index('docker stop --time 60 cnz-weknora-app') < post_bootstrap_ready_gate
+    assert script.index('compose_bootstrap_new run --rm --no-deps bootstrap-app') < post_bootstrap_ready_gate
     assert script.index('docker stop --time 60 cnz-weknora-app') < script.index('require_bootstrap_state "$bootstrap_email" bootstrap_ready', script.index('docker stop --time 60 cnz-weknora-app'))
-    assert checks[1] < script.index('phase=app_replace')
+    assert post_bootstrap_ready_gate < script.index('phase=app_replace')
 
 
 @pytest.mark.parametrize('replacement_started', [0, 1])
