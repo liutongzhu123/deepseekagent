@@ -106,9 +106,12 @@ def test_empty_bootstrap_query_allows_only_clean_database_and_single_bound_admin
             CREATE TABLE data_sources(id INTEGER);
             CREATE TABLE chunks(id INTEGER);
             CREATE TABLE messages(id INTEGER);
-            INSERT INTO users VALUES('admin','admin@example.test',1,1,0,0,NULL);
+            INSERT INTO users VALUES('admin','admin@example.test',1,1,NULL,0,NULL);
         """)
         assert db.execute(query).fetchone() == ("bootstrap_ready",)
+        db.execute("UPDATE users SET tenant_id=0")
+        assert db.execute(query).fetchone() == ("bootstrap_ready",)
+        db.execute("UPDATE users SET tenant_id=NULL")
         db.execute("INSERT INTO storage_backends VALUES('orphan',0,'active',NULL)")
         assert db.execute(query).fetchone() == ("not_ready",)
         db.execute("DELETE FROM storage_backends")
