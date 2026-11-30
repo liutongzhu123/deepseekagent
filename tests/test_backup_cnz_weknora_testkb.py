@@ -97,8 +97,32 @@ def test_remote_script_quiesces_and_restarts_only_cnz_services_in_safe_order():
     assert "app_env=\"$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app)\"" in script
     assert "grep -Fxq 'DISABLE_REGISTRATION=true' <<<\"$app_env\"" in script
     assert "grep -Fxq 'OIDC_AUTH_ENABLE=false' <<<\"$app_env\"" in script
-    assert "grep -Fxq 'WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin' <<<\"$app_env\"" in script
-    assert script.index("grep -Fxq 'WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin'") < script.index('app_stopped=1; docker stop --time 60 cnz-weknora-app')
+    assert 'profile_values="$(grep -E \'^WEKNORA_FEATURE_PROFILE=\' <<<"$app_env" || true)"' in script
+    assert '""|WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin)' in script
+    assert "CNZ_FEATURE_PROFILE_UNEXPECTED" in script
+    assert script.index('profile_values="$(grep -E') < script.index('app_stopped=1; docker stop --time 60 cnz-weknora-app')
+
+
+@pytest.mark.parametrize(
+    ("app_env", "expected_returncode"),
+    [
+        ("DISABLE_REGISTRATION=true\nOIDC_AUTH_ENABLE=false", 0),
+        ("WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin", 0),
+        ("WEKNORA_FEATURE_PROFILE=unrelated-profile", 23),
+        ("WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin\nWEKNORA_FEATURE_PROFILE=", 23),
+    ],
+)
+def test_backup_profile_guard_allows_prebootstrap_and_cnz_only(app_env, expected_returncode):
+    script = backup.REMOTE_BACKUP
+    start = script.index('profile_values=')
+    end = script.index("\nesac", start) + len("\nesac")
+    guard = script[start:end]
+    result = subprocess.run(
+        ["bash", "-c", 'app_env="$1"\n' + guard, "profile-guard", app_env],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == expected_returncode
 
 
 def test_backup_archives_are_verified_private_and_do_not_copy_credentials():

@@ -86,7 +86,11 @@ test "$(docker ps --filter name='^cnz-weknora-redis$' --format '{{.Status}}' | g
 app_env="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app)"
 grep -Fxq 'DISABLE_REGISTRATION=true' <<<"$app_env"
 grep -Fxq 'OIDC_AUTH_ENABLE=false' <<<"$app_env"
-grep -Fxq 'WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin' <<<"$app_env"
+profile_values="$(grep -E '^WEKNORA_FEATURE_PROFILE=' <<<"$app_env" || true)"
+case "$profile_values" in
+  ""|WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin) ;;
+  *) echo CNZ_FEATURE_PROFILE_UNEXPECTED; exit 23 ;;
+esac
 ollama_present=0
 if docker inspect cnz-weknora-ollama >/dev/null 2>&1; then ollama_present=1; fi
 ollama_volume_present=0
