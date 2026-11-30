@@ -56,6 +56,8 @@ docker compose -p cnz-weknora \
 
 `scripts/backup_cnz_weknora_testkb.py --target yunan-101` 仅备份 CNZ PostgreSQL custom dump、WeKnora 原文卷、docreader 临时卷、Redis 持久卷和版本/镜像/迁移元数据；目录设为 `0700`，文件设为 `0600`，通过 `pg_restore --list`、压缩包可读性和 SHA-256 校验。为取得一致快照，脚本依次短暂停止 CNZ app、docreader、Redis，PostgreSQL 保持在线供 `pg_dump` 使用；退出时按 Redis、docreader、app 顺序尽力逐个恢复，并确认健康检查与 API/UI 200。它只接受 `yunan-101`，校验 CNZ 精确容器/卷、Compose 所属项目标签和实际挂载路径，要求五个 `yunan-persist` 服务健康；不会停止或修改 `yunan-persist`，也不执行删除卷操作。快照目录以原子方式独占创建，避免并发运行共写。它会同时记录活动 release 与正在运行的 app 配置所属 release，前端单独升级造成的版本指针差异不会被隐藏。
 
+首工作区引导升级前，旧 app 允许 `WEKNORA_FEATURE_PROFILE` 尚未设置；已启用 profile 时只接受 `cnz-knowledge-admin`。任何其他 profile、注册开启或 OIDC 开启都会拒绝备份。升级器在一次性初始化成功并回读核验后，才切换主 app 到 CNZ profile。
+
 快照不复制 `.env`，只记录活动 release 与运行中 app release 的 `.env` 路径和权限；但数据库或持久卷可能包含 WeKnora 保存的连接凭据等应用数据，因此快照仍按敏感数据保护。快照与部署事务共用远端非阻塞 `flock`，避免在发布期间暂停容器。当前脚本只设置本机目录/文件权限，不提供静态加密；执行前须确认 `/var/backups` 的主机访问与存储保护符合要求。它是 testkb 原机的数据恢复点，不是独立主机迁移包。每次快照会短暂中断 CNZ 知识服务；完整数据恢复演练仍须在隔离副本上完成，单纯校验 dump/tar/SHA 不算恢复验收。
 
 ### 2026-11-26 testkb 执行记录
