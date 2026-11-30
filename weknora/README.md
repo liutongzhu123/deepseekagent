@@ -58,6 +58,8 @@ docker compose -p cnz-weknora \
 
 首工作区引导升级前，旧 app 允许 `WEKNORA_FEATURE_PROFILE` 尚未设置；已启用 profile 时只接受 `cnz-knowledge-admin`。任何其他 profile、注册开启或 OIDC 开启都会拒绝备份。升级器在一次性初始化成功并回读核验后，才切换主 app 到 CNZ profile。
 
+首空间引导预检通过 `psql -f -` 将受限 SQL 从标准输入交给 PostgreSQL，以保证管理员邮箱参数由 `psql` 安全展开；不要把带 `:'bootstrap_email'` 的查询放到 `psql -c`，该模式不会展开 psql 变量。
+
 快照不复制 `.env`，只记录活动 release 与运行中 app release 的 `.env` 路径和权限；但数据库或持久卷可能包含 WeKnora 保存的连接凭据等应用数据，因此快照仍按敏感数据保护。快照与部署事务共用远端非阻塞 `flock`，避免在发布期间暂停容器。当前脚本只设置本机目录/文件权限，不提供静态加密；执行前须确认 `/var/backups` 的主机访问与存储保护符合要求。它是 testkb 原机的数据恢复点，不是独立主机迁移包。每次快照会短暂中断 CNZ 知识服务；完整数据恢复演练仍须在隔离副本上完成，单纯校验 dump/tar/SHA 不算恢复验收。
 
 ### 2026-11-26 testkb 执行记录

@@ -106,8 +106,13 @@ WORKSPACE_GUARD = r'''require_cnz_workspace() {
 }
 '''
 
+BOOTSTRAP_STATE_GUARD = r'''bootstrap_state_query() {
+ docker exec -i cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000" psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -v bootstrap_email="$1" -Atq -f -' sh "$1" <<< "$2"
+}
+'''
+
 PREFLIGHT=r'''set -Eeuo pipefail
-''' + WORKSPACE_GUARD + r'''sha="$1"; fingerprint="$2"; backup="$3"; bootstrap_email="$4"; root=/opt/cnz-weknora
+''' + WORKSPACE_GUARD + BOOTSTRAP_STATE_GUARD + r'''sha="$1"; fingerprint="$2"; backup="$3"; bootstrap_email="$4"; root=/opt/cnz-weknora
 [[ "$sha" =~ ^[0-9a-f]{40}$ && "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
 case "$backup" in /var/backups/cnz-weknora/*) ;; *) exit 31 ;; esac
 backup="$(realpath -e -- "$backup")"
@@ -172,7 +177,7 @@ workspace_ready="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES
 if [ "$workspace_ready" = ready ]; then
  workspace_state=ready
 elif [ -n "$bootstrap_email" ]; then
- empty_ready="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000" psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -v bootstrap_email="$1" -Atqc "$2"' sh "$bootstrap_email" ''' + shlex.quote(EMPTY_BOOTSTRAP_QUERY) + r''')"
+ empty_ready="$(bootstrap_state_query "$bootstrap_email" ''' + shlex.quote(EMPTY_BOOTSTRAP_QUERY) + r''')"
  case "$empty_ready" in
   bootstrap_ready) workspace_state=bootstrap_required ;;
   bootstrap_resume_ready) workspace_state=bootstrap_resume_required ;;
@@ -197,13 +202,13 @@ echo BACKEND_RELEASE_READY
 '''
 
 UPGRADE=r'''set -Eeuo pipefail
-''' + WORKSPACE_GUARD + r'''sha="$1"; runtime_sha="$2"; active_sha="$3"; old_image="$4"; fingerprint="$5"; backup="$6"; workspace_state="$7"; bootstrap_email="$8"; root=/opt/cnz-weknora
+''' + WORKSPACE_GUARD + BOOTSTRAP_STATE_GUARD + r'''sha="$1"; runtime_sha="$2"; active_sha="$3"; old_image="$4"; fingerprint="$5"; backup="$6"; workspace_state="$7"; bootstrap_email="$8"; root=/opt/cnz-weknora
 exec 9>"$root/.deploy.lock"
 flock -n 9 || { echo BACKEND_DEPLOY_LOCKED; exit 40; }
 require_bootstrap_state() {
  bootstrap_email_check="$1"
  expected_bootstrap_state="$2"
- empty_ready="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000" psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -v bootstrap_email="$1" -Atqc "$2"' sh "$bootstrap_email_check" ''' + shlex.quote(EMPTY_BOOTSTRAP_QUERY) + r''')"
+ empty_ready="$(bootstrap_state_query "$bootstrap_email_check" ''' + shlex.quote(EMPTY_BOOTSTRAP_QUERY) + r''')"
  test "$empty_ready" = "$expected_bootstrap_state" || { echo BACKEND_BOOTSTRAP_EMPTY_STATE_CHANGED; return 35; }
 }
 case "$workspace_state" in
