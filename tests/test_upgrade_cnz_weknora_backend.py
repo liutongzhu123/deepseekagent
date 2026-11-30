@@ -52,6 +52,25 @@ def test_release_build_has_no_sql_migration_after_138():
     assert "docker-compose.testkb.bootstrap.override.yml" in Path(upgrade.__file__).read_text()
 
 
+def test_validated_staged_release_is_reused_without_retransfer():
+    assert 'release_state=ready' in upgrade.PREFLIGHT
+    assert 'RELEASE_STATE=%s' in upgrade.PREFLIGHT
+    assert 'if release_state=="new":' in Path(upgrade.__file__).read_text()
+    assert upgrade.release_state_from_preflight(b"RELEASE_STATE=new\n") == "new"
+    assert upgrade.release_state_from_preflight(b"RELEASE_STATE=ready\n") == "ready"
+    with pytest.raises(RuntimeError, match="source-release state missing"):
+        upgrade.release_state_from_preflight(b"BACKEND_PREFLIGHT_OK\n")
+
+
+def test_missing_completion_marker_names_are_reported_without_remote_logs():
+    commit = "a" * 40
+    assert upgrade.missing_completion_markers(b"", commit) == (
+        "BACKEND_UPGRADE_OK_APP_ONLY", "ACTIVE_RELEASE", "DATABASE_SCHEMA", "OIDC_AUTH_ENABLE"
+    )
+    complete = b"BACKEND_UPGRADE_OK_APP_ONLY\nACTIVE_RELEASE=" + commit.encode() + b"\nDATABASE_SCHEMA=138|f\nOIDC_AUTH_ENABLE=false\n"
+    assert upgrade.missing_completion_markers(complete, commit) == ()
+
+
 def test_upgrade_builds_and_replaces_only_app_with_rollback():
     script = upgrade.UPGRADE
     assert "compose_new build app" in script
@@ -367,7 +386,7 @@ def test_success_path_uses_clean_commit_and_verified_backup(monkeypatch, tmp_pat
     monkeypatch.setattr(upgrade.base, "run", fake_git)
     monkeypatch.setattr(upgrade, "make_bundle", lambda *_: (bundle, "d" * 64))
     responses = [
-        Result(b"BACKEND_PREFLIGHT_OK\nACTIVE_SHA=" + b"e" * 40 + b"\nRUNTIME_SHA=" + b"b" * 40 + b"\nOLD_IMAGE=sha256:" + b"c" * 64 + b"\nWORKSPACE_STATE=ready\n"),
+        Result(b"BACKEND_PREFLIGHT_OK\nACTIVE_SHA=" + b"e" * 40 + b"\nRUNTIME_SHA=" + b"b" * 40 + b"\nOLD_IMAGE=sha256:" + b"c" * 64 + b"\nRELEASE_STATE=new\nWORKSPACE_STATE=ready\n"),
         Result(b""), Result(b"BACKEND_RELEASE_READY\n"),
         Result(b"BACKEND_UPGRADE_OK_APP_ONLY\nACTIVE_RELEASE=" + sha.encode() + b"\nDATABASE_SCHEMA=138|f\nOIDC_AUTH_ENABLE=false\nWORKSPACE_BOOTSTRAP_CREATED=0\n"),
     ]
