@@ -134,6 +134,21 @@ def test_empty_bootstrap_query_allows_only_clean_database_and_single_bound_admin
         assert db.execute(query).fetchone() == ("not_ready",)
 
 
+def test_bootstrap_psql_query_is_sent_on_stdin_for_psql_variable_substitution():
+    guard = upgrade.BOOTSTRAP_STATE_GUARD
+    assert "docker exec -i cnz-weknora-postgres" in guard
+    assert '-v bootstrap_email="$1" -Atq -f -' in guard
+    assert '<<< "$2"' in guard
+    assert "-Atqc \"$2\"" not in upgrade.PREFLIGHT + upgrade.UPGRADE
+    script = guard + '''
+bootstrap_state_query "admin@example.test" "SELECT :'bootstrap_email';"
+'''
+    harness = '''docker() { test "$1" = exec && test "$2" = -i; cat; }\n''' + script
+    result = subprocess.run(["bash", "-c", harness], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "SELECT :'bootstrap_email';\n"
+
+
 @pytest.mark.parametrize('reply,expected_state,code,allowed', [
     ('bootstrap_ready', 'bootstrap_ready', 0, True),
     ('bootstrap_resume_ready', 'bootstrap_resume_ready', 0, True),
