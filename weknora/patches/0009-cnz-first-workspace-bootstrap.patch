@@ -1,0 +1,320 @@
+diff --git a/cmd/server/bootstrap.go b/cmd/server/bootstrap.go
+index 43051c7..81d5cc3 100644
+--- a/cmd/server/bootstrap.go
++++ b/cmd/server/bootstrap.go
+@@ -1,13 +1,11 @@
+-// Bootstrap-time hooks that run after the DI container is built but
+-// before the HTTP server starts listening. These are deliberately
+-// best-effort: any failure here only warns and does NOT abort startup.
+-// The reasoning is that an operator running with a misconfigured env
+-// var should still be able to bring the server up (and fix the issue
+-// from the running instance) rather than have a typo brick the deploy.
++// Bootstrap-time hooks run after the DI container is built and before the
++// HTTP server starts listening. Admin promotion remains best-effort; an
++// explicitly requested workspace bootstrap fails closed.
+ package main
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"os"
+ 	"strings"
+ 
+@@ -15,6 +13,7 @@ import (
+ 
+ 	"github.com/Tencent/WeKnora/internal/application/service"
+ 	"github.com/Tencent/WeKnora/internal/logger"
++	"github.com/Tencent/WeKnora/internal/types"
+ 	"github.com/Tencent/WeKnora/internal/types/interfaces"
+ )
+ 
+@@ -33,11 +32,11 @@ import (
+ //     silently undone on the next restart.
+ const bootstrapEnvVar = service.BootstrapSystemAdminEmailEnv
+ 
+-// runStartupBootstrap consults the env and applies any one-shot
+-// bootstrap actions. Currently it only handles system-admin promotion;
+-// future bootstrap steps (default model seeding, etc.) can be added
+-// here as additional dig.Invoke calls.
+-func runStartupBootstrap(c *dig.Container) {
++const bootstrapTenantNameEnv = "WEKNORA_BOOTSTRAP_TENANT_NAME"
++const cnzBootstrapTenantName = "中汽零部件"
++
++// runStartupBootstrap consults the env and applies any one-shot bootstrap actions.
++func runStartupBootstrap(c *dig.Container) error {
+ 	ctx := context.Background()
+ 
+ 	// Legacy hash repair for migration 000065 placeholder rows. Invoked each
+@@ -54,8 +53,12 @@ func runStartupBootstrap(c *dig.Container) {
+ 	}
+ 
+ 	email := strings.TrimSpace(os.Getenv(bootstrapEnvVar))
++	tenantName := strings.TrimSpace(os.Getenv(bootstrapTenantNameEnv))
++	if tenantName != "" && email == "" {
++		return fmt.Errorf("%s requires %s", bootstrapTenantNameEnv, bootstrapEnvVar)
++	}
+ 	if email == "" {
+-		return
++		return nil
+ 	}
+ 	// dig.Invoke resolves UserService from the container; if user
+ 	// service registration is broken we want to know loudly, but still
+@@ -65,6 +68,87 @@ func runStartupBootstrap(c *dig.Container) {
+ 	}); err != nil {
+ 		logger.Warnf(ctx, "[bootstrap] failed to resolve UserService: %v", err)
+ 	}
++
++	if tenantName == "" {
++		return nil
++	}
++	var bootstrapErr error
++	if err := c.Invoke(func(
++		userSvc interfaces.UserService,
++		tenantSvc interfaces.TenantService,
++		memberSvc interfaces.TenantMemberService,
++	) {
++		bootstrapErr = bootstrapCNZWorkspace(ctx, userSvc, tenantSvc, memberSvc, email, tenantName)
++	}); err != nil {
++		return fmt.Errorf("resolve workspace bootstrap services: %w", err)
++	}
++	return bootstrapErr
++}
++
++// bootstrapCNZWorkspace is an explicit deployment-time operation. Failure cases:
++// F1 missing/inactive/non-system-admin user; F2 any unexpected pre-existing
++// tenant state; F3 owner membership cannot be established; F4 user binding
++// cannot be saved. All fail closed so the bootstrap container exits non-zero.
++// Re-running against the one expected workspace repairs a partial F3/F4 run.
++func bootstrapCNZWorkspace(
++	ctx context.Context,
++	userSvc interfaces.UserService,
++	tenantSvc interfaces.TenantService,
++	memberSvc interfaces.TenantMemberService,
++	email, tenantName string,
++) error {
++	if tenantName != cnzBootstrapTenantName {
++		return fmt.Errorf("F2 workspace name must be %q", cnzBootstrapTenantName)
++	}
++	user, err := userSvc.GetUserByEmail(ctx, email)
++	if err != nil {
++		return fmt.Errorf("F1 lookup bootstrap admin: %w", err)
++	}
++	if user == nil || !user.IsActive || !user.IsSystemAdmin || user.CanAccessAllTenants {
++		return fmt.Errorf("F1 bootstrap account must be active system admin without cross-tenant access")
++	}
++
++	tenants, err := tenantSvc.ListTenants(ctx)
++	if err != nil {
++		return fmt.Errorf("F2 list existing workspaces: %w", err)
++	}
++	var tenant *types.Tenant
++	switch len(tenants) {
++	case 0:
++		if user.TenantID != 0 {
++			return fmt.Errorf("F2 bootstrap admin has tenant_id=%d but no workspace exists", user.TenantID)
++		}
++		tenant, err = tenantSvc.CreateTenant(ctx, &types.Tenant{Name: tenantName})
++		if err != nil {
++			return fmt.Errorf("create initial workspace: %w", err)
++		}
++	case 1:
++		tenant = tenants[0]
++		if tenant == nil || tenant.Name != tenantName || tenant.Status != "active" {
++			return fmt.Errorf("F2 existing workspace does not match the requested active workspace")
++		}
++	default:
++		return fmt.Errorf("F2 expected zero or one workspace, found %d", len(tenants))
++	}
++	if tenant == nil || tenant.ID == 0 {
++		return fmt.Errorf("workspace service returned an invalid workspace")
++	}
++
++	member, err := memberSvc.EnsureOwner(ctx, user.ID, tenant.ID)
++	if err != nil {
++		return fmt.Errorf("F3 ensure initial owner membership: %w", err)
++	}
++	if member == nil || member.Role != types.TenantRoleOwner || member.Status != types.TenantMemberStatusActive {
++		return fmt.Errorf("F3 bootstrap admin already has a non-owner or inactive membership")
++	}
++	if user.TenantID != tenant.ID {
++		user.TenantID = tenant.ID
++		if err := userSvc.UpdateUser(ctx, user); err != nil {
++			return fmt.Errorf("F4 bind bootstrap admin to initial workspace: %w", err)
++		}
++	}
++	logger.Infof(ctx, "[bootstrap] initialized workspace %d (%s) with owner %s", tenant.ID, tenant.Name, user.ID)
++	return nil
+ }
+ 
+ // bootstrapSystemAdmin promotes the user identified by `email` to system
+diff --git a/cmd/server/bootstrap_workspace_test.go b/cmd/server/bootstrap_workspace_test.go
+new file mode 100644
+index 0000000..834af89
+--- /dev/null
++++ b/cmd/server/bootstrap_workspace_test.go
+@@ -0,0 +1,133 @@
++package main
++
++import (
++	"context"
++	"errors"
++	"strings"
++	"testing"
++
++	"github.com/Tencent/WeKnora/internal/types"
++	"github.com/Tencent/WeKnora/internal/types/interfaces"
++)
++
++type workspaceBootstrapUsers struct {
++	interfaces.UserService
++	user       *types.User
++	updateErr  error
++	updated    int
++}
++
++func (s *workspaceBootstrapUsers) GetUserByEmail(context.Context, string) (*types.User, error) {
++	return s.user, nil
++}
++func (s *workspaceBootstrapUsers) UpdateUser(_ context.Context, user *types.User) error {
++	s.updated++
++	if s.updateErr == nil {
++		s.user = user
++	}
++	return s.updateErr
++}
++
++type workspaceBootstrapTenants struct {
++	interfaces.TenantService
++	tenant  []*types.Tenant
++	created int
++}
++
++func (s *workspaceBootstrapTenants) ListTenants(context.Context) ([]*types.Tenant, error) {
++	return s.tenant, nil
++}
++func (s *workspaceBootstrapTenants) CreateTenant(_ context.Context, tenant *types.Tenant) (*types.Tenant, error) {
++	s.created++
++	tenant.ID, tenant.Status = 19, "active"
++	s.tenant = []*types.Tenant{tenant}
++	return tenant, nil
++}
++
++type workspaceBootstrapMembers struct {
++	interfaces.TenantMemberService
++	member *types.TenantMember
++}
++
++func (s *workspaceBootstrapMembers) EnsureOwner(context.Context, string, uint64) (*types.TenantMember, error) {
++	return s.member, nil
++}
++
++func runWorkspaceBootstrapTest(
++	user *types.User,
++	tenants []*types.Tenant,
++	member *types.TenantMember,
++	updateErr error,
++) (*workspaceBootstrapUsers, *workspaceBootstrapTenants, error) {
++	users := &workspaceBootstrapUsers{user: user, updateErr: updateErr}
++	spaces := &workspaceBootstrapTenants{tenant: tenants}
++	members := &workspaceBootstrapMembers{member: member}
++	err := bootstrapCNZWorkspace(context.Background(), users, spaces, members, "owner@example.test", "中汽零部件")
++	return users, spaces, err
++}
++
++func TestBootstrapCNZWorkspaceCreatesAndBindsOwner(t *testing.T) {
++	user := &types.User{ID: "u1", IsActive: true, IsSystemAdmin: true}
++	member := &types.TenantMember{Role: types.TenantRoleOwner, Status: types.TenantMemberStatusActive}
++	users, spaces, err := runWorkspaceBootstrapTest(user, nil, member, nil)
++	if err != nil {
++		t.Fatalf("bootstrap: %v", err)
++	}
++	if spaces.created != 1 || len(spaces.tenant) != 1 || users.user.TenantID != 19 || users.updated != 1 {
++		t.Fatalf("unexpected bootstrap state: creates=%d tenants=%d tenant_id=%d updates=%d", spaces.created, len(spaces.tenant), users.user.TenantID, users.updated)
++	}
++}
++
++func TestBootstrapCNZWorkspaceIsIdempotentForExpectedWorkspace(t *testing.T) {
++	user := &types.User{ID: "u1", IsActive: true, IsSystemAdmin: true}
++	space := &types.Tenant{ID: 19, Name: "中汽零部件", Status: "active"}
++	member := &types.TenantMember{Role: types.TenantRoleOwner, Status: types.TenantMemberStatusActive}
++	users, spaces, err := runWorkspaceBootstrapTest(user, []*types.Tenant{space}, member, nil)
++	if err != nil {
++		t.Fatalf("bootstrap: %v", err)
++	}
++	if spaces.created != 0 || users.user.TenantID != 19 || users.updated != 1 {
++		t.Fatalf("unexpected idempotent state: creates=%d tenant_id=%d updates=%d", spaces.created, users.user.TenantID, users.updated)
++	}
++}
++
++func TestBootstrapCNZWorkspaceRejectsUnexpectedName(t *testing.T) {
++	users := &workspaceBootstrapUsers{user: &types.User{ID: "u1", IsActive: true, IsSystemAdmin: true}}
++	spaces := &workspaceBootstrapTenants{}
++	members := &workspaceBootstrapMembers{}
++	err := bootstrapCNZWorkspace(context.Background(), users, spaces, members, "owner@example.test", "other")
++	if err == nil || !strings.Contains(err.Error(), "F2") || spaces.created != 0 {
++		t.Fatalf("unexpected workspace name should fail before writes: error=%v creates=%d", err, spaces.created)
++	}
++}
++
++func TestBootstrapCNZWorkspaceFailsClosed(t *testing.T) {
++	owner := &types.User{ID: "u1", IsActive: true, IsSystemAdmin: true}
++	validMember := &types.TenantMember{Role: types.TenantRoleOwner, Status: types.TenantMemberStatusActive}
++	other := &types.Tenant{ID: 20, Name: "other", Status: "active"}
++	wrongRole := &types.TenantMember{Role: types.TenantRoleViewer, Status: types.TenantMemberStatusActive}
++	tests := []struct {
++		name      string
++		user      *types.User
++		spaces    []*types.Tenant
++		member    *types.TenantMember
++		updateErr error
++		want      string
++	}{
++		{name: "inactive admin", user: &types.User{ID: "u1", IsSystemAdmin: true}, member: validMember, want: "F1"},
++		{name: "not system admin", user: &types.User{ID: "u1", IsActive: true}, member: validMember, want: "F1"},
++		{name: "cross tenant admin", user: &types.User{ID: "u1", IsActive: true, IsSystemAdmin: true, CanAccessAllTenants: true}, member: validMember, want: "F1"},
++		{name: "unexpected tenant", user: owner, spaces: []*types.Tenant{other}, member: validMember, want: "F2"},
++		{name: "multiple tenants", user: owner, spaces: []*types.Tenant{other, other}, member: validMember, want: "F2"},
++		{name: "non owner membership", user: owner, spaces: []*types.Tenant{{ID: 19, Name: "中汽零部件", Status: "active"}}, member: wrongRole, want: "F3"},
++		{name: "binding write failure", user: owner, member: validMember, updateErr: errors.New("write failed"), want: "F4"},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			_, _, err := runWorkspaceBootstrapTest(tt.user, tt.spaces, tt.member, tt.updateErr)
++			if err == nil || !strings.Contains(err.Error(), tt.want) {
++				t.Fatalf("error=%v, want failure class %s", err, tt.want)
++			}
++		})
++	}
++}
+diff --git a/cmd/server/main.go b/cmd/server/main.go
+index fd27d16..4e885fe 100644
+--- a/cmd/server/main.go
++++ b/cmd/server/main.go
+@@ -28,6 +28,7 @@ import (
+ 	"net/http"
+ 	"os"
+ 	"os/signal"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/gin-gonic/gin"
+@@ -71,9 +72,16 @@ func main() {
+ 	// Build dependency injection container
+ 	c := container.BuildContainer(runtime.GetContainer())
+ 
+-	// One-shot bootstrap hooks (e.g. promote env-named user to system
+-	// admin). Best-effort: never aborts startup — see bootstrap.go.
+-	runStartupBootstrap(c)
++	// One-shot bootstrap hooks. Ordinary admin promotion stays best-effort;
++	// an explicitly requested workspace bootstrap is fail-closed and must
++	// complete before this process can listen on HTTP.
++	if err := runStartupBootstrap(c); err != nil {
++		logger.Fatalf(context.Background(), "Startup bootstrap failed: %v", err)
++	}
++	if strings.TrimSpace(os.Getenv(bootstrapTenantNameEnv)) != "" {
++		logger.Info(context.Background(), "Workspace bootstrap completed; exiting without starting HTTP server")
++		return
++	}
+ 
+ 	// Run application
+ 	err := c.Invoke(func(

@@ -4,10 +4,15 @@ services:
       file: docker-compose.yml
       service: app
     image: cnz-weknora-app:dev
-    container_name: cnz-weknora-bootstrap
-    ports: !override
-      - "127.0.0.1:39302:8080"
+    restart: "no"
+    container_name: !reset null
+    ports: !override []
     environment:
-      DISABLE_REGISTRATION: "false"
+      DISABLE_REGISTRATION: "true"
       OIDC_AUTH_ENABLE: "false"
+      WEKNORA_TENANT_SELF_SERVICE_CREATION_ENABLED: "false"
+      WEKNORA_TENANT_ENABLE_CROSS_TENANT_ACCESS: "false"
+      WEKNORA_AUTH_DEFAULT_TENANT_MODE: tenantless
+      WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_EMAIL: ${WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_EMAIL:-}
+      WEKNORA_BOOTSTRAP_TENANT_NAME: ${WEKNORA_BOOTSTRAP_TENANT_NAME:-}
       OLLAMA_BASE_URL: http://ollama:11434

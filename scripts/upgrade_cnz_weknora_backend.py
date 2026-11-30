@@ -12,8 +12,9 @@ F7 missing completion markers: report failure instead of claiming deployment.
 F8 zero/multiple workspaces or no active system-admin owner/admin membership: refuse profile upgrade.
 F9 workspace query errors/malformed output: fail closed; recheck under lock and after app writers are stopped.
 F10 failure before app replacement: restore the image tag; restart only CNZ services stopped in this run.
-F11 workspace can change between the final query and app replacement: stop the main/bootstrap writers,
+F11 workspace can change between the final query and app replacement: quiesce the app writer,
     query again, and restart the prior release if quiescence or the final guard fails.
+F12 empty-state bootstrap requested for a different, non-empty, or mismatched-admin database: refuse.
 """
 from __future__ import annotations
 import argparse, hashlib, importlib.util, json, re, shlex, subprocess, sys, tarfile, tempfile
@@ -23,20 +24,75 @@ REMOTE_ROOT="/opt/cnz-weknora"
 SCHEMA="138|f"
 TARGETS={"yunan-101"}
 SHA_RE=re.compile(r"^[0-9a-f]{40}$")
+EMAIL_RE=re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 SPEC=importlib.util.spec_from_file_location("deploy_cnz",ROOT/"scripts/deploy_cnz_weknora_testkb.py")
 assert SPEC and SPEC.loader
 base=importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(base)
 
 WORKSPACE_QUERY = """SELECT CASE WHEN
- (SELECT count(*) FROM public.tenants WHERE deleted_at IS NULL) = 1
+ (SELECT count(*) FROM public.tenants) = 1
  AND EXISTS (
   SELECT 1 FROM public.tenants t
   JOIN public.tenant_members m ON m.tenant_id = t.id
   JOIN public.users u ON u.id = m.user_id
-  WHERE t.deleted_at IS NULL AND t.status = 'active'
+  WHERE t.deleted_at IS NULL AND t.name = '中汽零部件' AND t.status = 'active'
+    AND EXISTS (
+     SELECT 1 FROM public.storage_backends sb
+     WHERE sb.id = t.default_storage_backend_id AND sb.tenant_id = t.id
+       AND sb.status = 'active' AND sb.deleted_at IS NULL
+    )
     AND m.deleted_at IS NULL AND m.status = 'active' AND m.role IN ('owner', 'admin')
     AND u.deleted_at IS NULL AND u.is_active AND u.is_system_admin
+    AND NOT u.can_access_all_tenants
+    AND u.tenant_id = t.id
  ) THEN 'ready' ELSE 'not_ready' END"""
+
+EMPTY_BOOTSTRAP_QUERY = """SELECT CASE WHEN
+ (SELECT count(*) FROM public.users WHERE deleted_at IS NULL AND is_active) = 1
+ AND (SELECT count(*) FROM public.users WHERE deleted_at IS NULL AND is_active AND is_system_admin) = 1
+ AND EXISTS (
+  SELECT 1 FROM public.users u
+  WHERE u.deleted_at IS NULL AND u.is_active AND u.is_system_admin
+    AND NOT u.can_access_all_tenants
+    AND lower(u.email) = lower(:'bootstrap_email')
+ )
+ AND (
+  ((SELECT count(*) FROM public.tenants) = 0
+   AND (SELECT count(*) FROM public.storage_backends) = 0 AND EXISTS (
+   SELECT 1 FROM public.users u WHERE u.deleted_at IS NULL AND u.is_active
+     AND u.is_system_admin AND u.tenant_id = 0 AND NOT u.can_access_all_tenants
+     AND lower(u.email) = lower(:'bootstrap_email')
+  ))
+  OR
+  ((SELECT count(*) FROM public.tenants) = 1 AND EXISTS (
+   SELECT 1 FROM public.tenants t JOIN public.users u
+    ON lower(u.email) = lower(:'bootstrap_email')
+   WHERE t.deleted_at IS NULL AND t.status = 'active' AND t.name = '中汽零部件'
+     AND (SELECT count(*) FROM public.storage_backends sbx WHERE sbx.tenant_id = t.id) = 1
+     AND EXISTS (
+      SELECT 1 FROM public.storage_backends sb
+      WHERE sb.id = t.default_storage_backend_id AND sb.tenant_id = t.id
+        AND sb.status = 'active' AND sb.deleted_at IS NULL
+     )
+     AND u.deleted_at IS NULL AND u.is_active AND u.is_system_admin
+     AND u.tenant_id IN (0, t.id) AND NOT u.can_access_all_tenants
+     AND NOT EXISTS (
+      SELECT 1 FROM public.tenant_members m
+      WHERE m.tenant_id = t.id AND m.user_id = u.id AND m.deleted_at IS NULL
+        AND (m.status <> 'active' OR m.role <> 'owner')
+     )
+  ))
+ )
+ AND (SELECT count(*) FROM public.organizations) = 0
+ AND (SELECT count(*) FROM public.knowledge_bases) = 0
+ AND (SELECT count(*) FROM public.knowledges) = 0
+ AND (SELECT count(*) FROM public.resources) = 0
+ AND (SELECT count(*) FROM public.data_sources) = 0
+ AND (SELECT count(*) FROM public.chunks) = 0
+ AND (SELECT count(*) FROM public.messages) = 0
+ THEN CASE WHEN (SELECT count(*) FROM public.tenants) = 0
+           THEN 'bootstrap_ready' ELSE 'bootstrap_resume_ready' END
+ ELSE 'not_ready' END"""
 
 # Use a single read-only SQL statement so count and membership share a snapshot.
 # Never emit account identifiers or attempt to initialize/repair memberships here.
@@ -51,7 +107,7 @@ WORKSPACE_GUARD = r'''require_cnz_workspace() {
 '''
 
 PREFLIGHT=r'''set -Eeuo pipefail
-''' + WORKSPACE_GUARD + r'''sha="$1"; fingerprint="$2"; backup="$3"; root=/opt/cnz-weknora
+''' + WORKSPACE_GUARD + r'''sha="$1"; fingerprint="$2"; backup="$3"; bootstrap_email="$4"; root=/opt/cnz-weknora
 [[ "$sha" =~ ^[0-9a-f]{40}$ && "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
 case "$backup" in /var/backups/cnz-weknora/*) ;; *) exit 31 ;; esac
 backup="$(realpath -e -- "$backup")"
@@ -85,37 +141,8 @@ cmp -s "$active/.env" "$runtime_project/.env"
 runtime_config="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/config/config.yaml"}}{{.Source}}{{end}}{{end}}' cnz-weknora-app)"
 test "$runtime_config" = "$runtime_project/config/config.yaml" && test -f "$runtime_config" && test ! -L "$runtime_config"
 expected_containers="$(printf '%s\n' cnz-weknora-app cnz-weknora-frontend cnz-weknora-docreader cnz-weknora-postgres cnz-weknora-redis cnz-weknora-ollama | sort)"
-bootstrap_present=0
-bootstrap_source_sha=none
 if docker inspect cnz-weknora-bootstrap >/dev/null 2>&1; then
-  bootstrap_present=1
-  test "$(docker inspect -f '{{.State.Health.Status}}' cnz-weknora-bootstrap)" = healthy
-  test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' cnz-weknora-bootstrap)" = cnz-weknora
-  test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' cnz-weknora-bootstrap)" = bootstrap-app
-  test "$(docker inspect -f '{{.Image}}' cnz-weknora-bootstrap)" = "$(docker inspect -f '{{.Image}}' cnz-weknora-app)"
-  bootstrap_project="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' cnz-weknora-bootstrap)"
-  if [[ "$bootstrap_project" =~ ^$root/releases/([0-9a-f]{40})/source/WeKnora-0\.9\.1$ ]]; then :; else exit 34; fi
-  bootstrap_source_sha="${BASH_REMATCH[1]}"
-  bootstrap_release="$root/releases/$bootstrap_source_sha"
-  test "$bootstrap_source_sha" = "$active_sha"
-  test "$bootstrap_project" = "$active"
-  marker_ok "$bootstrap_source_sha" "$bootstrap_release"
-  grep -Fxq "bootstrap_source_sha=$bootstrap_source_sha" "$backup/METADATA.txt"
-  test -f "$bootstrap_project/.env" && test ! -L "$bootstrap_project/.env"
-  test "$(stat -c %a "$bootstrap_project/.env")" = 600
-  cmp -s "$active/.env" "$bootstrap_project/.env"
-  bootstrap_config="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/config/config.yaml"}}{{.Source}}{{end}}{{end}}' cnz-weknora-bootstrap)"
-  test "$bootstrap_config" = "$bootstrap_project/config/config.yaml" && test -f "$bootstrap_config" && test ! -L "$bootstrap_config"
-  grep -Fxq "bootstrap_config_sha256=$(sha256sum "$bootstrap_config" | cut -d' ' -f1)" "$backup/METADATA.txt"
-  docker inspect -f '{{json .NetworkSettings.Ports}}' cnz-weknora-bootstrap | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p=={"8080/tcp":[{"HostIp":"127.0.0.1","HostPort":"39302"}]},p'
-  docker inspect -f '{{json .NetworkSettings.Networks}}' cnz-weknora-bootstrap | python3 -c 'import json,sys; assert set(json.load(sys.stdin))=={"cnz-weknora_WeKnora-network"}'
-  for expected in 'DISABLE_REGISTRATION=false' 'OIDC_AUTH_ENABLE=false'; do
-    docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-bootstrap | grep -Fxq "$expected"
-  done
-  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-bootstrap | grep -q '^WEKNORA_FEATURE_PROFILE='; then echo BACKEND_BOOTSTRAP_PROFILE_MUST_BE_ABSENT; exit 34; fi
-  curl -fsS --max-time 4 http://127.0.0.1:39302/api/v1/auth/config | python3 -c 'import json,sys; assert json.load(sys.stdin).get("registration_mode")=="self_serve"'
-  docker inspect -f '{{json .Mounts}}' cnz-weknora-bootstrap | python3 -c 'import json,sys; got=sorted([[m.get("Type"),m.get("Destination"),m.get("Name") if m.get("Type")=="volume" else m.get("Source"),m.get("RW")] for m in json.load(sys.stdin)]); expected=sorted([["volume","/data/files","cnz-weknora_data-files",True],["volume","/tmp/docreader","cnz-weknora_docreader-tmp",False],["bind","/app/config/config.yaml",sys.argv[1],True]]); assert got==expected,got' "$bootstrap_config"
-  expected_containers="$(printf '%s\n' "$expected_containers" cnz-weknora-bootstrap | sort)"
+  echo BACKEND_PERSISTENT_BOOTSTRAP_CONTAINER_FORBIDDEN; exit 34
 fi
 test "$(docker ps -a --filter name='^cnz-weknora-' --format '{{.Names}}' | sort)" = "$expected_containers"
 for c in cnz-weknora-app cnz-weknora-frontend cnz-weknora-docreader cnz-weknora-postgres cnz-weknora-redis cnz-weknora-ollama; do
@@ -140,10 +167,21 @@ test "$(df -Pk /opt | awk 'NR==2 {print $4}')" -ge 10485760
 schema="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "select version,dirty from schema_migrations order by version desc limit 1"')"
 test "$schema" = 138\|f
 grep -Fxq 'database_schema=138|f' "$backup/METADATA.txt"
-require_cnz_workspace
+workspace_state="not_ready"
+workspace_ready="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000" psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -Atqc "$1"' sh ''' + shlex.quote(WORKSPACE_QUERY) + r''')"
+if [ "$workspace_ready" = ready ]; then
+ workspace_state=ready
+elif [ -n "$bootstrap_email" ]; then
+ empty_ready="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000" psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -v bootstrap_email="$1" -Atqc "$2"' sh "$bootstrap_email" ''' + shlex.quote(EMPTY_BOOTSTRAP_QUERY) + r''')"
+ case "$empty_ready" in
+  bootstrap_ready) workspace_state=bootstrap_required ;;
+  bootstrap_resume_ready) workspace_state=bootstrap_resume_required ;;
+  *) echo BACKEND_BOOTSTRAP_EMPTY_STATE_REJECTED; exit 35 ;;
+ esac
+else echo BACKEND_WORKSPACE_NOT_READY; exit 35; fi
 old_image="$(docker inspect -f '{{.Image}}' cnz-weknora-app)"
 test "$(docker inspect -f '{{.Config.Image}}' cnz-weknora-app)" = cnz-weknora-app:dev
-printf 'BACKEND_PREFLIGHT_OK\nACTIVE_SHA=%s\nRUNTIME_SHA=%s\nOLD_IMAGE=%s\nBOOTSTRAP_PRESENT=%s\n' "$active_sha" "$runtime_sha" "$old_image" "$bootstrap_present"
+printf 'BACKEND_PREFLIGHT_OK\nACTIVE_SHA=%s\nRUNTIME_SHA=%s\nOLD_IMAGE=%s\nWORKSPACE_STATE=%s\n' "$active_sha" "$runtime_sha" "$old_image" "$workspace_state"
 '''
 
 CONFIGURE=r'''set -euo pipefail
@@ -159,11 +197,27 @@ echo BACKEND_RELEASE_READY
 '''
 
 UPGRADE=r'''set -Eeuo pipefail
-''' + WORKSPACE_GUARD + r'''sha="$1"; runtime_sha="$2"; active_sha="$3"; old_image="$4"; fingerprint="$5"; backup="$6"; bootstrap_present="$7"; root=/opt/cnz-weknora
-[[ "$bootstrap_present" =~ ^[01]$ ]]
+''' + WORKSPACE_GUARD + r'''sha="$1"; runtime_sha="$2"; active_sha="$3"; old_image="$4"; fingerprint="$5"; backup="$6"; workspace_state="$7"; bootstrap_email="$8"; root=/opt/cnz-weknora
 exec 9>"$root/.deploy.lock"
 flock -n 9 || { echo BACKEND_DEPLOY_LOCKED; exit 40; }
-require_cnz_workspace
+require_bootstrap_state() {
+ bootstrap_email_check="$1"
+ expected_bootstrap_state="$2"
+ empty_ready="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=5000" psql -X -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1 -v bootstrap_email="$1" -Atqc "$2"' sh "$bootstrap_email_check" ''' + shlex.quote(EMPTY_BOOTSTRAP_QUERY) + r''')"
+ test "$empty_ready" = "$expected_bootstrap_state" || { echo BACKEND_BOOTSTRAP_EMPTY_STATE_CHANGED; return 35; }
+}
+case "$workspace_state" in
+ ready) require_cnz_workspace ;;
+ bootstrap_required|bootstrap_resume_required)
+  test -n "$bootstrap_email"
+  if [ "$workspace_state" = bootstrap_required ]; then
+   require_bootstrap_state "$bootstrap_email" bootstrap_ready
+  else
+   require_bootstrap_state "$bootstrap_email" bootstrap_resume_ready
+  fi
+  ;;
+ *) echo BACKEND_WORKSPACE_STATE_UNKNOWN; exit 35 ;;
+esac
 new_release="$root/releases/$sha"; new_project="$new_release/source/WeKnora-0.9.1"
 old_release="$root/releases/$runtime_sha"; old_project="$old_release/source/WeKnora-0.9.1"
 active_release="$root/releases/$active_sha"; active_project="$active_release/source/WeKnora-0.9.1"
@@ -190,7 +244,6 @@ PY
 compose_new() { docker compose -p cnz-weknora --project-directory "$new_project" --env-file "$new_project/.env" -f "$new_project/docker-compose.yml" -f "$new_release/docker-compose.testkb.override.yml" "$@"; }
 compose_old() { docker compose -p cnz-weknora --project-directory "$old_project" --env-file "$old_project/.env" -f "$old_project/docker-compose.yml" -f "$active_release/docker-compose.testkb.override.yml" "$@"; }
 compose_bootstrap_new() { docker compose -p cnz-weknora --project-directory "$new_project" --env-file "$new_project/.env" -f "$new_project/docker-compose.yml" -f "$new_release/docker-compose.testkb.override.yml" -f "$new_release/docker-compose.testkb.bootstrap.override.yml" "$@"; }
-compose_bootstrap_old() { docker compose -p cnz-weknora --project-directory "$active_project" --env-file "$active_project/.env" -f "$active_project/docker-compose.yml" -f "$active_release/docker-compose.testkb.override.yml" -f "$new_release/docker-compose.testkb.bootstrap.override.yml" "$@"; }
 check_compose() {
  project_config="$1"; expected_profile="$2"; shift 2
  "$@" config --format json | python3 -c '
@@ -237,19 +290,6 @@ wait_app() {
  done
  test "$ready" -eq 1
 }
-wait_bootstrap() {
- expected="$1"; ready=0
- for _ in $(seq 1 60); do
-  image="$(docker inspect -f '{{.Image}}' cnz-weknora-bootstrap 2>/dev/null || true)"
-  health="$(docker inspect -f '{{.State.Health.Status}}' cnz-weknora-bootstrap 2>/dev/null || true)"
-  api="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:39302/health 2>/dev/null || true)"
-  config="$(curl -fsS --max-time 3 http://127.0.0.1:39302/api/v1/auth/config 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("registration_mode",""))' 2>/dev/null || true)"
-  profile_absent=1; docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-bootstrap 2>/dev/null | grep -q '^WEKNORA_FEATURE_PROFILE=' && profile_absent=0 || true
-  if [ "$image" = "$expected" ] && [ "$health" = healthy ] && [ "$api" = 200 ] && [ "$config" = self_serve ] && [ "$profile_absent" = 1 ]; then ready=1; break; fi
-  sleep 2
- done
- test "$ready" -eq 1
-}
 frontend_id="$(docker inspect -f '{{.Id}}' cnz-weknora-frontend)"
 docreader_id="$(docker inspect -f '{{.Id}}' cnz-weknora-docreader)"
 postgres_id="$(docker inspect -f '{{.Id}}' cnz-weknora-postgres)"
@@ -257,7 +297,6 @@ redis_id="$(docker inspect -f '{{.Id}}' cnz-weknora-redis)"
 ollama_id="$(docker inspect -f '{{.Id}}' cnz-weknora-ollama)"
 runtime_profile="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app | sed -n 's/^WEKNORA_FEATURE_PROFILE=//p')"
 case "$runtime_profile" in ""|cnz-knowledge-admin) ;; *) echo BACKEND_RUNTIME_PROFILE_UNKNOWN; exit 34 ;; esac
-if [ "$bootstrap_present" = 1 ]; then test "$(docker inspect -f '{{.Image}}' cnz-weknora-bootstrap)" = "$old_image"; fi
 volumes_before="$(docker volume ls -q --filter name=cnz-weknora | sort)"
 test "$(readlink -f "$root/active-release")" = "$old_active"
 schema_before="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "select version,dirty from schema_migrations order by version desc limit 1"')"
@@ -266,17 +305,12 @@ test "$(fingerprint_source "$new_project")" = "$fingerprint"
 test "$(sha256sum "$new_release/docker-compose.testkb.bootstrap.override.yml" | cut -d' ' -f1)" = "$(cat "$new_release/BOOTSTRAP_OVERRIDE_SHA256")"
 check_compose "$new_project/config/config.yaml" cnz-knowledge-admin compose_new
 check_compose "$old_project/config/config.yaml" "$runtime_profile" compose_old
-if [ "$bootstrap_present" = 1 ]; then
- test -f "$new_release/docker-compose.testkb.bootstrap.override.yml"
- test "$(sha256sum "$new_release/docker-compose.testkb.bootstrap.override.yml" | cut -d' ' -f1)" = "$(cat "$new_release/BOOTSTRAP_OVERRIDE_SHA256")"
- compose_bootstrap_old config --format json | python3 -c 'import json,os,sys; c=json.load(sys.stdin); s=c["services"]; assert set(s)=={"app","frontend","docreader","postgres","redis","ollama","bootstrap-app"}; b=s["bootstrap-app"]; assert b["container_name"]=="cnz-weknora-bootstrap"; assert b["image"]=="cnz-weknora-app:dev"; assert b["environment"]["DISABLE_REGISTRATION"]=="false"; assert b["environment"]["OIDC_AUTH_ENABLE"]=="false"; assert b["environment"].get("WEKNORA_FEATURE_PROFILE","")==""; assert b["environment"]["OLLAMA_BASE_URL"]=="http://ollama:11434"; assert set(b["networks"])=={"WeKnora-network"}; got={(v["type"],v["source"],v["target"],bool(v.get("read_only",False))) for v in b.get("volumes",[])}; expected={("volume","data-files","/data/files",False),("volume","docreader-tmp","/tmp/docreader",True),("bind",os.path.abspath(sys.argv[1]),"/app/config/config.yaml",False)}; assert got==expected,got; p=b.get("ports",[]); assert len(p)==1 and p[0].get("host_ip")=="127.0.0.1" and p[0].get("published")=="39302" and p[0].get("target")==8080,p' "$active_project/config/config.yaml"
-fi
-test "$(docker inspect -f '{{.Image}}' cnz-weknora-app)" = "$old_image"
+
 if docker image inspect "$rollback_tag" >/dev/null 2>&1; then
  test "$(docker image inspect -f '{{.Id}}' "$rollback_tag")" = "$old_image"
 else docker image tag "$old_image" "$rollback_tag"; fi
 phase=app_build; switch_started=1; app_replace_started=0
-app_quiesce_started=0; bootstrap_quiesce_started=0
+app_quiesce_started=0
 rollback() {
  code=$?; trap - EXIT; set +e
  if [ "$code" -ne 0 ]; then echo "BACKEND_UPGRADE_FAILED_PHASE=$phase"; fi
@@ -285,10 +319,6 @@ rollback() {
   if [ "$app_replace_started" -eq 1 ] || [ "$app_quiesce_started" -eq 1 ]; then
   compose_old up -d --no-deps app || { echo BACKEND_ROLLBACK_RECREATE_FAILED; exit 90; }
   wait_app "$old_image" "$runtime_profile" || { echo BACKEND_ROLLBACK_HEALTH_FAILED; exit 90; }
-  fi
-  if [ "$bootstrap_present" = 1 ] && { [ "$app_replace_started" -eq 1 ] || [ "$bootstrap_quiesce_started" -eq 1 ]; }; then
-   compose_bootstrap_old up -d --no-deps --no-build bootstrap-app || { echo BACKEND_ROLLBACK_BOOTSTRAP_RECREATE_FAILED; exit 90; }
-   wait_bootstrap "$old_image" || { echo BACKEND_ROLLBACK_BOOTSTRAP_HEALTH_FAILED; exit 90; }
   fi
   current_active="$(readlink -f "$root/active-release" 2>/dev/null || true)"
   if [ "$current_active" = "$new_project" ]; then
@@ -300,31 +330,37 @@ rollback() {
  fi
  exit "$code"
 }
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 trap rollback EXIT
 check_compose "$new_project/config/config.yaml" cnz-knowledge-admin compose_new
-if [ "$bootstrap_present" = 1 ]; then
- compose_bootstrap_new config --format json | python3 -c 'import json,os,sys; c=json.load(sys.stdin); s=c["services"]["bootstrap-app"]; assert s["container_name"]=="cnz-weknora-bootstrap"; assert s["image"]=="cnz-weknora-app:dev"; assert s["environment"]["DISABLE_REGISTRATION"]=="false"; assert s["environment"]["OIDC_AUTH_ENABLE"]=="false"; assert s["environment"].get("WEKNORA_FEATURE_PROFILE","")==""; assert any(p.get("host_ip")=="127.0.0.1" and p.get("target")==8080 and p.get("published")=="39302" for p in s.get("ports",[])); assert set(s.get("networks",{}))=={"WeKnora-network"}; got={(v["type"],v["source"],v["target"],bool(v.get("read_only",False))) for v in s.get("volumes",[])}; expected={("volume","data-files","/data/files",False),("volume","docreader-tmp","/tmp/docreader",True),("bind",os.path.abspath(sys.argv[1]),"/app/config/config.yaml",False)}; assert got==expected,(got,expected); assert all("/var/run/docker.sock" not in str(m) for m in s.get("volumes",[]))' "$new_project/config/config.yaml"
- compose_bootstrap_new config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["bootstrap-app"]; assert s["environment"]["OLLAMA_BASE_URL"]=="http://ollama:11434"; p=s.get("ports",[]); assert len(p)==1 and p[0].get("host_ip")=="127.0.0.1" and p[0].get("published")=="39302" and p[0].get("target")==8080,p'
+if [[ "$workspace_state" = bootstrap_required || "$workspace_state" = bootstrap_resume_required ]]; then
+ compose_bootstrap_new config --format json | python3 -c 'import json,sys; c=json.load(sys.stdin); s=c["services"]["bootstrap-app"]; e=s["environment"]; assert s.get("container_name") is None and s["restart"]=="no" and s.get("ports",[])==[]; assert e["DISABLE_REGISTRATION"]=="true" and e["OIDC_AUTH_ENABLE"]=="false"; assert e["WEKNORA_TENANT_SELF_SERVICE_CREATION_ENABLED"]=="false" and e["WEKNORA_TENANT_ENABLE_CROSS_TENANT_ACCESS"]=="false" and e["WEKNORA_AUTH_DEFAULT_TENANT_MODE"]=="tenantless"; assert e.get("WEKNORA_FEATURE_PROFILE","")==""; assert set(s.get("networks",{}))=={"WeKnora-network"}'
+ compose_bootstrap_new config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["bootstrap-app"]; assert s["environment"]["OLLAMA_BASE_URL"]=="http://ollama:11434"'
 fi
 compose_new build app
 new_image="$(docker image inspect -f '{{.Id}}' cnz-weknora-app:dev)"
 test -n "$new_image" && test "$new_image" != "$old_image"
 phase=workspace_quiesce
-if [ "$bootstrap_present" = 1 ]; then
- bootstrap_quiesce_started=1
- docker stop --time 60 cnz-weknora-bootstrap >/dev/null
-fi
 app_quiesce_started=1
 docker stop --time 60 cnz-weknora-app >/dev/null
+if [[ "$workspace_state" = bootstrap_required || "$workspace_state" = bootstrap_resume_required ]]; then
+ phase=workspace_bootstrap
+ if [ "$workspace_state" = bootstrap_required ]; then
+  require_bootstrap_state "$bootstrap_email" bootstrap_ready
+ else
+  require_bootstrap_state "$bootstrap_email" bootstrap_resume_ready
+ fi
+ WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_EMAIL="$bootstrap_email" WEKNORA_BOOTSTRAP_TENANT_NAME='中汽零部件' compose_bootstrap_new run --rm --no-deps bootstrap-app
+ echo WORKSPACE_BOOTSTRAP_CREATED=1
+else
+ echo WORKSPACE_BOOTSTRAP_CREATED=0
+fi
 require_cnz_workspace
 phase=app_replace; app_replace_started=1
 compose_new up -d --no-deps app
 phase=app_health; wait_app "$new_image" cnz-knowledge-admin
-if [ "$bootstrap_present" = 1 ]; then
- phase=bootstrap_replace
- compose_bootstrap_new up -d --no-deps --no-build bootstrap-app
- phase=bootstrap_health; wait_bootstrap "$new_image"
-fi
 schema_after="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "select version,dirty from schema_migrations order by version desc limit 1"')"
 test "$schema_after" = "$schema_before"
 test "$(docker inspect -f '{{.Id}}' cnz-weknora-frontend)" = "$frontend_id"
@@ -350,7 +386,6 @@ echo "ACTIVE_RELEASE=$sha"
 echo "APP_IMAGE=$new_image"
 echo "DATABASE_SCHEMA=$schema_after"
 echo "OIDC_AUTH_ENABLE=false"
-if [ "$bootstrap_present" = 1 ]; then echo "BOOTSTRAP_AUTH_CONFIG=self_serve"; fi
 trap - EXIT
 '''
 
@@ -381,9 +416,10 @@ def make_bundle(commit, archive, work):
   tar.add(marker,arcname="DEPLOYED_FROM_CODE"); tar.add(uf,arcname="UPSTREAM_COMMIT")
  return packed,base.source_fingerprint(source)
 
-def upgrade(target, archive, backup):
+def upgrade(target, archive, backup, bootstrap_admin_email=""):
  if target not in TARGETS: raise ValueError("F1: only yunan-101 is authorized")
  if not archive.is_file(): raise ValueError("F2: pinned upstream archive is missing")
+ if bootstrap_admin_email and not EMAIL_RE.fullmatch(bootstrap_admin_email): raise ValueError("F1: bootstrap admin email is malformed")
  branch=base.run(["git","branch","--show-current"],10)
  if branch.returncode or branch.stdout.strip()!="main": raise RuntimeError("F1: deployment must run from main")
  fetched=base.run(["git","fetch","--no-tags","origin","main"],120)
@@ -402,15 +438,15 @@ def upgrade(target, archive, backup):
   raise ValueError("F3: backup must be a direct child of CNZ backup root")
  with tempfile.TemporaryDirectory(prefix="cnz-weknora-backend-") as tmp:
   work=Path(tmp); packed,fingerprint=make_bundle(commit,archive,work)
-  checked=remote(target,PREFLIGHT,commit,fingerprint,backup,timeout=90)
+  checked=remote(target,PREFLIGHT,commit,fingerprint,backup,bootstrap_admin_email,timeout=90)
   if checked.returncode or b"BACKEND_PREFLIGHT_OK" not in checked.stdout: raise RuntimeError("F3: backend preflight rejected target")
   r=re.search(rb"RUNTIME_SHA=([0-9a-f]{40})",checked.stdout)
   a=re.search(rb"ACTIVE_SHA=([0-9a-f]{40})",checked.stdout)
   i=re.search(rb"OLD_IMAGE=(sha256:[0-9a-f]{64})",checked.stdout)
-  b=re.search(rb"BOOTSTRAP_PRESENT=([01])",checked.stdout)
-  if not r or not a or not i or not b: raise RuntimeError("F3: active/runtime release, image, or bootstrap state missing")
+  w=re.search(rb"WORKSPACE_STATE=(ready|bootstrap_required|bootstrap_resume_required)",checked.stdout)
+  if not r or not a or not i or not w: raise RuntimeError("F3: active/runtime release, image, or workspace state missing")
   runtime_sha,active_sha,old_image=r.group(1).decode(),a.group(1).decode(),i.group(1).decode()
-  bootstrap_present=b.group(1).decode()
+  workspace_state=w.group(1).decode()
   incoming=f"{REMOTE_ROOT}/.incoming-{commit}"
   create=f"set -euo pipefail; test ! -e {incoming!r} && test ! -L {incoming!r}; install -d -m 0755 {incoming!r}"
   if remote(target,create,commit,timeout=60).returncode: raise RuntimeError("F4: incoming release exists")
@@ -419,7 +455,7 @@ def upgrade(target, archive, backup):
   ready=remote(target,CONFIGURE,commit,timeout=60)
   if ready.returncode or b"BACKEND_RELEASE_READY" not in ready.stdout:
    base.cleanup_incoming(target,commit); raise RuntimeError("F4: release staging failed")
-  result=remote(target,UPGRADE,commit,runtime_sha,active_sha,old_image,fingerprint,backup,bootstrap_present,timeout=3600)
+  result=remote(target,UPGRADE,commit,runtime_sha,active_sha,old_image,fingerprint,backup,workspace_state,bootstrap_admin_email,timeout=3600)
   if result.returncode:
    match=re.search(rb"BACKEND_UPGRADE_FAILED_PHASE=([a-z_]+)",result.stdout+result.stderr)
    phase=match.group(1).decode() if match else "unknown"
@@ -427,16 +463,17 @@ def upgrade(target, archive, backup):
    raise RuntimeError(f"F5: app-only upgrade failed at {phase}")
   expected=(b"BACKEND_UPGRADE_OK_APP_ONLY",f"ACTIVE_RELEASE={commit}".encode(),b"DATABASE_SCHEMA=138|f",b"OIDC_AUTH_ENABLE=false")
   if any(x not in result.stdout for x in expected): raise RuntimeError("F6: completion marker missing")
-  if bootstrap_present == "1" and b"BOOTSTRAP_AUTH_CONFIG=self_serve" not in result.stdout: raise RuntimeError("F6: bootstrap readiness marker missing")
-  print(f"CNZ WeKnora app upgraded at {commit}; schema 138 unchanged; OIDC stays disabled; bootstrap updated={bootstrap_present}")
+  if workspace_state == "bootstrap_required" and b"WORKSPACE_BOOTSTRAP_CREATED=1" not in result.stdout: raise RuntimeError("F6: workspace bootstrap completion marker missing")
+  print(f"CNZ WeKnora app upgraded at {commit}; schema 138 unchanged; OIDC stays disabled; workspace bootstrap={workspace_state}")
 
 def main():
  parser=argparse.ArgumentParser(description=__doc__)
  parser.add_argument("--target",required=True)
  parser.add_argument("--upstream-archive",type=Path,required=True)
  parser.add_argument("--backup-path",required=True)
+ parser.add_argument("--bootstrap-admin-email",default="",help="explicitly bind the existing sole system admin to a new CNZ workspace")
  args=parser.parse_args()
- try: upgrade(args.target,args.upstream_archive,args.backup_path)
+ try: upgrade(args.target,args.upstream_archive,args.backup_path,args.bootstrap_admin_email)
  except (OSError,RuntimeError,ValueError,subprocess.TimeoutExpired,tarfile.TarError) as exc:
   print(f"CNZ backend upgrade stopped safely: {exc}",file=sys.stderr); return 1
  return 0
