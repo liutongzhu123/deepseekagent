@@ -12,7 +12,7 @@
 #   - detail: 详细说明（长任务用，可引用 docs/ 下的设计文档）
 
 meta:
-  updated_at: 2026-11-26
+  updated_at: 2026-11-30
   owner: supervisor
   next_task_hint: KB_IDENTITY_STACK
 
@@ -995,6 +995,7 @@ tasks:
       2026-11-27 状态续记：PR #258/#259/#260 已合并，active release 为 `a763d735c68f9e4224c33ca78ee59dafd2ea4099`；部署前 CNZ-only 快照已校验。首位系统管理员账号已创建并回读确认 `is_system_admin=true`；loopback bootstrap 和临时管理员邮箱配置已删除，主服务保持 `invite_only`、OIDC=false，schema=`138|f`，yunan-persist 5/5 healthy。精确计数为 users=1、system_admins=1、tenants=0、organizations=0、knowledge_bases=0、knowledges=0、resources=0、data_sources=0、chunks=0、messages=0。未导入客户资料；WeKnora 合成资料上传/检索、OIDC 联调和整栈冷恢复一致性门仍未完成。
       2026-11-27 后续只读复核：CNZ 六个容器健康、yunan-persist 五个容器健康，testkb API/UI=200；users=1、system_admins=1，其余已检查业务表为 0。Redis 有界 SCAN/PTTL 聚合确认在线 8 keys=6 个短 TTL asynq 进程心跳+2 个持久注册表；同一快照在无网络临时 Redis 按 AOF manifest 恢复为 2 个持久注册表，其他类型均为 0，AOF 状态正常。asynq v0.26.0 心跳与注册表实现支持该差异解释；未输出具体 key/值或认证信息，未比较持久值/验证任务恢复，故整栈恢复门仍未通过。临时容器和目录自动清理；未部署或写入在线数据库。发现 PATH 外已有 Go 1.26.11，真实 router 包的 TestInstallCNZFeatureProfile 实际执行通过。随后将测试原文目录改为临时目录并显式启用 RBAC，独立复核通过；重新校验 6441 文件/八补丁后，CI 同一筛选的 repository/service/handler/router/types 五包在允许 loopback 的本地环境全部通过，取代此前 Go 未运行状态。当前 tenants=0，部署 profile 前需先由指定管理员初始化中汽工作区；本轮未部署。
       2026-11-27 PR #263 三项CI全部成功并已合并，main=1b0b2d4ca7a7157e27ddc872bfb2ef51df0ab500；服务端功能profile、平台密钥管理收口、工作区升级门禁与替换前回滚修正已进入主分支。本地部署相关定向83 passed；最终路由检查1.319s通过，去除新增限制时404断言失败。干净main发布包重新复现6441文件/八补丁，并记录源码指纹与包SHA-256。合并后testkb仍运行a763d735，工作区检查not_ready，yunan-persist五项健康；尚未部署本次代码。等待指定管理员初始化中汽工作区后生成新快照，随后进行app升级及合成资料/权限/SSO/恢复验收，任务保持doing。GitHub登录已核实有效，曾被网络限制误判，不再作为当前阻塞。
+      2026-11-30 PR #273（复用经校验的 staged release、补全部署完成标记诊断）在 main 合并，3/3 CI 通过，合并提交 47522aed4df6d88d99af3d4142e44010ebb7bd7f。使用部署前 CNZ-only 快照 `/var/backups/cnz-weknora/20261130T112627Z-a763d735c68f9e4224c33ca78ee59dafd2ea4099.qYQjgh` 从已校验 staged release 完成 app-only 升级；独立只读回读 active release 与 DEPLOYED_FROM_CODE 均为 47522aed4df6d88d99af3d4142e44010ebb7bd7f，新 app 镜像 healthy，profile=cnz-knowledge-admin，注册关闭、OIDC=false，API/UI=200，schema=138|false。CNZ 六容器运行，yunan-persist 五容器 healthy；数据库为 tenants=1、members=1、workspace_ready=true，knowledge_bases/knowledges/resources/chunks/messages 均为 0，没有导入客户资料。zqkb.yunanht.com DNS 解析到 101.201.74.10，HTTPS 200 且返回 WeKnora HTML；未通过浏览器登录态完成菜单/页面联调。WeKnora 合成资料上传、真实检索/引用、真实 IdP、角色/API 拒绝、双端退出以及整栈冷恢复一致性仍未验收；冷恢复复测此前被审批拦截，不得绕过。任务保持 doing。
   - id: INFRA_BACKLOG
     title: 需求清单 + 任务台账（机器可读）
     status: done
