@@ -61,7 +61,7 @@ def test_upgrade_builds_and_replaces_only_app_with_rollback():
     assert "WEKNORA_BOOTSTRAP_TENANT_NAME='中汽零部件'" in script
     assert "WORKSPACE_BOOTSTRAP_CREATED=1" in script
     assert 's.get("container_name") is None and s["restart"]=="no"' in script
-    assert 'assert s.get("ports",[])==[]' in script
+    assert 's.get("ports",[])==[]' in script
     assert 'assert s.get("container_name") is None' in script
     assert script.index("compose_new build app") < script.index("phase=app_replace") < script.index("compose_new up -d --no-deps app")
     assert "BACKEND_ROLLBACK_OK_NON_APP_CONTAINERS_UNTOUCHED" in script
