@@ -386,7 +386,7 @@ def test_success_path_uses_clean_commit_and_verified_backup(monkeypatch, tmp_pat
     monkeypatch.setattr(upgrade.base, "run", fake_git)
     monkeypatch.setattr(upgrade, "make_bundle", lambda *_: (bundle, "d" * 64))
     responses = [
-        Result(b"BACKEND_PREFLIGHT_OK\nACTIVE_SHA=" + b"e" * 40 + b"\nRUNTIME_SHA=" + b"b" * 40 + b"\nOLD_IMAGE=sha256:" + b"c" * 64 + b"\nWORKSPACE_STATE=ready\n"),
+        Result(b"BACKEND_PREFLIGHT_OK\nACTIVE_SHA=" + b"e" * 40 + b"\nRUNTIME_SHA=" + b"b" * 40 + b"\nOLD_IMAGE=sha256:" + b"c" * 64 + b"\nRELEASE_STATE=new\nWORKSPACE_STATE=ready\n"),
         Result(b""), Result(b"BACKEND_RELEASE_READY\n"),
         Result(b"BACKEND_UPGRADE_OK_APP_ONLY\nACTIVE_RELEASE=" + sha.encode() + b"\nDATABASE_SCHEMA=138|f\nOIDC_AUTH_ENABLE=false\nWORKSPACE_BOOTSTRAP_CREATED=0\n"),
     ]
