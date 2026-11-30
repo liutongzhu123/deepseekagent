@@ -116,6 +116,13 @@ BOOTSTRAP_STATE_GUARD = r'''bootstrap_state_query() {
 PREFLIGHT=r'''set -Eeuo pipefail
 ''' + WORKSPACE_GUARD + BOOTSTRAP_STATE_GUARD + r'''sha="$1"; fingerprint="$2"; backup="$3"; bootstrap_email="$4"; root=/opt/cnz-weknora
 [[ "$sha" =~ ^[0-9a-f]{40}$ && "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
+new_release="$root/releases/$sha"; new_project="$new_release/source/WeKnora-0.9.1"
+if [ -e "$new_release" ] || [ -L "$new_release" ]; then
+ test -d "$new_release" && test ! -L "$new_release"
+ test -f "$new_release/DEPLOYED_FROM_CODE" && grep -Fxq "$sha" "$new_release/DEPLOYED_FROM_CODE"
+ test -f "$new_project/docker-compose.yml" && test -f "$new_release/docker-compose.testkb.override.yml"
+ release_state=ready
+else release_state=new; fi
 case "$backup" in /var/backups/cnz-weknora/*) ;; *) exit 31 ;; esac
 backup="$(realpath -e -- "$backup")"
 case "$backup" in /var/backups/cnz-weknora/*) ;; *) exit 31 ;; esac
@@ -188,7 +195,7 @@ elif [ -n "$bootstrap_email" ]; then
 else echo BACKEND_WORKSPACE_NOT_READY; exit 35; fi
 old_image="$(docker inspect -f '{{.Image}}' cnz-weknora-app)"
 test "$(docker inspect -f '{{.Config.Image}}' cnz-weknora-app)" = cnz-weknora-app:dev
-printf 'BACKEND_PREFLIGHT_OK\nACTIVE_SHA=%s\nRUNTIME_SHA=%s\nOLD_IMAGE=%s\nWORKSPACE_STATE=%s\n' "$active_sha" "$runtime_sha" "$old_image" "$workspace_state"
+printf 'BACKEND_PREFLIGHT_OK\nACTIVE_SHA=%s\nRUNTIME_SHA=%s\nOLD_IMAGE=%s\nWORKSPACE_STATE=%s\nRELEASE_STATE=%s\n' "$active_sha" "$runtime_sha" "$old_image" "$workspace_state" "$release_state"
 '''
 
 CONFIGURE=r'''set -euo pipefail
@@ -423,6 +430,15 @@ def make_bundle(commit, archive, work):
   tar.add(marker,arcname="DEPLOYED_FROM_CODE"); tar.add(uf,arcname="UPSTREAM_COMMIT")
  return packed,base.source_fingerprint(source)
 
+def release_state_from_preflight(output):
+ match=re.search(rb"RELEASE_STATE=(new|ready)",output)
+ if not match: raise RuntimeError("F3: source-release state missing")
+ return match.group(1).decode()
+
+def missing_completion_markers(output, commit):
+ expected=(b"BACKEND_UPGRADE_OK_APP_ONLY",f"ACTIVE_RELEASE={commit}".encode(),b"DATABASE_SCHEMA=138|f",b"OIDC_AUTH_ENABLE=false")
+ return tuple(marker.split(b"=",1)[0].decode() for marker in expected if marker not in output)
+
 def upgrade(target, archive, backup, bootstrap_admin_email=""):
  if target not in TARGETS: raise ValueError("F1: only yunan-101 is authorized")
  if not archive.is_file(): raise ValueError("F2: pinned upstream archive is missing")
@@ -452,24 +468,26 @@ def upgrade(target, archive, backup, bootstrap_admin_email=""):
   i=re.search(rb"OLD_IMAGE=(sha256:[0-9a-f]{64})",checked.stdout)
   w=re.search(rb"WORKSPACE_STATE=(ready|bootstrap_required|bootstrap_resume_required)",checked.stdout)
   if not r or not a or not i or not w: raise RuntimeError("F3: active/runtime release, image, or workspace state missing")
+  release_state=release_state_from_preflight(checked.stdout)
   runtime_sha,active_sha,old_image=r.group(1).decode(),a.group(1).decode(),i.group(1).decode()
   workspace_state=w.group(1).decode()
-  incoming=f"{REMOTE_ROOT}/.incoming-{commit}"
-  create=f"set -euo pipefail; test ! -e {incoming!r} && test ! -L {incoming!r}; install -d -m 0755 {incoming!r}"
-  if remote(target,create,commit,timeout=60).returncode: raise RuntimeError("F4: incoming release exists")
-  if base.stream_bundle(target,commit,packed).returncode:
-   base.cleanup_incoming(target,commit); raise RuntimeError("F4: source transfer failed")
-  ready=remote(target,CONFIGURE,commit,timeout=60)
-  if ready.returncode or b"BACKEND_RELEASE_READY" not in ready.stdout:
-   base.cleanup_incoming(target,commit); raise RuntimeError("F4: release staging failed")
+  if release_state=="new":
+   incoming=f"{REMOTE_ROOT}/.incoming-{commit}"
+   create=f"set -euo pipefail; test ! -e {incoming!r} && test ! -L {incoming!r}; install -d -m 0755 {incoming!r}"
+   if remote(target,create,commit,timeout=60).returncode: raise RuntimeError("F4: incoming release exists")
+   if base.stream_bundle(target,commit,packed).returncode:
+    base.cleanup_incoming(target,commit); raise RuntimeError("F4: source transfer failed")
+   ready=remote(target,CONFIGURE,commit,timeout=60)
+   if ready.returncode or b"BACKEND_RELEASE_READY" not in ready.stdout:
+    base.cleanup_incoming(target,commit); raise RuntimeError("F4: source release staging failed")
   result=remote(target,UPGRADE,commit,runtime_sha,active_sha,old_image,fingerprint,backup,workspace_state,bootstrap_admin_email,timeout=3600)
   if result.returncode:
    match=re.search(rb"BACKEND_UPGRADE_FAILED_PHASE=([a-z_]+)",result.stdout+result.stderr)
    phase=match.group(1).decode() if match else "unknown"
    if b"BACKEND_ROLLBACK_" in result.stdout+result.stderr: phase += "; rollback attention required"
    raise RuntimeError(f"F5: app-only upgrade failed at {phase}")
-  expected=(b"BACKEND_UPGRADE_OK_APP_ONLY",f"ACTIVE_RELEASE={commit}".encode(),b"DATABASE_SCHEMA=138|f",b"OIDC_AUTH_ENABLE=false")
-  if any(x not in result.stdout for x in expected): raise RuntimeError("F6: completion marker missing")
+  missing=missing_completion_markers(result.stdout,commit)
+  if missing: raise RuntimeError("F6: completion marker missing: "+", ".join(missing))
   if workspace_state == "bootstrap_required" and b"WORKSPACE_BOOTSTRAP_CREATED=1" not in result.stdout: raise RuntimeError("F6: workspace bootstrap completion marker missing")
   print(f"CNZ WeKnora app upgraded at {commit}; schema 138 unchanged; OIDC stays disabled; workspace bootstrap={workspace_state}")
 
