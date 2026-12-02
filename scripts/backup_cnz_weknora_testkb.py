@@ -12,6 +12,8 @@ F7 the active .env is not copied; database and volume archives may contain persi
 F8 psql needs the table-count SQL forwarded into the container; an empty baseline is rejected before a snapshot can complete.
 F9 the \\gexec generator prints its SQL rows as well as executed counts; collect counts through a temporary table and emit only the normalized rows.
 F10 an OIDC-enabled runtime must pass the bundled value-free HTTPS/PKCE/callback contract; older releases without the validator are accepted only while OIDC is disabled.
+F11 runtime Config.Env is not an unambiguous JSON string array, registration is
+     enabled, or the feature profile is outside the allowlist: refuse the snapshot.
 Snapshot directory is mode 0700 and every snapshot artifact is mode 0600.
 
 The brief outage is limited to the isolated CNZ app, docreader, and Redis containers.
@@ -86,18 +88,28 @@ cmp -s "$active/.env" "$runtime_source/.env"
 test "$(docker ps --filter name='^cnz-weknora-app$' --format '{{.Status}}' | grep -c '(healthy)' || true)" -eq 1
 test "$(docker ps --filter name='^cnz-weknora-postgres$' --format '{{.Status}}' | grep -c '(healthy)' || true)" -eq 1
 test "$(docker ps --filter name='^cnz-weknora-redis$' --format '{{.Status}}' | grep -c '(healthy)' || true)" -eq 1
-app_env="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app)"
-grep -Fxq 'DISABLE_REGISTRATION=true' <<<"$app_env"
 oidc_contract="$runtime_release/cnz_oidc_contract.py"
 if [ -f "$oidc_contract" ] && [ ! -L "$oidc_contract" ]; then
-  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app | python3 "$oidc_contract" --environment-lines >/dev/null
+  runtime_state="$(docker inspect -f '{{json .Config.Env}}' cnz-weknora-app | python3 "$oidc_contract" --runtime-json)"
 else
-  grep -Fxq 'OIDC_AUTH_ENABLE=false' <<<"$app_env"
+  runtime_state="$(docker inspect -f '{{json .Config.Env}}' cnz-weknora-app | python3 -c '
+import json,sys
+payload=json.load(sys.stdin)
+if not isinstance(payload,list): raise SystemExit(1)
+env={}
+for item in payload:
+    if not isinstance(item,str) or "=" not in item: raise SystemExit(1)
+    key,value=item.split("=",1)
+    if not key or key in env: raise SystemExit(1)
+    env[key]=value
+profile=env.get("WEKNORA_FEATURE_PROFILE","")
+if env.get("DISABLE_REGISTRATION")!="true" or env.get("OIDC_AUTH_ENABLE")!="false" or env.get("OIDC_AUTH_PKCE_ENABLED")!="true" or profile not in ("","cnz-knowledge-admin"): raise SystemExit(1)
+print("CNZ_RUNTIME_CONFIG_VALID enabled=false profile="+profile)
+')"
 fi
-profile_values="$(grep -E '^WEKNORA_FEATURE_PROFILE=' <<<"$app_env" || true)"
-case "$profile_values" in
-  ""|WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin) ;;
-  *) echo CNZ_FEATURE_PROFILE_UNEXPECTED; exit 23 ;;
+case "$runtime_state" in
+  'CNZ_RUNTIME_CONFIG_VALID enabled=false profile='|'CNZ_RUNTIME_CONFIG_VALID enabled=false profile=cnz-knowledge-admin'|'CNZ_RUNTIME_CONFIG_VALID enabled=true profile='|'CNZ_RUNTIME_CONFIG_VALID enabled=true profile=cnz-knowledge-admin') ;;
+  *) echo CNZ_RUNTIME_ENV_INVALID; exit 24 ;;
 esac
 ollama_present=0
 if docker inspect cnz-weknora-ollama >/dev/null 2>&1; then ollama_present=1; fi
@@ -199,7 +211,7 @@ on_exit() {
   restarted=$?
   if [ "$restarted" -ne 0 ]; then echo CNZ_BACKUP_SERVICE_RESTART_FAILED; exit 90; fi
   if [ "$code" -ne 0 ]; then echo "CNZ_BACKUP_FAILED_STAGE=$stage"; exit "$code"; fi
-  echo "CNZ_BACKUP_OK=$backup"
+echo "CNZ_BACKUP_OK=$backup"
 }
 trap on_exit EXIT
 stage=quiesce

@@ -262,6 +262,8 @@ def test_f7_build_precedes_startup_and_failed_start_preserves_volumes():
 def test_f8_f9_health_precedes_active_pointer():
     assert deploy.DEPLOY.index('test "$ready" -eq 1') < deploy.DEPLOY.rindex('mv -Tf')
     assert "http://127.0.0.1:39301/health" in deploy.DEPLOY
-    assert deploy.DEPLOY.index("WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin") < deploy.DEPLOY.rindex('mv -Tf')
+    assert 'python3 "$release/cnz_oidc_contract.py" --runtime-json | grep -Fxq' in deploy.DEPLOY
+    assert "{{range .Config.Env}}{{println .}}{{end}}" not in deploy.DEPLOY
+    assert deploy.DEPLOY.index("--runtime-json") < deploy.DEPLOY.rindex('mv -Tf')
     assert "http://127.0.0.1:18082/" in deploy.DEPLOY
     assert "ACTIVE_RELEASE=$sha" in deploy.DEPLOY

@@ -18,6 +18,8 @@ The locked WeKnora v0.9.1 handler uses `frontendBaseURLFor` when deriving the OI
 
 - First install and the transient bootstrap service keep OIDC disabled.
 - Backend upgrades validate both the old and new rendered Compose configurations before replacing only the app container. The new runtime is validated again after restart; logs report only `enabled=true|false`.
+- Runtime checks read Docker `Config.Env` as a JSON string array, split each entry only at its first `=`, and reject malformed or duplicate keys. A newline inside a secret value remains part of that value and cannot impersonate another setting; diagnostics contain only the validated mode/profile marker.
+- The backup script's compatibility path for an older release without the shared validator applies the same registration/profile restrictions and also requires `OIDC_AUTH_PKCE_ENABLED=true`; malformed or failed reads stop the backup. Backend rollback requires a complete validated runtime marker, while Ollama rollback requires a successful JSON read before comparing even an optional empty URL; neither accepts a failed inspection as proof of recovery.
 - Frontend-only upgrades validate the current and proposed configurations and do not change the app container.
 - Backup accepts an older release only when runtime OIDC is disabled. A release containing the validator may be backed up with OIDC enabled only if the same runtime contract passes.
 - The restore contract currently rejects an OIDC-enabled snapshot; it does not rewrite the snapshot into an OIDC-disabled restore configuration.

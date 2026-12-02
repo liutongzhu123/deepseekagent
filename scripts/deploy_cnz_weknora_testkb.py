@@ -10,6 +10,8 @@ F6 Compose isolation contract fails: no build/start.
 F7 image build failure: no startup.
 F8 startup health fails: stop only this project with compose down, preserving volumes.
 F9 active pointer is changed only after all checks pass.
+F10 live app Config.Env is malformed, ambiguous, registration-enabled, or not the
+    required first-install OIDC/profile state: do not activate the release.
 Unit tests must cover each failure. First-install only: existing CNZ containers or
 volumes abort; database upgrade/rollback is intentionally out of scope.
 """
@@ -175,7 +177,7 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 test "$ready" -eq 1
-docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app | grep -Fxq 'WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin'
+docker inspect -f '{{json .Config.Env}}' cnz-weknora-app | python3 "$release/cnz_oidc_contract.py" --runtime-json | grep -Fxq 'CNZ_RUNTIME_CONFIG_VALID enabled=false profile=cnz-knowledge-admin'
 for c in cnz-weknora-frontend cnz-weknora-docreader; do test "$(docker inspect -f '{{.State.Status}}' "$c")" = running; done
 ln -s "$project" "/opt/cnz-weknora/active-release.new.$sha"
 mv -Tf "/opt/cnz-weknora/active-release.new.$sha" /opt/cnz-weknora/active-release

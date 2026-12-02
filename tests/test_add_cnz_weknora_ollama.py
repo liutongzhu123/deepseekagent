@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -65,6 +67,69 @@ def test_remote_scripts_parse_and_deployment_targets_are_constrained(tmp_path):
     assert add.TARGETS == {"yunan-101"}
     assert "OLLAMA_HOST" in add.INSTALL
     assert "ports" in add.INSTALL
+
+
+def test_f7_runtime_environment_reader_preserves_json_boundaries_and_rejects_ambiguity(tmp_path):
+    script = add.INSTALL
+    start = script.index("runtime_env_value() {")
+    end = script.index("\n}\n", start) + 2
+    function = script[start:end]
+    docker = tmp_path / "docker"
+    docker.write_text("#!/bin/sh\ncat \"$CNZ_TEST_ENV_JSON\"\n", encoding="utf-8")
+    docker.chmod(0o755)
+
+    def run(entries):
+        payload = tmp_path / "environment.json"
+        payload.write_text(json.dumps(entries), encoding="utf-8")
+        return subprocess.run(
+            ["bash", "-c", function + "\nruntime_env_value OLLAMA_BASE_URL"],
+            env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ.get("PATH", ""), "CNZ_TEST_ENV_JSON": str(payload)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    valid = run(["OLLAMA_BASE_URL=http://old.example", "OTHER=value"])
+    assert valid.returncode == 0
+    assert valid.stdout == "http://old.example"
+    missing_optional_value = run(["OTHER=value"])
+    assert missing_optional_value.returncode == 0
+    assert missing_optional_value.stdout == ""
+    injected_other_value = run(["OLLAMA_BASE_URL=http://old.example", "OTHER=x\nOLLAMA_BASE_URL=http://attacker.example"])
+    assert injected_other_value.returncode == 0
+    assert injected_other_value.stdout == "http://old.example"
+    assert run(["OLLAMA_BASE_URL=http://old.example", "OLLAMA_BASE_URL=http://attacker.example"]).returncode != 0
+    assert run(["OLLAMA_BASE_URL=http://old.example\n"]).returncode != 0
+
+
+def test_f8_rollback_does_not_accept_failed_read_as_empty_old_url(tmp_path):
+    script = add.INSTALL
+    assert 'runtime_env_matches "$old_ollama_url"' in script
+    assert '"$(runtime_env_value OLLAMA_BASE_URL)" = "$old_ollama_url"' not in script
+    start = script.index("runtime_env_value() {")
+    value_end = script.index("\n}\n", start) + 2
+    matches_start = script.index("runtime_env_matches() {")
+    matches_end = script.index("\n}\n", matches_start) + 2
+    functions = script[start:value_end] + "\n" + script[matches_start:matches_end]
+    docker = tmp_path / "docker"
+    docker.write_text("#!/bin/sh\ncat \"$CNZ_TEST_ENV_JSON\"\n", encoding="utf-8")
+    docker.chmod(0o755)
+
+    def run(payload):
+        env_file = tmp_path / "environment.json"
+        env_file.write_text(payload, encoding="utf-8")
+        return subprocess.run(
+            ["bash", "-c", functions + '\nruntime_env_matches ""'],
+            env={**os.environ, "PATH": str(tmp_path) + os.pathsep + os.environ.get("PATH", ""), "CNZ_TEST_ENV_JSON": str(env_file)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    # Missing OLLAMA_BASE_URL is a valid empty value, but malformed JSON is not.
+    assert run('["OTHER=value"]').returncode == 0
+    assert run("not-json").returncode != 0
+    assert run('["OLLAMA_BASE_URL=", "OLLAMA_BASE_URL=http://ambiguous.example"]').returncode != 0
 
 
 def test_preflight_rejection_stops_before_transfer(monkeypatch, tmp_path):

@@ -7,6 +7,10 @@ F3 enabled with a malformed/non-HTTPS issuer, discovery URL, or endpoint: reject
 F4 enabled without client ID/secret or the openid scope: reject.
 F5 enabled with a callback base other than the approved HTTPS CNZ origin: reject.
 F6 diagnostics must never include client secret or other environment values.
+F7 runtime environment input is not a JSON string array or contains a malformed
+   entry or duplicate key: reject rather than guessing which value the app uses.
+F8 runtime registration is enabled or the feature profile is outside the CNZ
+   allowlist: reject the live runtime state.
 
 OIDC remains opt-in. This module validates configuration only; it never enables
 OIDC, mutates a release, or prints secret values.
@@ -102,19 +106,42 @@ def validate_compose_environment(environment: Mapping[str, object]) -> bool:
     return validate_oidc_environment(environment, require_pkce=True)
 
 
+def parse_runtime_environment(payload: object) -> dict[str, str]:
+    """Parse Docker's JSON Config.Env array without losing value boundaries."""
+    if not isinstance(payload, list):
+        raise OIDCContractError("F7: runtime environment must be a JSON string array")
+    environment: dict[str, str] = {}
+    for entry in payload:
+        if not isinstance(entry, str) or "=" not in entry:
+            raise OIDCContractError("F7: runtime environment entry is malformed")
+        key, value = entry.split("=", 1)
+        if not key or key in environment:
+            raise OIDCContractError("F7: runtime environment keys must be unique")
+        environment[key] = value
+    return environment
+
+
+def validate_runtime_environment(payload: object) -> tuple[bool, str]:
+    """Validate runtime OIDC, registration, and CNZ profile from Docker JSON."""
+    environment = parse_runtime_environment(payload)
+    enabled = validate_compose_environment(environment)
+    if environment.get("DISABLE_REGISTRATION") != "true":
+        raise OIDCContractError("F8: runtime registration must remain disabled")
+    profile = str(environment.get("WEKNORA_FEATURE_PROFILE", "")).strip()
+    if profile not in {"", "cnz-knowledge-admin"}:
+        raise OIDCContractError("F8: runtime feature profile is not approved")
+    return enabled, profile
+
+
 if __name__ == "__main__":
     import json
     import sys
 
     try:
-        if sys.argv[1:] == ["--environment-lines"]:
-            env = {}
-            for line in sys.stdin:
-                line = line.rstrip("\r\n")
-                if "=" in line:
-                    key, value = line.split("=", 1)
-                    env[key] = value
-            enabled = validate_compose_environment(env)
+        if sys.argv[1:] == ["--runtime-json"]:
+            enabled, profile = validate_runtime_environment(json.load(sys.stdin))
+            print(f"CNZ_RUNTIME_CONFIG_VALID enabled={str(enabled).lower()} profile={profile}")
+            raise SystemExit(0)
         elif sys.argv[1:] == ["--oidc-only"]:
             payload = json.load(sys.stdin)
             app = payload["services"]["app"]

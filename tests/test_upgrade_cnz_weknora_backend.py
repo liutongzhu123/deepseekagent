@@ -110,7 +110,10 @@ def test_upgrade_builds_and_replaces_only_app_with_rollback():
     script = upgrade.UPGRADE
     assert "compose_new build app" in script
     assert "compose_new up -d --no-deps app" in script
-    assert 'python3 "$new_release/cnz_oidc_contract.py" --environment-lines' in script
+    assert 'python3 "$new_release/cnz_oidc_contract.py" --runtime-json' in script
+    assert "--environment-lines" not in script
+    assert "{{range .Config.Env}}{{println .}}{{end}}" not in script
+    assert "{{json .Config.Env}}" in script
     assert 'echo "OIDC_AUTH_ENABLE=$oidc_mode"' in script
     assert "compose_old up -d --no-deps app" in script
     assert "compose_bootstrap_new run --rm --no-deps bootstrap-app" in script
@@ -130,11 +133,33 @@ def test_upgrade_builds_and_replaces_only_app_with_rollback():
     assert 'exec 9>"$root/.deploy.lock"' in script
     assert 'assert not definition.get("external",False)' in script
     assert 'assert not definition.get("driver_opts")' in script
+    assert 'runtime_state_matches "$runtime_state" "$expected_profile"' in script
+    assert "'CNZ_RUNTIME_CONFIG_VALID enabled=false profile=cnz-knowledge-admin'" in script
     assert 'assert definition.get("name") in (None,"cnz-weknora_"+logical)' in script
     assert "down -v" not in script and "volume rm" not in script
     assert "compose_new up -d --no-deps frontend" not in script
     assert script.index('app_mounts=') < script.index("compose_new up -d --no-deps app")
     assert 'set(c["networks"])=={"WeKnora-network"}' in script
+
+
+def test_f13a_failed_runtime_helper_cannot_match_empty_legacy_profile():
+    script = upgrade.UPGRADE
+    start = script.index("runtime_state_matches() {")
+    end = script.index("\n}\n", start) + 2
+    function = script[start:end]
+
+    def run(runtime_state, expected_profile):
+        return subprocess.run(
+            ["bash", "-c", function + "\nruntime_state_matches \"$1\" \"$2\"", "test", runtime_state, expected_profile],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert run("", "").returncode != 0
+    assert run("CNZ_RUNTIME_CONFIG_VALID enabled=false profile=", "").returncode == 0
+    assert run("CNZ_RUNTIME_CONFIG_VALID enabled=true profile=cnz-knowledge-admin", "cnz-knowledge-admin").returncode == 0
+    assert run("CNZ_RUNTIME_CONFIG_VALID enabled=false profile=unknown", "").returncode != 0
 
 
 def test_bootstrap_is_transient_and_persistent_bootstrap_services_are_rejected():
@@ -262,8 +287,8 @@ def test_bootstrap_runtime_is_profile_free_while_main_app_requires_profile():
     assert 'compose_bootstrap_new run --rm --no-deps bootstrap-app' in script
     assert 'require_bootstrap_state' in script
     assert "WEKNORA_BOOTSTRAP_TENANT_NAME='中汽零部件'" in script
-    assert 'wait_app "$new_image" cnz-knowledge-admin' in script
-    assert 'wait_app "$old_image" "$runtime_profile"' in script
+    assert 'wait_app "$new_image" cnz-knowledge-admin "$new_release/cnz_oidc_contract.py"' in script
+    assert 'wait_app "$old_image" "$runtime_profile" "$new_release/cnz_oidc_contract.py"' in script
 
 
 def test_post_upgrade_checks_database_siblings_volumes_and_validated_oidc_mode():
@@ -562,7 +587,7 @@ def test_rollback_restores_quiesced_app_after_workspace_gate_failure(replacement
     rollback = script[script.index('rollback() {'):script.index('\ntrap rollback EXIT')]
     harness = """set -eu
 phase=app_build; switch_started=1
-old_image=synthetic; runtime_profile=old
+old_image=synthetic; runtime_profile=old; new_release=/synthetic/release
 old_active=/synthetic/old; new_project=/synthetic/new; root=/synthetic; sha=synthetic
 app_replace_started="$CNZ_TEST_REPLACED"
 app_quiesce_started="$CNZ_TEST_QUIESCED"
@@ -586,7 +611,7 @@ def test_term_signal_runs_exit_rollback_after_app_quiescence():
     rollback = script[script.index('rollback() {'):script.index("\ntrap 'exit 129' HUP")]
     harness = """set -eu
 phase=workspace_bootstrap; switch_started=1; app_replace_started=0; app_quiesce_started=1
-old_image=synthetic; runtime_profile=old; old_active=/synthetic/old
+old_image=synthetic; runtime_profile=old; old_active=/synthetic/old; new_release=/synthetic/release
 new_project=/synthetic/new; root=/synthetic; sha=synthetic
 docker() { echo IMAGE_TAG_RESTORED; }
 compose_old() { echo APP_RECREATED; }

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -94,37 +96,53 @@ def test_remote_script_quiesces_and_restarts_only_cnz_services_in_safe_order():
     assert script.index('test ! -L "$backup_root"') < script.index('install -d -m 0700 "$backup_root"')
     assert 'app_stopped=1; docker stop --time 60 cnz-weknora-app' in script
     assert "CNZ_PERSISTENT_BOOTSTRAP_CONTAINER_FORBIDDEN" in script
-    assert "app_env=\"$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app)\"" in script
-    assert "grep -Fxq 'DISABLE_REGISTRATION=true' <<<\"$app_env\"" in script
     assert 'oidc_contract="$runtime_release/cnz_oidc_contract.py"' in script
-    assert 'python3 "$oidc_contract" --environment-lines >/dev/null' in script
-    assert "grep -Fxq 'OIDC_AUTH_ENABLE=false' <<<\"$app_env\"" in script
-    assert 'profile_values="$(grep -E \'^WEKNORA_FEATURE_PROFILE=\' <<<"$app_env" || true)"' in script
-    assert '""|WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin)' in script
-    assert "CNZ_FEATURE_PROFILE_UNEXPECTED" in script
-    assert script.index('profile_values="$(grep -E') < script.index('app_stopped=1; docker stop --time 60 cnz-weknora-app')
+    assert 'python3 "$oidc_contract" --runtime-json' in script
+    assert "--environment-lines" not in script
+    assert "{{range .Config.Env}}{{println .}}{{end}}" not in script
+    assert script.index('case "$runtime_state"') < script.index('app_stopped=1; docker stop --time 60 cnz-weknora-app')
 
 
-@pytest.mark.parametrize(
-    ("app_env", "expected_returncode"),
-    [
-        ("DISABLE_REGISTRATION=true\nOIDC_AUTH_ENABLE=false", 0),
-        ("WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin", 0),
-        ("WEKNORA_FEATURE_PROFILE=unrelated-profile", 23),
-        ("WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin\nWEKNORA_FEATURE_PROFILE=", 23),
-    ],
-)
-def test_backup_profile_guard_allows_prebootstrap_and_cnz_only(app_env, expected_returncode):
+def test_backup_uses_json_runtime_state_without_line_protocol():
     script = backup.REMOTE_BACKUP
-    start = script.index('profile_values=')
-    end = script.index("\nesac", start) + len("\nesac")
-    guard = script[start:end]
-    result = subprocess.run(
-        ["bash", "-c", 'app_env="$1"\n' + guard, "profile-guard", app_env],
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == expected_returncode
+    assert "docker inspect -f '{{json .Config.Env}}' cnz-weknora-app | python3" in script
+    assert 'python3 "$oidc_contract" --runtime-json' in script
+    assert "--environment-lines" not in script
+    assert "{{range .Config.Env}}{{println .}}{{end}}" not in script
+    assert 'env.get("OIDC_AUTH_ENABLE")!="false"' in script
+    assert 'env.get("OIDC_AUTH_PKCE_ENABLED")!="true"' in script
+    assert 'env.get("DISABLE_REGISTRATION")!="true"' in script
+
+
+def test_backup_legacy_runtime_json_fallback_is_unambiguous_and_cnz_only():
+    script = backup.REMOTE_BACKUP
+    marker = "docker inspect -f '{{json .Config.Env}}' cnz-weknora-app | python3 -c '"
+    start = script.index(marker) + len(marker)
+    end = script.index("\n')\"", start)
+    parser = script[start:end]
+
+    def run(entries):
+        return subprocess.run(
+            [sys.executable, "-c", parser],
+            input=json.dumps(entries).encode(),
+            capture_output=True,
+            text=False,
+            check=False,
+        )
+
+    assert run(["DISABLE_REGISTRATION=true", "OIDC_AUTH_ENABLE=false", "OIDC_AUTH_PKCE_ENABLED=true"]).stdout == b"CNZ_RUNTIME_CONFIG_VALID enabled=false profile=\n"
+    assert run(["DISABLE_REGISTRATION=true", "OIDC_AUTH_ENABLE=false", "OIDC_AUTH_PKCE_ENABLED=true", "WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin"]).stdout == b"CNZ_RUNTIME_CONFIG_VALID enabled=false profile=cnz-knowledge-admin\n"
+    assert run(["DISABLE_REGISTRATION=true", "OIDC_AUTH_ENABLE=false", "OIDC_AUTH_PKCE_ENABLED=true", "OTHER=x\nOIDC_AUTH_ENABLE=true"]).stdout == b"CNZ_RUNTIME_CONFIG_VALID enabled=false profile=\n"
+    for entries in (
+        ["DISABLE_REGISTRATION=false", "OIDC_AUTH_ENABLE=false"],
+        ["DISABLE_REGISTRATION=true", "OIDC_AUTH_ENABLE=true", "OIDC_AUTH_ENABLE=false"],
+        ["DISABLE_REGISTRATION=true", "OIDC_AUTH_ENABLE=false", "OIDC_AUTH_PKCE_ENABLED=false"],
+        ["DISABLE_REGISTRATION=true", "OIDC_AUTH_ENABLE=false", "WEKNORA_FEATURE_PROFILE=unrelated-profile"],
+        ["DISABLE_REGISTRATION=true", "OIDC_AUTH_ENABLE=true", "OTHER=x\nOIDC_AUTH_ENABLE=false"],
+    ):
+        result = run(entries)
+        assert result.returncode == 1
+        assert b"unrelated-profile" not in result.stdout + result.stderr
 
 
 def test_backup_archives_are_verified_private_and_do_not_copy_credentials():

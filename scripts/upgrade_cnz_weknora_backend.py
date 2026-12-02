@@ -15,6 +15,10 @@ F10 failure before app replacement: restore the image tag; restart only CNZ serv
 F11 workspace can change between the final query and app replacement: quiesce the app writer,
     query again, and restart the prior release if quiescence or the final guard fails.
 F12 empty-state bootstrap requested for a different, non-empty, or mismatched-admin database: refuse.
+F13 runtime Config.Env is malformed, ambiguous, registration-enabled, or outside
+     the CNZ profile/OIDC contract: refuse before replacing or accepting the app.
+F13a rollback runtime inspection fails while the approved legacy profile is empty:
+     never treat the empty failed result as proof that the old app was restored.
 """
 from __future__ import annotations
 import argparse, hashlib, importlib.util, json, re, shlex, subprocess, sys, tarfile, tempfile
@@ -297,23 +301,34 @@ assert any(p.get("host_ip")=="127.0.0.1" and p.get("target")==8080 and p.get("pu
  "$@" config --format json | python3 "$oidc_contract" --oidc-only >/dev/null
 }
 wait_app() {
- expected="$1"; expected_profile="$2"; ready=0
+ expected="$1"; expected_profile="$2"; oidc_contract="$3"; ready=0
  for _ in $(seq 1 60); do
   image="$(docker inspect -f '{{.Image}}' cnz-weknora-app 2>/dev/null || true)"
   health="$(docker inspect -f '{{.State.Health.Status}}' cnz-weknora-app 2>/dev/null || true)"
   api="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 3 http://127.0.0.1:39301/health 2>/dev/null || true)"
-  profile="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app 2>/dev/null | sed -n 's/^WEKNORA_FEATURE_PROFILE=//p' || true)"
-  if [ "$image" = "$expected" ] && [ "$health" = healthy ] && [ "$api" = 200 ] && [ "$profile" = "$expected_profile" ]; then ready=1; break; fi
+  runtime_state="$(docker inspect -f '{{json .Config.Env}}' cnz-weknora-app 2>/dev/null | python3 "$oidc_contract" --runtime-json 2>/dev/null || true)"
+  if [ "$image" = "$expected" ] && [ "$health" = healthy ] && [ "$api" = 200 ] && runtime_state_matches "$runtime_state" "$expected_profile"; then ready=1; break; fi
   sleep 2
  done
  test "$ready" -eq 1
+}
+runtime_state_matches() {
+ case "$1" in
+  'CNZ_RUNTIME_CONFIG_VALID enabled=true profile='|'CNZ_RUNTIME_CONFIG_VALID enabled=false profile='|'CNZ_RUNTIME_CONFIG_VALID enabled=true profile=cnz-knowledge-admin'|'CNZ_RUNTIME_CONFIG_VALID enabled=false profile=cnz-knowledge-admin') ;;
+  *) return 1 ;;
+ esac
+ profile="${1#* profile=}"
+ [ "$profile" = "$2" ]
 }
 frontend_id="$(docker inspect -f '{{.Id}}' cnz-weknora-frontend)"
 docreader_id="$(docker inspect -f '{{.Id}}' cnz-weknora-docreader)"
 postgres_id="$(docker inspect -f '{{.Id}}' cnz-weknora-postgres)"
 redis_id="$(docker inspect -f '{{.Id}}' cnz-weknora-redis)"
 ollama_id="$(docker inspect -f '{{.Id}}' cnz-weknora-ollama)"
-runtime_profile="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app | sed -n 's/^WEKNORA_FEATURE_PROFILE=//p')"
+runtime_state="$(docker inspect -f '{{json .Config.Env}}' cnz-weknora-app | python3 "$new_release/cnz_oidc_contract.py" --runtime-json)"
+runtime_profile="$(sed -n 's/^CNZ_RUNTIME_CONFIG_VALID enabled=[^ ]* profile=//p' <<<"$runtime_state")"
+runtime_oidc_mode="$(sed -n 's/^CNZ_RUNTIME_CONFIG_VALID enabled=\([^ ]*\) profile=.*$/\1/p' <<<"$runtime_state")"
+test -n "$runtime_oidc_mode"
 case "$runtime_profile" in ""|cnz-knowledge-admin) ;; *) echo BACKEND_RUNTIME_PROFILE_UNKNOWN; exit 34 ;; esac
 volumes_before="$(docker volume ls -q --filter name=cnz-weknora | sort)"
 test "$(readlink -f "$root/active-release")" = "$old_active"
@@ -336,7 +351,7 @@ rollback() {
   docker image tag "$old_image" cnz-weknora-app:dev || { echo BACKEND_ROLLBACK_IMAGE_TAG_FAILED; exit 90; }
   if [ "$app_replace_started" -eq 1 ] || [ "$app_quiesce_started" -eq 1 ]; then
   compose_old up -d --no-deps app || { echo BACKEND_ROLLBACK_RECREATE_FAILED; exit 90; }
-  wait_app "$old_image" "$runtime_profile" || { echo BACKEND_ROLLBACK_HEALTH_FAILED; exit 90; }
+  wait_app "$old_image" "$runtime_profile" "$new_release/cnz_oidc_contract.py" || { echo BACKEND_ROLLBACK_HEALTH_FAILED; exit 90; }
   fi
   current_active="$(readlink -f "$root/active-release" 2>/dev/null || true)"
   if [ "$current_active" = "$new_project" ]; then
@@ -378,7 +393,7 @@ fi
 require_cnz_workspace
 phase=app_replace; app_replace_started=1
 compose_new up -d --no-deps app
-phase=app_health; wait_app "$new_image" cnz-knowledge-admin
+phase=app_health; wait_app "$new_image" cnz-knowledge-admin "$new_release/cnz_oidc_contract.py"
 schema_after="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "select version,dirty from schema_migrations order by version desc limit 1"')"
 test "$schema_after" = "$schema_before"
 test "$(docker inspect -f '{{.Id}}' cnz-weknora-frontend)" = "$frontend_id"
@@ -387,7 +402,8 @@ test "$(docker inspect -f '{{.Id}}' cnz-weknora-postgres)" = "$postgres_id"
 test "$(docker inspect -f '{{.Id}}' cnz-weknora-redis)" = "$redis_id"
 test "$(docker inspect -f '{{.Id}}' cnz-weknora-ollama)" = "$ollama_id"
 test "$(docker volume ls -q --filter name=cnz-weknora | sort)" = "$volumes_before"
-oidc_mode="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app | python3 "$new_release/cnz_oidc_contract.py" --environment-lines | sed -n 's/^CNZ_OIDC_CONFIG_VALID enabled=//p')"
+runtime_state="$(docker inspect -f '{{json .Config.Env}}' cnz-weknora-app | python3 "$new_release/cnz_oidc_contract.py" --runtime-json)"
+oidc_mode="$(sed -n 's/^CNZ_RUNTIME_CONFIG_VALID enabled=\([^ ]*\) profile=.*$/\1/p' <<<"$runtime_state")"
 test "$oidc_mode" = true -o "$oidc_mode" = false
 docker inspect -f '{{json .Mounts}}' cnz-weknora-app | python3 -c 'import json,sys; got=sorted([[m.get("Type"),m.get("Destination"),m.get("Name") if m.get("Type")=="volume" else m.get("Source"),m.get("RW")] for m in json.load(sys.stdin)]); expected=sorted([["volume","/data/files","cnz-weknora_data-files",True],["volume","/tmp/docreader","cnz-weknora_docreader-tmp",False],["bind","/app/config/config.yaml",sys.argv[1],True]]); assert got==expected,got' "$new_project/config/config.yaml"
 for c in cnz-weknora-app cnz-weknora-frontend cnz-weknora-docreader cnz-weknora-postgres cnz-weknora-redis; do
