@@ -360,11 +360,27 @@ for _ in $(seq 1 90); do
 done
 test "$ready" -eq 1 || { echo F7_POSTGRES_NOT_READY; exit 71; }
 docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" -' < "$backup/database.dump"
-docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At' > "$temp_dir/restored-counts.txt" <<'SQL'
-SELECT format('SELECT %L, count(*) FROM %I.%I;', schemaname || '.' || tablename, schemaname, tablename)
-FROM pg_tables WHERE schemaname = 'public'
-ORDER BY schemaname COLLATE "C", tablename COLLATE "C";
-\gexec
+docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atq' > "$temp_dir/restored-counts.txt" <<'SQL'
+CREATE TEMP TABLE cnz_table_counts (
+  qualified_name text NOT NULL,
+  row_count bigint NOT NULL
+) ON COMMIT PRESERVE ROWS;
+DO $cnz$
+DECLARE rel record; table_rows bigint;
+BEGIN
+  FOR rel IN
+    SELECT schemaname, tablename FROM pg_tables
+    WHERE schemaname = 'public'
+    ORDER BY schemaname COLLATE "C", tablename COLLATE "C"
+  LOOP
+    EXECUTE format('SELECT count(*) FROM %I.%I', rel.schemaname, rel.tablename) INTO table_rows;
+    INSERT INTO pg_temp.cnz_table_counts VALUES (rel.schemaname || '.' || rel.tablename, table_rows);
+  END LOOP;
+END
+$cnz$;
+SELECT qualified_name || '|' || row_count::text
+FROM pg_temp.cnz_table_counts
+ORDER BY qualified_name COLLATE "C";
 SQL
 python3 - "$contract_source" "$backup/database-table-counts.txt" "$temp_dir/restored-counts.txt" <<'PY'
 import importlib.util, pathlib, sys

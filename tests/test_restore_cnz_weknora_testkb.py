@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from scripts import restore_cnz_weknora_testkb as restore
+from scripts import backup_cnz_weknora_testkb as backup
 from scripts import cnz_volume_archive
 
 
@@ -183,6 +184,15 @@ def test_F2_F3_preflight_lock_snapshot_and_persistence_gates_precede_creation():
     assert 'persist_fingerprint' not in script
     assert "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}}" in script
     assert 'docker volume ls -q --filter "label=com.docker.compose.project=yunan-persist"' not in script
+
+
+def test_F7_backup_and_restore_use_identical_machine_readable_table_counts():
+    marker = "CREATE TEMP TABLE cnz_table_counts"
+    backup_sql = backup.REMOTE_BACKUP.split(marker, 1)[1].split("\nSQL", 1)[0]
+    restore_sql = restore.REMOTE_RESTORE.split(marker, 1)[1].split("\nSQL", 1)[0]
+    assert backup_sql == restore_sql
+    assert "\\gexec" not in backup.REMOTE_BACKUP
+    assert "\\gexec" not in restore.REMOTE_RESTORE
 
 
 @pytest.mark.parametrize(("hold_lock", "expected_code"), [(False, 0), (True, 40)])
