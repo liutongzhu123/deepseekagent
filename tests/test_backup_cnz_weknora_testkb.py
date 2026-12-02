@@ -159,6 +159,16 @@ def test_backup_archives_are_verified_private_and_do_not_copy_credentials():
     assert "CNZ_BACKUP_NOT_COMPLETE" in script
 
 
+def test_F8_table_count_sql_is_forwarded_to_the_postgres_container():
+    line = next(
+        line
+        for line in backup.REMOTE_BACKUP.splitlines()
+        if '> "$backup/database-table-counts.txt" <<\'SQL\'' in line
+    )
+    assert "docker exec -i cnz-weknora-postgres" in line
+    assert "<<'SQL'" in line
+
+
 @pytest.mark.parametrize(
     ("table_counts", "expected_returncode"),
     [
