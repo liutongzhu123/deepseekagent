@@ -5,7 +5,7 @@ Failure paths:
 F1 unsupported SSH target: refuse before connecting.
 F2 release, topology, health, backup capacity, or DB migration preflight: no stop.
 F3 backup paths are atomically allocated; symlinked roots are refused.
-F4 dump/archive/checksum error: mark snapshot incomplete and restart stopped CNZ services.
+F4 dump/table-count baseline/archive/checksum error: mark snapshot incomplete and restart stopped CNZ services.
 F5 service restart or health error: report separately; never touch yunan-persist.
 F6 a persistent bootstrap app is forbidden; the initializer runs once with no published port.
 F7 the active .env is not copied; database and volume archives may contain persisted secrets.
@@ -208,6 +208,16 @@ ollama_image=none
 if [ "$ollama_present" -eq 1 ]; then ollama_image="$(docker inspect -f '{{.Config.Image}}' cnz-weknora-ollama)"
 elif [ "$ollama_volume_present" -eq 1 ]; then ollama_image='ollama/ollama@sha256:b2f0122c476bc9fe7ce679d8bb4bd555351e25e2554eefb156f61cb0a89cf429'; fi
 docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$backup/database.dump"
+docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At' > "$backup/database-table-counts.txt" <<'SQL'
+SELECT format('SELECT %L, count(*) FROM %I.%I;', schemaname || '.' || tablename, schemaname, tablename)
+FROM pg_tables
+WHERE schemaname = 'public'
+ORDER BY schemaname COLLATE "C", tablename COLLATE "C";
+\gexec
+SQL
+test -s "$backup/database-table-counts.txt"
+LC_ALL=C sort -c "$backup/database-table-counts.txt"
+awk -F '|' 'NF != 2 || $1 !~ /^public\.[A-Za-z_][A-Za-z0-9_]*$/ || $2 !~ /^[0-9]+$/ { exit 1 } END { if (NR == 0) exit 1 }' "$backup/database-table-counts.txt"
 docker run --rm --network none --mount type=volume,source=cnz-weknora_data-files,target=/data/files,readonly --entrypoint /usr/bin/tar "$app_image" -czf - -C /data/files . > "$backup/files.tar.gz"
 docker run --rm --network none --mount type=volume,source=cnz-weknora_docreader-tmp,target=/tmp/docreader,readonly --entrypoint /usr/bin/tar "$docreader_image" -czf - -C /tmp/docreader . > "$backup/docreader-tmp.tar.gz"
 docker run --rm --network none --mount type=volume,source=cnz-weknora_redis-data,target=/data,readonly --entrypoint /bin/tar "$redis_image" -czf - -C /data . > "$backup/redis-volume.tar.gz"

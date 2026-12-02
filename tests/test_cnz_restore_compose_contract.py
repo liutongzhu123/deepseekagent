@@ -22,6 +22,7 @@ from scripts.cnz_restore_compose_contract import (
     _write_private_output,
     isolate_config,
     verify_runtime_images,
+    verify_database_table_counts,
 )
 
 
@@ -385,3 +386,18 @@ def test_F10_rejects_missing_or_mismatched_runtime_image_identity(failure):
 
     with pytest.raises(RestoreConfigError, match="F10"):
         verify_runtime_images("docker", runner)
+
+
+def test_F11_accepts_only_exact_restored_public_table_baseline():
+    before = b"public.knowledge|1\npublic.resources|1\npublic.users|2\n"
+    assert verify_database_table_counts(before, before) == 3
+    for restored in (
+        b"public.knowledge|1\npublic.resources|2\npublic.users|2\n",
+        b"public.knowledge|1\npublic.users|2\n",
+        b"public.knowledge|1\npublic.resources|1\npublic.resources|1\n",
+        b"public.resources|1\npublic.knowledge|1\n",
+        b"",
+        b"public.knowledge|one\n",
+    ):
+        with pytest.raises(RestoreConfigError, match="F11"):
+            verify_database_table_counts(before, restored)

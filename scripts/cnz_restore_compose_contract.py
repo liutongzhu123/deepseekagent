@@ -72,10 +72,42 @@ OLLAMA_IMAGE = (
 )
 PG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+TABLE_COUNT_RE = re.compile(r"^(public\.[A-Za-z_][A-Za-z0-9_]*)\|([0-9]+)$")
 
 
 class RestoreConfigError(ValueError):
     pass
+
+
+def parse_database_table_counts(payload: bytes) -> dict[str, int]:
+    """Parse deterministic `schema.table|count` output without accepting omissions."""
+    try:
+        text = payload.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise RestoreConfigError("F11: table-count output is not ASCII") from exc
+    rows: dict[str, int] = {}
+    previous = ""
+    for line in text.splitlines():
+        match = TABLE_COUNT_RE.fullmatch(line)
+        if not match:
+            raise RestoreConfigError("F11: table-count output is malformed")
+        table, count = match.groups()
+        if table in rows or (previous and table <= previous):
+            raise RestoreConfigError("F11: table-count rows are duplicated or unordered")
+        rows[table] = int(count)
+        previous = table
+    if not rows:
+        raise RestoreConfigError("F11: table-count output is empty")
+    return rows
+
+
+def verify_database_table_counts(snapshot: bytes, restored: bytes) -> int:
+    """Require identical public table names and row counts; return checked table count."""
+    expected = parse_database_table_counts(snapshot)
+    actual = parse_database_table_counts(restored)
+    if expected != actual:
+        raise RestoreConfigError("F11: restored database table-count baseline differs")
+    return len(expected)
 
 
 def isolate_config(raw: dict, project: str, release_project: Path, verified_image_ids: dict[str, str]) -> dict:
@@ -95,6 +127,7 @@ def isolate_config(raw: dict, project: str, release_project: Path, verified_imag
     F9 input configuration must be a private regular file; output is atomically
        published with private mode and never overwrites an existing path.
     F10 each cached image ID must match the same CNZ service's running image ID.
+    F11 restored public-table names and row counts must exactly match the snapshot.
     """
     if not PROJECT_RE.fullmatch(project):
         raise RestoreConfigError("F1: invalid temporary restore project name")
