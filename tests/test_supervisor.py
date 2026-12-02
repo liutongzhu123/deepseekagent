@@ -30,6 +30,25 @@ def load_supervisor():
 sup = load_supervisor()
 
 
+@pytest.fixture(autouse=True)
+def isolate_supervisor_state(monkeypatch, tmp_path):
+    """每个测试使用独立状态目录，禁止写入部署机的 /opt/dsh-agent/state。"""
+    state = tmp_path / "state"
+    monkeypatch.setattr(sup, "STATE", state)
+    for name, filename in (
+        ("HEARTBEAT", "heartbeat.json"),
+        ("DECISIONS", "decisions.json"),
+        ("DISPATCHED", "dispatched.json"),
+        ("EVENTS", "events.log"),
+        ("BUDGET", "budget.json"),
+        ("LOCK", "supervisor.lock"),
+        ("AWAITING_STATE", "awaiting.json"),
+        ("VERIFY_STATE", "verify.json"),
+        ("REJECT_LOG_STATE", "reject_logged.json"),
+    ):
+        monkeypatch.setattr(sup, name, state / filename)
+
+
 def backlog(tasks):
     return {"tasks": tasks}
 

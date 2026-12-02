@@ -25,13 +25,19 @@ dep = load_deploy()
 
 
 @pytest.fixture(autouse=True)
-def no_target_cleanup(monkeypatch):
+def no_target_cleanup(monkeypatch, tmp_path):
     """所有用例默认不真的执行 clean_junk()——它会 ssh 到目标机跑 find -delete。
 
     2026-11-08 第二轮验证指出：调用 run() 的用例没有 mock clean_junk()，测试会
     真实连目标机执行 5 次 find -delete。用 autouse 兜底，新增 run() 用例也不会
-    再误连目标机；需要断言调用顺序的用例自行覆盖本 fixture。
+    再误连目标机；部署状态、锁与日志也全部落到每个测试独立的临时目录。
+    需要断言调用顺序的用例自行覆盖本 fixture。
     """
+    state_dir = tmp_path / "state"
+    monkeypatch.setattr(dep, "STATE_DIR", state_dir)
+    monkeypatch.setattr(dep, "STATE", state_dir / "deploy.json")
+    monkeypatch.setattr(dep, "LOCK", state_dir / "deploy.lock")
+    monkeypatch.setattr(dep, "LOG", state_dir / "deploy.log")
     calls: list[str] = []
     monkeypatch.setattr(dep, "clean_junk", lambda: calls.append("clean"))
     return calls

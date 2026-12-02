@@ -128,6 +128,19 @@ def test_backup_profile_guard_allows_prebootstrap_and_cnz_only(app_env, expected
 def test_backup_archives_are_verified_private_and_do_not_copy_credentials():
     script = backup.REMOTE_BACKUP
     assert "pg_dump" in script and 'docker run --rm --network none --mount type=bind,source="$backup",target=/backup,readonly --entrypoint pg_restore "$pg_image" --list /backup/database.dump' in script
+    assert "database-table-counts.txt" in script
+    assert "pg_database_size(current_database())" in script
+    assert "database_size_bytes=%s" in script
+    assert "runtime_env_sha256=%s" in script
+    assert "runtime_source_fingerprint=%s" in script
+    for image_field in (
+        "app_image_id", "frontend_image", "frontend_image_id", "postgres_image_id",
+        "docreader_image_id", "redis_image_id", "ollama_image_id",
+    ):
+        assert image_field in script
+    assert "\\gexec" in script
+    assert 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER"' in script
+    assert "LC_ALL=C sort -c \"$backup/database-table-counts.txt\"" in script
     assert '"$backup/files.tar.gz"' in script
     assert '"$backup/docreader-tmp.tar.gz"' in script
     assert '"$backup/redis-volume.tar.gz"' in script
@@ -144,6 +157,27 @@ def test_backup_archives_are_verified_private_and_do_not_copy_credentials():
     assert 'backup_complete=0' in script and 'backup_complete=1' in script
     assert 'if [ "$code" -eq 0 ] && [ "$backup_complete" -ne 1 ]; then' in script
     assert "CNZ_BACKUP_NOT_COMPLETE" in script
+
+
+@pytest.mark.parametrize(
+    ("table_counts", "expected_returncode"),
+    [
+        ("public.knowledge|4\npublic.resources|9\n", 0),
+        ("public.knowledge|four\n", 1),
+        ("public.bad-name|1\n", 1),
+        ("", 1),
+    ],
+)
+def test_F4_table_count_baseline_rejects_malformed_or_empty_output(table_counts, expected_returncode):
+    line = next(line for line in backup.REMOTE_BACKUP.splitlines() if line.startswith("awk -F"))
+    validator = line.split("awk -F '|' '", 1)[1].split("' \"$backup/", 1)[0]
+    result = subprocess.run(
+        ["awk", "-F", "|", validator],
+        input=table_counts,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == expected_returncode
 
 
 def test_remote_shell_script_parses(tmp_path):
