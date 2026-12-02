@@ -165,7 +165,7 @@ PR #246（Redis 健康检查与安全重试）和 PR #247（按 WeKnora 源码�
 
 用 `p0/eval/weknora_qa.demo.json` 的 22 条合成用例，以临时 Python 3.12 环境运行 `python p0/scripts/run_weknora_eval.py --dataset p0/eval/weknora_qa.demo.json --mode keyword --strict`。结果为：库内问题 **9/14** 正确（64.3%），库外拒答 **8/8**（100%），引用准确率 **9/14**；直接问法 **6/6**，改述问法 **3/8**。未通过的 5 条是 q08–q12，涉及保压时长、燃烧速度限值、浸泡后状态、雾化值和插拔力范围的改述。
 
-该结果来自 P0 本地关键词兜底，延迟约 0.1 ms，不是 CNZ WeKnora 的解析、混合检索或生产性能结果；它不能替代在 CNZ 测试库上传合成文件后以 `--mode weknora` 运行同一用例。机器报告和可读报告已归档为 [`weknora-keyword-baseline-2026-11-26.json`](../p0/eval/weknora-keyword-baseline-2026-11-26.json) 与 [`weknora-keyword-baseline-2026-11-26.md`](../p0/eval/weknora-keyword-baseline-2026-11-26.md)。后续验收应报告 WeKnora 模式的命中、拒答、引用和耗时，并与此关键词基线分开。
+该结果来自 P0 本地关键词兜底，延迟约 0.1 ms，不是 CNZ WeKnora 的解析、混合检索或生产性能结果；它不能替代在 CNZ 测试库上传合成文件后以 `--mode weknora --knowledge-id <synthetic-knowledge-id>` 运行同一用例。在线评测必须显式锁定合成资源 ID，缺失或超出客户端 20 个 ID 过滤上限时会在网络请求前拒绝。机器报告和可读报告已归档为 [`weknora-keyword-baseline-2026-11-26.json`](../p0/eval/weknora-keyword-baseline-2026-11-26.json) 与 [`weknora-keyword-baseline-2026-11-26.md`](../p0/eval/weknora-keyword-baseline-2026-11-26.md)。后续验收应报告 WeKnora 模式的命中、拒答、引用和耗时，并与此关键词基线分开。
 
 ### 6.4 WeKnora 操作面精简（已合并并部署，登录后验收未完成）
 

@@ -25,7 +25,7 @@ def test_demo_hit_cases_pin_complete_citation_metadata():
 def _dataset():
     return {
         "name": "synthetic eval-mode test",
-        "kbs": [{"chunks": [{"id": "c1"}]}],
+        "kbs": [{"weknora": {"knowledge_id": "synthetic-remote-kid"}, "chunks": [{"id": "c1"}]}],
         "cases": [
             {
                 "id": "q1",
@@ -152,6 +152,149 @@ def test_explicit_weknora_mode_requires_configuration(monkeypatch):
 
     with pytest.raises(ValueError, match="requires a configured WeKnora"):
         evaluator.evaluate(_dataset(), mode="weknora")
+
+
+def test_weknora_eval_without_explicit_knowledge_scope_fails_before_query(monkeypatch):
+    # F4: no remote ID would broaden hybrid-search to the whole KB.
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    dataset = _dataset()
+    dataset["kbs"][0].pop("weknora")
+    monkeypatch.setattr(
+        evaluator.standard_qa,
+        "answer",
+        lambda *args, **kwargs: pytest.fail("unscoped WeKnora request must not run"),
+    )
+
+    with pytest.raises(ValueError, match="requires an explicit knowledge_id scope"):
+        evaluator.evaluate(dataset, mode="weknora")
+
+
+def test_checked_in_demo_cannot_issue_unscoped_live_search(monkeypatch):
+    # The published demo has citation chunks but intentionally no remote ID.
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    path = Path(__file__).resolve().parents[1] / "eval" / "weknora_qa.demo.json"
+    dataset = json.loads(path.read_text(encoding="utf-8"))
+    monkeypatch.setattr(
+        evaluator.standard_qa,
+        "answer",
+        lambda *args, **kwargs: pytest.fail("checked-in demo must not search an entire live KB"),
+    )
+
+    with pytest.raises(ValueError, match="requires an explicit knowledge_id scope"):
+        evaluator.evaluate(dataset, mode="weknora")
+
+
+def test_auto_mode_with_configured_weknora_also_requires_scope(monkeypatch):
+    # F4: auto selects the live backend when configured, so it needs the same guard.
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    dataset = _dataset()
+    dataset["kbs"][0].pop("weknora")
+    monkeypatch.setattr(
+        evaluator.standard_qa,
+        "answer",
+        lambda *args, **kwargs: pytest.fail("auto mode must not broaden a live search"),
+    )
+
+    with pytest.raises(ValueError, match="requires an explicit knowledge_id scope"):
+        evaluator.evaluate(dataset, mode="auto")
+
+
+def test_weknora_eval_rejects_more_than_twenty_knowledge_ids(monkeypatch):
+    # F5: the WeKnora client omits the filter above 20 IDs, so fail closed.
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    dataset = _dataset()
+    dataset["kbs"] = [
+        {"weknora": {"knowledge_id": "same-synthetic-kid"}, "chunks": [{"id": str(index)}]}
+        for index in range(21)
+    ]
+    monkeypatch.setattr(
+        evaluator.standard_qa,
+        "answer",
+        lambda *args, **kwargs: pytest.fail("oversized WeKnora scope must not run"),
+    )
+
+    with pytest.raises(ValueError, match="at most 20 scoped knowledge IDs"):
+        evaluator.evaluate(dataset, mode="weknora")
+
+
+def test_from_store_scope_gate_rejects_unmapped_published_kb(monkeypatch):
+    from app import standard_store
+
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    monkeypatch.setattr(standard_store, "published_kbs", lambda: [{"chunks": [{"id": "c1"}]}])
+    monkeypatch.setattr(
+        evaluator.standard_qa,
+        "answer",
+        lambda *args, **kwargs: pytest.fail("unmapped store record must not trigger search"),
+    )
+
+    with pytest.raises(ValueError, match="requires an explicit knowledge_id scope"):
+        evaluator.evaluate(_dataset(), mode="weknora", from_store=True)
+
+
+def test_from_store_can_be_scoped_to_one_explicit_synthetic_item(monkeypatch):
+    from app import standard_store
+
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    monkeypatch.setattr(standard_store, "published_kbs", lambda: [{"chunks": [{"id": "c1"}]}])
+    captured = {}
+
+    def answer(question, kbs, **kwargs):
+        captured["ids"] = [kb["weknora"]["knowledge_id"] for kb in kbs]
+        return _answer("weknora")
+
+    monkeypatch.setattr(evaluator.standard_qa, "answer", answer)
+    report = evaluator.evaluate(
+        _dataset(), mode="weknora", from_store=True, knowledge_id="synthetic-only"
+    )
+
+    assert captured["ids"] == ["synthetic-only"]
+    assert report["results"][0]["mode"] == "weknora"
+
+
+def test_from_store_scope_gate_rejects_more_than_twenty_records(monkeypatch):
+    from app import standard_store
+
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    monkeypatch.setattr(
+        standard_store,
+        "published_kbs",
+        lambda: [
+            {"weknora": {"knowledge_id": f"synthetic-{index}"}, "chunks": []}
+            for index in range(21)
+        ],
+    )
+    monkeypatch.setattr(
+        evaluator.standard_qa,
+        "answer",
+        lambda *args, **kwargs: pytest.fail("oversized store scope must not trigger search"),
+    )
+
+    with pytest.raises(ValueError, match="at most 20 scoped knowledge IDs"):
+        evaluator.evaluate(_dataset(), mode="weknora", from_store=True)
+
+
+def test_cli_knowledge_id_scopes_synthetic_dataset(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    dataset_path = tmp_path / "dataset.json"
+    dataset_path.write_text(json.dumps(_dataset()), encoding="utf-8")
+    captured = {}
+
+    def answer(question, kbs, **kwargs):
+        captured["ids"] = [kb["weknora"]["knowledge_id"] for kb in kbs]
+        return _answer("weknora")
+
+    monkeypatch.setattr(evaluator.standard_qa, "answer", answer)
+    result = evaluator.main(
+        ["--dataset", str(dataset_path), "--mode", "weknora", "--knowledge-id", "synthetic-only"]
+    )
+
+    assert result == 0
+    assert captured["ids"] == ["synthetic-only"]
+    assert json.loads(dataset_path.read_text(encoding="utf-8"))["kbs"][0].get("weknora") == {
+        "knowledge_id": "synthetic-remote-kid"
+    }
+    assert "实际模式：`weknora`" in capsys.readouterr().out
 
 
 def test_cli_returns_configuration_error_for_explicit_weknora_mode(monkeypatch, tmp_path, capsys):

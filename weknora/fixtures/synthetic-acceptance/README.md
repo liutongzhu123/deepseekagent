@@ -23,16 +23,19 @@
 
 不要重复上传同一份素材。使用现有合成 KB，以受控运行环境中的 WeKnora API key 跑 22 条严格评测；必须锁定实际模式为 `weknora`，不可回退关键词模式：
 
-仅在私密运行环境设置 `P0_WEKNORA_BASE_URL=https://zqkb.yunanht.com`、`P0_WEKNORA_KB_ID=6f48e22f-50ad-47ee-8100-d8bc4d508b42` 与 `P0_WEKNORA_API_KEY`；不要把 key 放入聊天、仓库、命令参数或报告。本轮执行器 shell 未暴露这些变量，因此暂时不能从该 shell 发起 API 评测。
+仅在私密运行环境设置 `P0_WEKNORA_BASE_URL`、`P0_WEKNORA_KB_ID`、`P0_WEKNORA_API_KEY` 和 `P0_WEKNORA_EVAL_KNOWLEDGE_ID`。最后一项必须指向已确认的合成资料；不要把 key 放入聊天、仓库、命令参数或报告。本轮执行器 shell 未暴露这些变量，因此暂时不能从该 shell 发起 API 评测。
 
 ```sh
 python p0/scripts/run_weknora_eval.py \
   --dataset p0/eval/weknora_qa.demo.json \
   --mode weknora \
+  --knowledge-id "$P0_WEKNORA_EVAL_KNOWLEDGE_ID" \
   --strict \
   --report /private/tmp/cnz-weknora-live-eval.json \
   --markdown /private/tmp/cnz-weknora-live-eval.md
 ```
+
+`--knowledge-id` 将所有本地评测条款映射到这一个合成 WeKnora 资源；脚本在首个请求前验证范围非空且不超过 API 的 20 条过滤上限。未提供范围时拒绝运行，避免把整库搜索结果带入评测报告。
 
 确认报告实际模式为 `weknora`，并记录命中、拒答、引用准确度与延迟。逐条复核 14 个命中用例的标准号、条款、项目名称、引用类型和页码；8 个库外用例必须拒答且无引用。解析失败、空检索、错误引用和服务异常都单独记录，不允许静默回退关键词后计为通过。
 

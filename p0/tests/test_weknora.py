@@ -1,3 +1,5 @@
+import json
+
 import httpx
 
 from app import standard_qa, weknora
@@ -57,9 +59,11 @@ def test_weknora_search_maps_citations(monkeypatch):
     record = _record()
     chunks = _chunks(record)
     cfg = weknora.WeKnoraConfig(base_url="http://weknora.test", api_key="sk-test", kb_id="kb-1")
+    captured = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/v1/knowledge-bases/kb-1/hybrid-search"
+        captured["body"] = json.loads(request.content)
         return httpx.Response(
             200,
             json={
@@ -86,7 +90,10 @@ def test_weknora_search_maps_citations(monkeypatch):
 
     monkeypatch.setattr(weknora, "config_from_env", lambda: cfg)
     monkeypatch.setattr(weknora, "_client", factory)
-    result = weknora.search("外观要求是什么", chunks, rerank=False)
+    result = weknora.search(
+        "外观要求是什么", chunks, knowledge_ids=["kn-1"], rerank=False
+    )
+    assert captured["body"]["knowledge_ids"] == ["kn-1"]
     assert result["top_score"] == 0.9
     citation = result["citations"][0]
     assert citation["clause"] == "5.1"

@@ -193,6 +193,8 @@ cd /opt/cq-ai-p0
   --report /var/backups/cq-ai-p0/eval-weknora.json
 ```
 
+在线评测在发出检索前要求每个本地 KB 都带 WeKnora knowledge ID，且总数不超过 20；缺 ID 或超限会拒绝运行。固定合成资料验收可用 `--knowledge-id <synthetic-knowledge-id>` 限定为一条资源。
+
 清理默认只处理 `P0 |` 开头的重复组，保留 `completed`/最新的一条；详见
 `docs/p1-weknora-ops/README.md`。
 
