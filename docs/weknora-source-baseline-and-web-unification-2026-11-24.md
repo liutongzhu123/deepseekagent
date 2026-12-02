@@ -27,7 +27,7 @@
 - 数据库只返回聚合计数及必要身份/哈希元数据：启用系统管理员 1 个、活跃“中汽零部件”租户 1 个、管理员有效 Owner/Admin 成员关系 1 条、默认存储后端有效；知识库 1 个、未删除知识 1 条且已解析、资源 1 条、chunks 7 条、data sources/messages 为 0。未读取知识标题、文件名、路径或正文；仅将数据库中的 1888 字节文件大小与 MD5 和仓库合成 fixture 比较，均一致，因此确认该条目与虚构验收素材逐字节匹配。只读查询还确认其处于 enabled/completed、资源为 persistent/active。
 - 只读检查服务单元、监听端口与 Nginx 路由确认：`zqkb.yunanht.com` 当前代理到 WeKnora 前端 18082；该 testkb 主机没有 P0 业务服务或 8090 监听端口。仓库部署文档指向另一独立 P0 地址 `https://zhongqi.yunanht.com/p0/`；本轮只探测其健康端点、登录页和公开身份提供方状态，分别返回 200、303、200，没有登录或读取业务数据。身份状态显示 P0 OIDC 未配置/未启用，CNZ WeKnora `OIDC_AUTH_ENABLE=false`。因此两个服务当前分离，双 Web 跳转与真实 SSO 尚未联调。
 - 最新快照 `20261130T160550Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.zVVaJN` 目录为 `0700`，但缺少 `database-table-counts.txt`、数据库大小、六个服务镜像 ID、运行 `.env` 哈希与源码指纹等当前恢复门禁字段；不能用于新恢复验收，必须在兼容备份器部署后重新备份。
-- 当前本地开发分支为 `codex/cnz-restore-compose-contract-20261202`，相对本地 `main` 有 2,376 行新增、23 行删除；包含 CNZ-only 备份与隔离恢复执行器及 F10 卷内容核对。2026-12-02 本地合并回归 `pytest -q tests p0/tests` 为 **1585 passed / 42 skipped / 5 warnings**（26.93 秒）；其中部署、Supervisor、复核器测试的持久状态目录改为每个用例独立临时目录，避免写入固定 `/opt/dsh-agent/state`。现场/合成素材状态修订及测试隔离已记录在本地提交。尚未创建 PR、推送、部署或做现场恢复。
+- 当前本地开发分支为 `codex/cnz-restore-compose-contract-20261202`，相对本地 `main` 有 2,377 行新增、23 行删除；包含 CNZ-only 备份与隔离恢复执行器及 F10 卷内容核对。2026-12-02 本地合并回归 `pytest -q tests p0/tests` 为 **1585 passed / 42 skipped / 5 warnings**（26.93 秒）；其中部署、Supervisor、复核器测试的持久状态目录改为每个用例独立临时目录，避免写入固定 `/opt/dsh-agent/state`。现场/合成素材状态修订及测试隔离已记录在本地提交。尚未创建 PR、推送、部署或做现场恢复。
 - GitHub CLI 当前回报本地令牌无效；HTTPS/SSH 直连 GitHub 的 DNS 也失败。环境代理指向 `127.0.0.1:7897`，该端口不可达。以上凭据/网络状态应在下一次操作前重验，不能沿用 11 月的登录结论。
 
 本次现场核验没有改动服务、账号或资料，也没有读取知识正文。账号密码、API key、令牌和密钥材料不进入代码或报告。
@@ -39,6 +39,7 @@
 - Docker Compose v2.32.4 对主栈与 bootstrap 叠加配置均完成 `config --format json` 检查：主栈 6 个固定 CNZ 服务、仅 2 个 loopback 发布端口、注册/OIDC 关闭、卷名不含 `yunan-persist`；bootstrap 无发布端口且关闭注册、自助建空间和跨租户访问。此为配置解析与合同断言，不启动容器；本机 Docker daemon 仍未运行。
 - P0 浏览器端与小程序 Node 测试 `node --test p0/static/tests/*.test.js p0/miniprogram/tests/*.test.js` 为 **66/66 通过**，请求均由测试 mock 拦截，没有连到真实 API。
 - P0 OIDC 和 SSO 跳转定向测试 `pytest -q p0/tests/test_oidc.py p0/tests/test_ui_sso.py` 为 **31 passed、1 warning**；使用合成 IdP/mock，不代表真实 IdP 或双 Web 联登验收。
+- 同日对 testkb 只读复核：CNZ 六个容器均在运行，其中 app、Ollama、Redis、PostgreSQL、docreader 报 healthy；WeKnora `/health` 与首页为 HTTP 200。匿名访问 auth provider 路由为 401，不以此推断 OIDC 状态；容器环境明确为 `OIDC_AUTH_ENABLE=false`、`DISABLE_REGISTRATION=true`、CNZ 功能档已启用。最新备份仍是 `20261130T160550Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.zVVaJN`，缺少 `database-table-counts.txt`、`database_size_bytes`、`runtime_env_sha256`、`runtime_source_fingerprint`，故恢复门未通过。本次没有读取用户资料或密钥，也没有更改服务器。
 - 本机 Docker CLI 为 27.5.1，但 Docker daemon 未运行，因此本地镜像构建无法执行。testkb 部署、线上严格 WeKnora 检索、真实 IdP 双 Web 联登和整栈冷恢复仍未验收；这些不能用源码测试替代。
 - 当前合成数据关键词严格基线为 **9/14 命中、8/8 库外拒答、64.3% 引用准确率**，`q08`–`q12` 五条改写问法未命中。仓库中记录的旧 14/14 关键词评测没有对应输入/代码哈希，当前无法解释，故不作为本轮结果。详细口径见 [合成验收说明](../weknora/fixtures/synthetic-acceptance/README.md)。
 
