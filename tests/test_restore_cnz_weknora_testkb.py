@@ -425,6 +425,48 @@ def test_F10_volume_verification_precedes_database_and_service_start():
     assert script.index("verify_restored_volume redis redis-data") < script.index("docker start \"$restore_project-postgres\"")
 
 
+@pytest.mark.parametrize(("restored", "docker_exit", "expected_code", "expected_marker"), [
+    ({"file.txt": b"same"}, 0, 0, "CNZ_RESTORE_VOLUME_OK volume=data-files entries=2"),
+    ({"file.txt": b"changed"}, 0, 1, "CNZ_VOLUME_CONTENTS_MISMATCH"),
+    # A successful tar stream is insufficient if docker reports a helper failure.
+    ({"file.txt": b"same"}, 73, 73, None),
+])
+def test_F10_remote_volume_function_propagates_stream_verifier_result(
+    tmp_path, restored, docker_exit, expected_code, expected_marker
+):
+    script = restore.REMOTE_RESTORE
+    shell_setup = script.splitlines()[0]
+    start = script.index("verify_restored_volume() {")
+    end = script.index("\n}\nrestore_archive app data-files", start) + 2
+    function = script[start:end]
+    source_archive = tmp_path / "files.tar.gz"
+    source_archive.write_bytes(_volume_tar({"file.txt": b"same"}))
+    restored_archive = tmp_path / "restored.tar.gz"
+    restored_archive.write_bytes(_volume_tar(restored))
+    wrapper = f'''{shell_setup}
+volume_verifier={str(Path(cnz_volume_archive.__file__))!r}
+backup={str(tmp_path)!r}
+restore_project=restore-test
+RESTORED_ARCHIVE={str(restored_archive)!r}
+DOCKER_EXIT={docker_exit}
+docker() {{
+  case "$*" in
+    *"inspect -f"*) printf 'synthetic-image\\n' ;;
+    *"run --rm"*) cat "$RESTORED_ARCHIVE"; return "$DOCKER_EXIT" ;;
+    *) return 2 ;;
+  esac
+}}
+{function}
+verify_restored_volume app data-files files.tar.gz
+'''
+    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    assert result.returncode == expected_code
+    if expected_marker is not None:
+        assert expected_marker in (result.stdout if expected_code == 0 else result.stderr)
+    if docker_exit:
+        assert "CNZ_RESTORE_VOLUME_OK" not in result.stdout
+
+
 @pytest.mark.parametrize(("response", "expected_code"), [
     ({"data": [{"knowledge_id": "kn-synthetic", "content": "合成内容"}]}, 0),
     ({"data": [{"knowledge_id": "other", "content": "错误知识"}]}, 1),
