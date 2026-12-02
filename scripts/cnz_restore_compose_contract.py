@@ -194,6 +194,8 @@ def isolate_config(raw: dict, project: str, release_project: Path, verified_imag
             extra_hosts and service_name not in {"app", "docreader"}
         ):
             raise RestoreConfigError(f"F3: unexpected host mapping: {service_name}")
+        # The source runtime may need host-gateway mappings, but an
+        # isolated restore must not be able to reach host-published services.
         if any(
             service.get(key)
             for key in (

@@ -201,13 +201,28 @@ redis_stopped=1; docker stop --time 60 cnz-weknora-redis >/dev/null
 if [ "$ollama_present" -eq 1 ]; then ollama_stopped=1; docker stop --time 60 cnz-weknora-ollama >/dev/null; fi
 stage=database_dump
 app_image="$(docker inspect -f '{{.Config.Image}}' cnz-weknora-app)"
+frontend_image="$(docker inspect -f '{{.Config.Image}}' cnz-weknora-frontend)"
 pg_image="$(docker inspect -f '{{.Config.Image}}' cnz-weknora-postgres)"
 docreader_image="$(docker inspect -f '{{.Config.Image}}' cnz-weknora-docreader)"
 redis_image="$(docker inspect -f '{{.Config.Image}}' cnz-weknora-redis)"
+app_image_id="$(docker inspect -f '{{.Image}}' cnz-weknora-app)"
+frontend_image_id="$(docker inspect -f '{{.Image}}' cnz-weknora-frontend)"
+pg_image_id="$(docker inspect -f '{{.Image}}' cnz-weknora-postgres)"
+docreader_image_id="$(docker inspect -f '{{.Image}}' cnz-weknora-docreader)"
+redis_image_id="$(docker inspect -f '{{.Image}}' cnz-weknora-redis)"
 ollama_image=none
-if [ "$ollama_present" -eq 1 ]; then ollama_image="$(docker inspect -f '{{.Config.Image}}' cnz-weknora-ollama)"
+ollama_image_id=none
+if [ "$ollama_present" -eq 1 ]; then
+  ollama_image="$(docker inspect -f '{{.Config.Image}}' cnz-weknora-ollama)"
+  ollama_image_id="$(docker inspect -f '{{.Image}}' cnz-weknora-ollama)"
 elif [ "$ollama_volume_present" -eq 1 ]; then ollama_image='ollama/ollama@sha256:b2f0122c476bc9fe7ce679d8bb4bd555351e25e2554eefb156f61cb0a89cf429'; fi
+for image_id in "$app_image_id" "$frontend_image_id" "$pg_image_id" "$docreader_image_id" "$redis_image_id"; do
+  [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+done
+if [ "$ollama_present" -eq 1 ]; then [[ "$ollama_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; fi
 docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$backup/database.dump"
+database_size_bytes="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "select pg_database_size(current_database())"')"
+[[ "$database_size_bytes" =~ ^[0-9]+$ ]]
 docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At' > "$backup/database-table-counts.txt" <<'SQL'
 SELECT format('SELECT %L, count(*) FROM %I.%I;', schemaname || '.' || tablename, schemaname, tablename)
 FROM pg_tables
@@ -245,8 +260,13 @@ docker run --rm --network none --mount type=bind,source="$backup",target=/backup
 test -s "$backup/database.contents.txt"
 printf 'active_source_sha=%s\nactive_source_fingerprint=%s\nruntime_source_sha=%s\nruntime_config_path=%s\nruntime_config_sha256=%s\ndatabase_schema=%s\napp_image=%s\npostgres_image=%s\ndocreader_image=%s\nredis_image=%s\nollama_image=%s\n' \
   "$source_sha" "$(fingerprint_source "$active")" "$runtime_source_sha" "$runtime_config" "$(sha256sum "$runtime_config" | cut -d' ' -f1)" "$schema" "$app_image" "$pg_image" "$docreader_image" "$redis_image" "$ollama_image" > "$backup/METADATA.txt"
+printf 'app_image_id=%s\nfrontend_image=%s\nfrontend_image_id=%s\npostgres_image_id=%s\ndocreader_image_id=%s\nredis_image_id=%s\nollama_image_id=%s\n' \
+  "$app_image_id" "$frontend_image" "$frontend_image_id" "$pg_image_id" "$docreader_image_id" "$redis_image_id" "$ollama_image_id" >> "$backup/METADATA.txt"
 printf 'active_env_path=%s\nactive_env_mode=%s\nruntime_env_path=%s\nruntime_env_mode=%s\n' \
   "$active/.env" "$(stat -c %a "$active/.env")" "$runtime_source/.env" "$(stat -c %a "$runtime_source/.env")" >> "$backup/METADATA.txt"
+printf 'database_size_bytes=%s\n' "$database_size_bytes" >> "$backup/METADATA.txt"
+printf 'runtime_env_sha256=%s\n' "$(sha256sum "$runtime_source/.env" | cut -d' ' -f1)" >> "$backup/METADATA.txt"
+printf 'runtime_source_fingerprint=%s\n' "$(fingerprint_source "$runtime_source")" >> "$backup/METADATA.txt"
 chmod 0600 "$backup/METADATA.txt" "$backup/database.contents.txt"
 find "$backup" -maxdepth 1 -type f ! -name SHA256SUMS ! -name INCOMPLETE -print0 | sort -z | xargs -0 sha256sum > "$backup/SHA256SUMS"
 chmod 0600 "$backup/SHA256SUMS"

@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import subprocess
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from scripts import restore_cnz_weknora_testkb as restore
+
+
+BACKUP = "/var/backups/cnz-weknora/snapshot"
+REQUEST = {"kb_id": "kb-synthetic", "knowledge_id": "kn-synthetic", "query": "合成知识检索"}
+
+
+def completed(stdout: str = "", returncode: int = 0, stderr: str = ""):
+    return subprocess.CompletedProcess([], returncode, stdout.encode(), stderr.encode())
+
+
+@pytest.mark.parametrize(
+    ("target", "backup", "kb_id", "knowledge_id", "query", "message"),
+    [
+        ("other-host", BACKUP, "kb-synthetic", "kn-synthetic", "q", "authorized testkb"),
+        ("yunan-101", "/var/backups/cnz-weknora/../other", "kb-synthetic", "kn-synthetic", "q", "direct child"),
+        ("yunan-101", BACKUP, "bad/id", "kn-synthetic", "q", "unsupported characters"),
+        ("yunan-101", BACKUP, "kb-synthetic", "kn-synthetic", "  ", "empty or too long"),
+    ],
+)
+def test_F1_invalid_inputs_refuse_before_main_or_ssh(monkeypatch, target, backup, kb_id, knowledge_id, query, message):
+    calls = []
+    monkeypatch.setattr(restore.base, "main_sha", lambda: calls.append("main"))
+    monkeypatch.setattr(restore.base, "remote", lambda *a, **k: calls.append("remote"))
+    monkeypatch.setenv("P0_WEKNORA_API_KEY", "a-valid-synthetic-test-key")
+    with pytest.raises(ValueError, match=message):
+        restore.restore(target, backup, kb_id, knowledge_id, query)
+    assert calls == []
+
+
+def test_F1_non_main_checkout_refuses_before_remote(monkeypatch):
+    calls = []
+    monkeypatch.setattr(restore.base, "main_sha", lambda: (_ for _ in ()).throw(RuntimeError("F1 main only")))
+    monkeypatch.setattr(restore.base, "remote", lambda *a, **k: calls.append("remote"))
+    monkeypatch.setenv("P0_WEKNORA_API_KEY", "a-valid-synthetic-test-key")
+    with pytest.raises(RuntimeError, match="main only"):
+        restore.restore("yunan-101", BACKUP, **REQUEST)
+    assert calls == []
+
+
+def test_F2_missing_api_key_refuses_before_remote(monkeypatch):
+    calls = []
+    monkeypatch.delenv("P0_WEKNORA_API_KEY", raising=False)
+    monkeypatch.setattr(restore.base, "main_sha", lambda: calls.append("main"))
+    monkeypatch.setattr(restore.base, "remote", lambda *a, **k: calls.append("remote"))
+    with pytest.raises(ValueError, match="P0_WEKNORA_API_KEY"):
+        restore.restore("yunan-101", BACKUP, **REQUEST)
+    assert calls == []
+
+
+@pytest.mark.parametrize("failure", ["error", "cleanup", "persist"])
+def test_F8_F9_remote_failures_are_sanitized(monkeypatch, failure):
+    monkeypatch.setenv("P0_WEKNORA_API_KEY", "do-not-leak-this-api-key")
+    monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
+    output, code = {
+        "error": ("CNZ_RESTORE_FAILED_PHASE=restore_database", 1),
+        "cleanup": ("F8_CLEANUP_INCOMPLETE\nCNZ_RESTORE_REMAINS container=private", 91),
+        "persist": ("F9_PERSISTENCE_DRIFT", 91),
+    }[failure]
+    monkeypatch.setattr(restore.base, "remote", lambda *a, **k: completed(output, code))
+    with pytest.raises(RuntimeError) as error:
+        restore.restore("yunan-101", BACKUP, **REQUEST)
+    assert "do-not-leak-this-api-key" not in str(error.value)
+    if failure == "cleanup":
+        assert "may remain" in str(error.value)
+    if failure == "persist":
+        assert "yunan-persist" in str(error.value)
+
+
+def test_success_requires_verified_and_cleaned_terminal_markers(monkeypatch, capsys):
+    monkeypatch.setenv("P0_WEKNORA_API_KEY", "a-valid-synthetic-test-key")
+    monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
+    calls = []
+
+    def remote(target, script, backup, timeout):
+        calls.append((target, backup, timeout, script))
+        return completed("DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED project=cnz-restore-x\nCNZ_RESTORE_CLEANED_OK\n")
+
+    monkeypatch.setattr(restore.base, "remote", remote)
+    assert restore.restore("yunan-101", BACKUP, **REQUEST) == 0
+    assert calls[0][:3] == ("yunan-101", BACKUP, 7200)
+    assert "a-valid-synthetic-test-key" not in calls[0][3]
+    assert "CNZ_RESTORE_CLEANED_OK services=6 database_tables=3 synthetic_retrieval=1" in capsys.readouterr().out
+
+
+def test_F2_F3_preflight_lock_snapshot_and_persistence_gates_precede_creation():
+    script = restore.REMOTE_RESTORE
+    assert script.index('flock -n 9') < script.index('sha256sum -c SHA256SUMS') < script.index('create --no-build')
+    assert 'database-table-counts.txt' in script
+    assert 'database_size_bytes' in script
+    assert 'runtime_env_sha256' in script
+    assert 'runtime_source_fingerprint' in script
+    assert 'find "$backup" -type f ! -perm 0600' in script
+    assert 'project_fingerprint yunan-persist 5 3' in script
+    assert 'project_fingerprint cnz-weknora 6 5' in script
+    assert 'yunan-persist-app-1 yunan-persist-frontend-1 yunan-persist-docreader-1 yunan-persist-postgres-1 yunan-persist-redis-1' in script
+    assert 'labeled="$(docker ps -q --filter \'label=com.docker.compose.project=yunan-persist\' | sort)"' in script
+    assert 'test "$containers" = "$labeled"' in script
+    assert 'persist_fingerprint' not in script
+    assert "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}}" in script
+    assert 'docker volume ls -q --filter "label=com.docker.compose.project=yunan-persist"' not in script
+
+
+@pytest.mark.parametrize(("bad_label", "expected"), [("", 0), ("wrong-project", 1)])
+def test_F9_fingerprint_requires_named_persistence_containers_to_match_project_labels(tmp_path, bad_label, expected):
+    script = restore.REMOTE_RESTORE
+    start = script.index("project_fingerprint() {")
+    end = script.index("\nrestore_resources_absent() {", start)
+    function = script[start:end]
+    wrapper = f'''set -e
+temp_dir={str(tmp_path)!r}
+docker() {{
+  case "$*" in
+    *"ps -q --filter label=com.docker.compose.project=yunan-persist"*)
+      for name in yunan-persist-app-1 yunan-persist-frontend-1 yunan-persist-docreader-1 yunan-persist-postgres-1 yunan-persist-redis-1; do printf 'id-%s\\n' "$name"; done ;;
+    *"com.docker.compose.project"*) printf '%s\\n' "{bad_label or 'yunan-persist'}" ;;
+    *"{{.State.Running}}"*) printf 'true\\n' ;;
+    *"{{.State.Health.Status}}"*) printf 'healthy\\n' ;;
+    *"{{.Name}}|{{.Id}}"*) name="${{@: -1}}"; printf '/%s|id-%s|running|healthy|\\n' "$name" "$name" ;;
+    *"{{.Id}}"*) printf 'id-%s\\n' "${{@: -1}}" ;;
+    *"{{range .Mounts}}"*) printf '\\n' ;;
+    *) return 2 ;;
+  esac
+}}
+{function}
+project_fingerprint yunan-persist 5 0
+'''
+    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    assert (result.returncode != 0) is bool(expected)
+
+
+def test_F4_F5_compose_and_archive_contract_run_before_any_resource_creation():
+    script = restore.REMOTE_RESTORE
+    assert script.index('python3 "$contract_source"') < script.index('create --no-build')
+    assert script.index('tarfile.open(path, "r:gz")') < script.index('create --no-build')
+    assert script.index('required = expanded + database + dump + 4294967296') < script.index('create --no-build')
+    assert 'available = available_kib * 1024' in script
+    assert 'F5_DISK_SPACE' in script
+    assert 'member.issym() or member.islnk()' in script
+    assert 'network none' in script
+
+
+@pytest.mark.parametrize(("entry_kind", "expected_code"), [("traversal", 11), ("symlink", 11), ("duplicate", 12)])
+def test_F5_archive_preflight_rejects_unsafe_or_ambiguous_members(tmp_path, entry_kind, expected_code):
+    script = restore.REMOTE_RESTORE
+    marker = 'expanded_bytes="$(python3 - "$backup" <<\'PY\'\n'
+    start = script.index(marker) + len(marker)
+    end = script.index("\nPY\n)\"", start)
+    validator = script[start:end]
+    for archive_name in ("files.tar.gz", "docreader-tmp.tar.gz", "redis-volume.tar.gz", "ollama-data.tar.gz"):
+        with tarfile.open(tmp_path / archive_name, "w:gz") as archive:
+            if archive_name != "files.tar.gz":
+                continue
+            if entry_kind == "traversal":
+                member = tarfile.TarInfo("../../outside")
+                member.size = 1
+                import io
+                archive.addfile(member, io.BytesIO(b"x"))
+            elif entry_kind == "symlink":
+                member = tarfile.TarInfo("inside/link")
+                member.type = tarfile.SYMTYPE
+                member.linkname = "../../outside"
+                archive.addfile(member)
+            else:
+                for _ in range(2):
+                    member = tarfile.TarInfo("inside/file")
+                    member.size = 1
+                    import io
+                    archive.addfile(member, io.BytesIO(b"x"))
+    result = subprocess.run(["python3", "-c", validator, str(tmp_path)], capture_output=True)
+    assert result.returncode == expected_code
+
+
+@pytest.mark.parametrize(("expanded", "available_kib", "expected_code"), [
+    (2**63, 2**53, 51),
+    (100, 2**32, 0),
+])
+def test_F5_disk_gate_uses_arbitrary_precision(expanded, available_kib, expected_code):
+    script = restore.REMOTE_RESTORE
+    marker = 'python3 - "$expanded_bytes" "$database_size_bytes" "$dump_bytes" "$available_kib" <<\'PY\'\n'
+    start = script.index(marker) + len(marker)
+    end = script.index("\nPY\n\nphase=render_compose", start)
+    gate = script[start:end]
+    result = subprocess.run(
+        ["python3", "-c", gate, str(expanded), "0", "0", str(available_kib)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == expected_code
+    if expected_code:
+        assert "F5_DISK_SPACE" in result.stdout
+
+
+def test_F6_created_image_identity_is_checked_before_starting_any_service():
+    script = restore.REMOTE_RESTORE
+    created = script.index('create --no-build --pull never')
+    image_check = script.index('actual="$(docker inspect -f \'{{.Image}}\' "$container")"')
+    start = script.index('docker start "$restore_project-postgres"')
+    assert created < image_check < start
+    assert '--no-build --pull never' in script
+
+
+def test_F7_database_and_single_knowledge_retrieval_gates_are_required():
+    script = restore.REMOTE_RESTORE
+    assert 'verify_database_table_counts' in script
+    assert '"knowledge_ids": [request["knowledge_id"]]' in script
+    assert 'request["knowledge_id"]' in script
+    assert 'CNZ_RESTORE_RETRIEVAL_OK=1' in script
+    assert 'localhost:8080/health' in script
+    assert 'http://localhost/' in script
+    assert 'http://app:8080/health' not in script
+
+
+def test_F8_F9_cleanup_is_label_scoped_and_checks_both_stacks_afterward():
+    script = restore.REMOTE_RESTORE
+    assert 'label=cnz.restore.project=$restore_project' in script
+    assert 'restore_resources_absent' in script
+    assert 'F8_CLEANUP_INCOMPLETE' in script
+    assert 'F9_PERSISTENCE_DRIFT' in script
+    assert 'F9_SOURCE_STACK_DRIFT' in script
+    assert "trap 'exit 129' HUP" in script
+    assert 'docker compose down' not in script
+    assert 'down -v' not in script
+
+
+def test_remote_script_parses_and_contains_no_literal_secret(tmp_path):
+    script = restore.build_remote_script("fake-secret-123456", REQUEST, b"# contract stub\n")
+    path = tmp_path / "restore.sh"
+    path.write_text(script, encoding="utf-8")
+    result = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "fake-secret-123456" not in script
+    assert "__CONTRACT_SOURCE_B64__" not in script
+    assert "__API_KEY_B64__" not in script
+    assert "__RETRIEVAL_REQUEST_B64__" not in script
+
+
+def test_F7_remote_script_rejects_multiline_or_incomplete_secrets():
+    with pytest.raises(ValueError, match="invalid shape"):
+        restore.build_remote_script("line1\nline2", REQUEST, b"source")
+    with pytest.raises(ValueError, match="incomplete"):
+        restore.build_remote_script("valid-key-123456", {"kb_id": "x"}, b"source")

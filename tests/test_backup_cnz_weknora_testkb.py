@@ -129,6 +129,15 @@ def test_backup_archives_are_verified_private_and_do_not_copy_credentials():
     script = backup.REMOTE_BACKUP
     assert "pg_dump" in script and 'docker run --rm --network none --mount type=bind,source="$backup",target=/backup,readonly --entrypoint pg_restore "$pg_image" --list /backup/database.dump' in script
     assert "database-table-counts.txt" in script
+    assert "pg_database_size(current_database())" in script
+    assert "database_size_bytes=%s" in script
+    assert "runtime_env_sha256=%s" in script
+    assert "runtime_source_fingerprint=%s" in script
+    for image_field in (
+        "app_image_id", "frontend_image", "frontend_image_id", "postgres_image_id",
+        "docreader_image_id", "redis_image_id", "ollama_image_id",
+    ):
+        assert image_field in script
     assert "\\gexec" in script
     assert 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER"' in script
     assert "LC_ALL=C sort -c \"$backup/database-table-counts.txt\"" in script

@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""Run a temporary, isolated CNZ restore exercise on testkb from a verified snapshot.
+
+Failure paths:
+F1 unsupported target/path or non-main checkout: no remote mutation.
+F2 lock, live-stack, or yunan-persist preflight failure: create no restore resources.
+F3 missing/incomplete/invalid snapshot or archive: do not import data.
+F4 rendered Compose contract failure: create no containers, volumes, or network.
+F5 unsafe archive member or insufficient disk: do not start the restore stack.
+F6 post-create image ID mismatch: do not start services; remove only tagged resources.
+F7 import/count/health/synthetic-query failure: remove only tagged resources.
+F8 cleanup failure: return failure and report only resources with this run's label.
+F9 yunan-persist identity or health drift: stop the run and report protection failure.
+
+The live restore transaction runs only from a clean checkout of GitHub main. It
+never changes the running CNZ stack and always deletes the temporary copy.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location(
+    "deploy_cnz_weknora_testkb", ROOT / "scripts/deploy_cnz_weknora_testkb.py"
+)
+assert SPEC and SPEC.loader
+base = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(base)
+
+TARGETS = {"yunan-101"}
+BACKUP_RE = re.compile(r"^/var/backups/cnz-weknora/[A-Za-z0-9_.-]+$")
+
+REMOTE_RESTORE = r'''set -Eeuo pipefail
+backup="$1"; root=/opt/cnz-weknora
+case "$backup" in /var/backups/cnz-weknora/*) ;; *) echo F1_BACKUP_PATH; exit 21 ;; esac
+backup="$(realpath -e -- "$backup")"
+case "$backup" in /var/backups/cnz-weknora/*) ;; *) echo F1_BACKUP_PATH; exit 21 ;; esac
+test -d "$root" && test ! -L "$root"
+test -d /var/backups/cnz-weknora && test ! -L /var/backups/cnz-weknora
+test -f "$root/.deploy.lock" && test ! -L "$root/.deploy.lock"
+exec 9>>"$root/.deploy.lock"
+flock -n 9 || { echo F2_DEPLOY_LOCKED; exit 40; }
+phase=preflight; restore_project=""; temp_dir=""; persist_before=""; cnz_before=""
+set +x
+umask 077
+
+fingerprint_source() {
+  python3 - "$1" <<'PY'
+import hashlib, os, stat, sys
+from pathlib import Path
+root=Path(sys.argv[1]); digest=hashlib.sha256()
+for path in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
+    rel=path.relative_to(root).as_posix()
+    if rel == ".env" or ".git" in path.relative_to(root).parts: continue
+    mode=stat.S_IMODE(path.lstat().st_mode)
+    if path.is_symlink(): kind,payload=b"L",os.readlink(path).encode()
+    elif path.is_dir(): kind,payload=b"D",b""
+    elif path.is_file(): kind,payload=b"F",path.read_bytes()
+    else: raise SystemExit(2)
+    digest.update(kind+mode.to_bytes(4,"big")+rel.encode()+b"\0")
+    digest.update(len(payload).to_bytes(8,"big")); digest.update(payload)
+print(digest.hexdigest())
+PY
+}
+
+project_fingerprint() {
+  local project="$1" expected_count="$2" expected_volumes="$3" containers volumes names labeled
+  if [ "$project" = yunan-persist ]; then
+    names="yunan-persist-app-1 yunan-persist-frontend-1 yunan-persist-docreader-1 yunan-persist-postgres-1 yunan-persist-redis-1"
+    containers=""
+    for name in $names; do
+      test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$name")" = yunan-persist
+      test "$(docker inspect -f '{{.State.Running}}' "$name")" = true
+      test "$(docker inspect -f '{{.State.Health.Status}}' "$name")" = healthy
+      containers+="$(docker inspect -f '{{.Id}}' "$name")"$'\n'
+    done
+    containers="$(printf '%s' "$containers" | sort)"
+    labeled="$(docker ps -q --filter 'label=com.docker.compose.project=yunan-persist' | sort)"
+    test "$containers" = "$labeled"
+  else
+    containers="$(docker ps -q --filter "label=com.docker.compose.project=$project" | sort)"
+  fi
+  test "$(printf '%s\n' "$containers" | sed '/^$/d' | wc -l)" -eq "$expected_count"
+  while IFS= read -r container; do
+    [ -n "$container" ] || continue
+    docker inspect -f '{{.Name}}|{{.Id}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$container"
+  done <<< "$containers" | sort > "$temp_dir/$project-containers.txt"
+  volumes="$(while IFS= read -r container; do [ -n "$container" ] || continue; docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$container"; done <<< "$containers" | sed '/^$/d' | sort -u)"
+  test "$(printf '%s\n' "$volumes" | sed '/^$/d' | wc -l)" -eq "$expected_volumes"
+  while IFS= read -r volume; do
+    [ -n "$volume" ] || continue
+    docker volume inspect -f '{{.Name}}|{{.Driver}}|{{.Mountpoint}}|{{index .Labels "com.docker.compose.project"}}' "$volume"
+  done <<< "$volumes" | sort > "$temp_dir/$project-volumes.txt"
+  cat "$temp_dir/$project-containers.txt" "$temp_dir/$project-volumes.txt" | sha256sum | cut -d' ' -f1
+}
+
+restore_resources_absent() {
+  local count
+  count="$(docker ps -aq --filter "label=cnz.restore.project=$restore_project" | wc -l)"
+  test "$count" -eq 0
+  count="$(docker volume ls -q --filter "label=cnz.restore.project=$restore_project" | wc -l)"
+  test "$count" -eq 0
+  count="$(docker network ls -q --filter "label=cnz.restore.project=$restore_project" | wc -l)"
+  test "$count" -eq 0
+}
+
+cleanup_restore_resources() {
+  local failures=0 resource label
+  for resource in $(docker ps -aq --filter "label=cnz.restore.project=$restore_project" 2>/dev/null); do
+    label="$(docker inspect -f '{{index .Config.Labels "cnz.restore.project"}}' "$resource" 2>/dev/null || true)"
+    if [ "$label" = "$restore_project" ]; then docker rm -f "$resource" >/dev/null || failures=1; else failures=1; fi
+  done
+  for resource in $(docker volume ls -q --filter "label=cnz.restore.project=$restore_project" 2>/dev/null); do
+    label="$(docker volume inspect -f '{{index .Labels "cnz.restore.project"}}' "$resource" 2>/dev/null || true)"
+    if [ "$label" = "$restore_project" ]; then docker volume rm "$resource" >/dev/null || failures=1; else failures=1; fi
+  done
+  for resource in $(docker network ls -q --filter "label=cnz.restore.project=$restore_project" 2>/dev/null); do
+    label="$(docker network inspect -f '{{index .Labels "cnz.restore.project"}}' "$resource" 2>/dev/null || true)"
+    if [ "$label" = "$restore_project" ]; then docker network rm "$resource" >/dev/null || failures=1; else failures=1; fi
+  done
+  return "$failures"
+}
+
+on_exit() {
+  local code=$? clean=0 persist_after="" cnz_after="" failed_phase="$phase"
+  trap - EXIT INT TERM
+  set +e
+  if [ -n "$restore_project" ]; then
+    phase=cleanup
+    cleanup_restore_resources || clean=1
+    restore_resources_absent || clean=1
+  fi
+  if [ -n "$persist_before" ] && [ -n "$temp_dir" ]; then
+    persist_after="$(project_fingerprint yunan-persist 5 3 2>/dev/null)" || clean=1
+    if [ "$persist_after" != "$persist_before" ]; then echo F9_PERSISTENCE_DRIFT; clean=1; fi
+    cnz_after="$(project_fingerprint cnz-weknora 6 5 2>/dev/null)" || clean=1
+    if [ "$cnz_after" != "$cnz_before" ]; then echo F9_SOURCE_STACK_DRIFT; clean=1; fi
+  fi
+  if [ -n "$temp_dir" ]; then rm -rf -- "$temp_dir" || clean=1; fi
+  if [ "$clean" -ne 0 ]; then
+    if [ -n "$restore_project" ]; then
+      docker ps -a --filter "label=cnz.restore.project=$restore_project" --format 'CNZ_RESTORE_REMAINS container={{.Names}}' 2>/dev/null
+      docker volume ls --filter "label=cnz.restore.project=$restore_project" --format 'CNZ_RESTORE_REMAINS volume={{.Name}}' 2>/dev/null
+      docker network ls --filter "label=cnz.restore.project=$restore_project" --format 'CNZ_RESTORE_REMAINS network={{.Name}}' 2>/dev/null
+    fi
+    echo F8_CLEANUP_INCOMPLETE
+    exit 91
+  fi
+  if [ "$code" -eq 0 ]; then echo CNZ_RESTORE_CLEANED_OK; else echo "CNZ_RESTORE_FAILED_PHASE=$failed_phase"; fi
+  exit "$code"
+}
+trap on_exit EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT TERM
+
+test -d "$backup" && test ! -L "$backup" && test ! -e "$backup/INCOMPLETE"
+test "$(stat -c %a "$backup")" = 700
+test -f "$backup/SHA256SUMS" && test -f "$backup/METADATA.txt"
+test -f "$backup/database.dump" && test -s "$backup/database.contents.txt"
+test -f "$backup/database-table-counts.txt"
+test -f "$backup/files.tar.gz" && test -f "$backup/docreader-tmp.tar.gz" && test -f "$backup/redis-volume.tar.gz"
+test -z "$(find "$backup" -mindepth 1 -maxdepth 1 ! -type f -print -quit)"
+test -z "$(find "$backup" -type l -print -quit)"
+test -z "$(find "$backup" -type f ! -perm 0600 -print -quit)"
+(cd "$backup" && sha256sum -c SHA256SUMS >/dev/null)
+python3 - "$backup/METADATA.txt" <<'PY'
+import sys
+values={}
+for line in open(sys.argv[1], encoding="utf-8"):
+    key, separator, value=line.rstrip("\n").partition("=")
+    if not separator or not key or key in values: raise SystemExit(1)
+    values[key]=value
+required={"runtime_source_sha", "runtime_source_fingerprint", "runtime_config_sha256", "runtime_env_sha256", "database_schema", "database_size_bytes", "app_image_id", "frontend_image_id", "postgres_image_id", "docreader_image_id", "redis_image_id", "ollama_image_id"}
+if not required.issubset(values): raise SystemExit(2)
+PY
+grep -Fxq 'database_schema=138|f' "$backup/METADATA.txt"
+source_sha="$(awk -F= '$1=="runtime_source_sha" {print $2}' "$backup/METADATA.txt")"
+[[ "$source_sha" =~ ^[[:xdigit:]]{40}$ ]]
+release="$root/releases/$source_sha"; project="$release/source/WeKnora-0.9.1"
+test -d "$root/releases" && test ! -L "$root/releases"
+test -d "$release" && test ! -L "$release" && test "$(realpath -e "$release")" = "$release"
+test -d "$release/source" && test ! -L "$release/source"
+test -d "$project" && test ! -L "$project" && test -f "$release/DEPLOYED_FROM_MAIN" && test ! -L "$release/DEPLOYED_FROM_MAIN"
+grep -Fxq "$source_sha" "$release/DEPLOYED_FROM_MAIN"
+test -f "$project/docker-compose.yml" && test ! -L "$project/docker-compose.yml"
+test -f "$release/docker-compose.testkb.override.yml" && test ! -L "$release/docker-compose.testkb.override.yml"
+source_fingerprint="$(awk -F= '$1=="runtime_source_fingerprint" {print $2}' "$backup/METADATA.txt")"
+test "${#source_fingerprint}" -eq 64
+test "$(fingerprint_source "$project")" = "$source_fingerprint"
+test "$(stat -c %a "$project/.env")" = 600
+test ! -L "$project/.env"
+runtime_config_sha="$(awk -F= '$1=="runtime_config_sha256" {print $2}' "$backup/METADATA.txt")"
+test "${#runtime_config_sha}" -eq 64
+test "$(sha256sum "$project/config/config.yaml" | cut -d' ' -f1)" = "$runtime_config_sha"
+runtime_env_sha="$(awk -F= '$1=="runtime_env_sha256" {print $2}' "$backup/METADATA.txt")"
+test "${#runtime_env_sha}" -eq 64
+test "$(sha256sum "$project/.env" | cut -d' ' -f1)" = "$runtime_env_sha"
+for pair in app:cnz-weknora-app frontend:cnz-weknora-frontend postgres:cnz-weknora-postgres docreader:cnz-weknora-docreader redis:cnz-weknora-redis ollama:cnz-weknora-ollama; do
+  field="${pair%%:*}"; container="${pair#*:}"
+  [[ "$(grep -c "^${field}_image_id=" "$backup/METADATA.txt")" -eq 1 ]]
+  expected_image_id="$(awk -F= -v key="${field}_image_id" '$1==key {print $2}' "$backup/METADATA.txt")"
+  [[ "$expected_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+  test "$(docker inspect -f '{{.Image}}' "$container")" = "$expected_image_id"
+done
+
+app_health="$(docker inspect -f '{{.State.Health.Status}}' cnz-weknora-app)"
+pg_health="$(docker inspect -f '{{.State.Health.Status}}' cnz-weknora-postgres)"
+redis_health="$(docker inspect -f '{{.State.Health.Status}}' cnz-weknora-redis)"
+doc_health="$(docker inspect -f '{{.State.Health.Status}}' cnz-weknora-docreader)"
+ollama_health="$(docker inspect -f '{{.State.Health.Status}}' cnz-weknora-ollama)"
+test "$app_health" = healthy && test "$pg_health" = healthy && test "$redis_health" = healthy && test "$doc_health" = healthy && test "$ollama_health" = healthy
+test "$(docker ps --filter label=com.docker.compose.project=yunan-persist --format '{{.Status}}' | grep -c '(healthy)' || true)" -eq 5
+for container in cnz-weknora-app cnz-weknora-frontend cnz-weknora-docreader cnz-weknora-postgres cnz-weknora-redis cnz-weknora-ollama; do
+  test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$container")" = cnz-weknora
+  test "$(docker inspect -f '{{.State.Running}}' "$container")" = true
+done
+restore_project="cnz-restore-$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+temp_dir="$(mktemp -d /var/tmp/cnz-restore.XXXXXX)"
+chmod 0700 "$temp_dir"
+persist_before="$(project_fingerprint yunan-persist 5 3)"
+cnz_before="$(project_fingerprint cnz-weknora 6 5)"
+test "$(docker ps --filter "label=cnz.restore.project=$restore_project" -q | wc -l)" -eq 0
+test "$(docker volume ls --filter "label=cnz.restore.project=$restore_project" -q | wc -l)" -eq 0
+test "$(docker network ls --filter "label=cnz.restore.project=$restore_project" -q | wc -l)" -eq 0
+phase=archive_preflight
+expanded_bytes="$(python3 - "$backup" <<'PY'
+import pathlib, sys, tarfile
+root=pathlib.Path(sys.argv[1]); total=0
+for name in ("files.tar.gz", "docreader-tmp.tar.gz", "redis-volume.tar.gz", "ollama-data.tar.gz"):
+    path=root/name
+    if not path.exists():
+        if name == "ollama-data.tar.gz": continue
+        raise SystemExit(10)
+    with tarfile.open(path, "r:gz") as archive:
+        seen=set()
+        for member in archive:
+            item=pathlib.PurePosixPath(member.name)
+            parts=[p for p in item.parts if p not in ("", ".")]
+            if item.is_absolute() or ".." in parts or member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
+                raise SystemExit(11)
+            normalized="/".join(parts)
+            if normalized in seen: raise SystemExit(12)
+            seen.add(normalized)
+            total += member.size
+print(total)
+PY
+)"
+dump_bytes="$(stat -c %s "$backup/database.dump")"
+database_size_bytes="$(awk -F= '$1=="database_size_bytes" {print $2}' "$backup/METADATA.txt")"
+[[ "$database_size_bytes" =~ ^[0-9]+$ ]]
+available_kib="$(df -Pk /var/lib/docker | awk 'NR==2 {print $4}')"
+python3 - "$expanded_bytes" "$database_size_bytes" "$dump_bytes" "$available_kib" <<'PY'
+import re, sys
+if any(not re.fullmatch(r"[0-9]+", value) for value in sys.argv[1:]):
+    raise SystemExit("F5_DISK_SPACE_INVALID")
+expanded, database, dump, available_kib = map(int, sys.argv[1:])
+required = expanded + database + dump + 4294967296
+available = available_kib * 1024
+if available < required:
+    print("F5_DISK_SPACE")
+    raise SystemExit(51)
+PY
+
+phase=render_compose
+cat > "$temp_dir/ports-reset.yml" <<'YAML'
+services:
+  app:
+    ports: !reset []
+  frontend:
+    ports: !reset []
+YAML
+contract_source="$(mktemp "$temp_dir/contract.XXXXXX")"
+printf '%s' '__CONTRACT_SOURCE_B64__' | base64 -d > "$contract_source"
+chmod 0600 "$contract_source"
+printf '%s' '__API_KEY_B64__' | base64 -d > "$temp_dir/api-key"
+printf '%s' '__RETRIEVAL_REQUEST_B64__' | base64 -d > "$temp_dir/retrieval-request.json"
+chmod 0600 "$temp_dir/api-key" "$temp_dir/retrieval-request.json"
+docker compose -p "$restore_project" --project-directory "$project" --env-file "$project/.env" \
+  -f "$project/docker-compose.yml" -f "$release/docker-compose.testkb.override.yml" -f "$temp_dir/ports-reset.yml" \
+  config --format json > "$temp_dir/raw.json"
+chmod 0600 "$temp_dir/raw.json"
+python3 "$contract_source" "$temp_dir/raw.json" "$temp_dir/isolated.json" "$restore_project" "$project"
+chmod 0600 "$temp_dir/isolated.json"
+restore_resources_absent
+
+phase=create_isolated_resources
+docker compose -p "$restore_project" -f "$temp_dir/isolated.json" create --no-build --pull never >/dev/null
+created=1
+for service in app frontend docreader postgres redis ollama; do
+  container="$restore_project-$service"
+  expected="$(docker inspect -f '{{index .Config.Labels "cnz.restore.expected_image_id"}}' "$container")"
+  actual="$(docker inspect -f '{{.Image}}' "$container")"
+  test -n "$expected" && test "$actual" = "$expected" || { phase=image_identity; echo F6_IMAGE_ID; exit 61; }
+done
+
+phase=restore_archives
+restore_archive() {
+  local service="$1" logical_volume="$2" archive="$3" entry="$4" image suffix
+  suffix="${service}-${logical_volume}"
+  image="$(docker inspect -f '{{.Image}}' "$restore_project-$service")"
+  docker run --rm --name "$restore_project-extract-$suffix" --label "cnz.restore.project=$restore_project" --label cnz.restore.managed=true --network none --mount "type=volume,source=$restore_project-$logical_volume,target=/restore" \
+    --mount "type=bind,source=$backup/$archive,target=/archive.tgz,readonly" --entrypoint "$entry" "$image" \
+    -xzf /archive.tgz -C /restore
+}
+restore_archive app data-files files.tar.gz /usr/bin/tar
+restore_archive app docreader-tmp docreader-tmp.tar.gz /usr/bin/tar
+restore_archive redis redis-data redis-volume.tar.gz /bin/tar
+if [ -f "$backup/ollama-data.tar.gz" ]; then restore_archive ollama ollama-data ollama-data.tar.gz /bin/tar; fi
+
+phase=restore_database
+docker start "$restore_project-postgres" >/dev/null
+ready=0
+for _ in $(seq 1 90); do
+  status="$(docker inspect -f '{{.State.Health.Status}}' "$restore_project-postgres" 2>/dev/null || true)"
+  if [ "$status" = healthy ]; then ready=1; break; fi
+  sleep 2
+done
+test "$ready" -eq 1 || { echo F7_POSTGRES_NOT_READY; exit 71; }
+docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" -' < "$backup/database.dump"
+docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At' > "$temp_dir/restored-counts.txt" <<'SQL'
+SELECT format('SELECT %L, count(*) FROM %I.%I;', schemaname || '.' || tablename, schemaname, tablename)
+FROM pg_tables WHERE schemaname = 'public'
+ORDER BY schemaname COLLATE "C", tablename COLLATE "C";
+\gexec
+SQL
+python3 - "$contract_source" "$backup/database-table-counts.txt" "$temp_dir/restored-counts.txt" <<'PY'
+import importlib.util, pathlib, sys
+spec=importlib.util.spec_from_file_location("cnz_restore_contract", sys.argv[1]); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+count=module.verify_database_table_counts(pathlib.Path(sys.argv[2]).read_bytes(), pathlib.Path(sys.argv[3]).read_bytes())
+print(f"DATABASE_TABLE_COUNTS_OK={count}")
+PY
+
+phase=health_and_smoke
+docker compose -p "$restore_project" -f "$temp_dir/isolated.json" start docreader redis ollama >/dev/null
+ready=0
+for _ in $(seq 1 90); do
+  healthy=1
+  for service in docreader redis ollama; do
+    status="$(docker inspect -f '{{.State.Health.Status}}' "$restore_project-$service" 2>/dev/null || true)"
+    [ "$status" = healthy ] || healthy=0
+  done
+  if [ "$healthy" -eq 1 ]; then ready=1; break; fi
+  sleep 2
+done
+test "$ready" -eq 1 || { echo F7_DEPENDENCY_HEALTH; exit 72; }
+docker compose -p "$restore_project" -f "$temp_dir/isolated.json" start app frontend >/dev/null
+ready=0
+for _ in $(seq 1 90); do
+  status="$(docker inspect -f '{{.State.Health.Status}}' "$restore_project-app" 2>/dev/null || true)"
+  if [ "$status" = healthy ]; then ready=1; break; fi
+  sleep 2
+done
+test "$ready" -eq 1 || { echo F7_APP_HEALTH; exit 73; }
+docker exec "$restore_project-app" curl -fsS --max-time 5 http://localhost:8080/health >/dev/null
+docker exec "$restore_project-frontend" sh -c 'wget -qO- --timeout=5 http://localhost/ >/dev/null'
+phase=synthetic_retrieval
+python3 - "$temp_dir/retrieval-request.json" "$temp_dir/search-body.json" <<'PY'
+import json, pathlib, sys
+request=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+body={"query_text": request["query"], "match_count": 6, "knowledge_ids": [request["knowledge_id"]]}
+pathlib.Path(sys.argv[2]).write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+PY
+chmod 0600 "$temp_dir/search-body.json"
+: > "$temp_dir/search-response.json"; chmod 0600 "$temp_dir/search-response.json"
+app_image="$(docker inspect -f '{{.Image}}' "$restore_project-app")"
+docker run --rm --network "$restore_project-network" \
+  --name "$restore_project-retrieval" --label "cnz.restore.project=$restore_project" --label cnz.restore.managed=true \
+  --mount "type=bind,source=$temp_dir/api-key,target=/run/api-key,readonly" \
+  --mount "type=bind,source=$temp_dir/search-body.json,target=/run/search-body.json,readonly" \
+  --mount "type=bind,source=$temp_dir/search-response.json,target=/run/search-response.json" \
+  --entrypoint sh "$app_image" -c 'secret="$(cat /run/api-key)"; printf "X-API-Key: %s\\n" "$secret" | curl --fail --silent --show-error --max-time 60 -H @- -H "Content-Type: application/json" --data-binary @/run/search-body.json --output /run/search-response.json http://app:8080/api/v1/knowledge-bases/'"$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kb_id"])' "$temp_dir/retrieval-request.json")"'/hybrid-search'
+python3 - "$temp_dir/search-response.json" "$temp_dir/retrieval-request.json" <<'PY'
+import json, pathlib, sys
+payload=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")); request=json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+rows=payload.get("data") or []
+if not isinstance(rows, list) or not any(isinstance(row, dict) and row.get("knowledge_id") == request["knowledge_id"] and (row.get("content") or row.get("text")) for row in rows):
+    raise SystemExit("synthetic knowledge retrieval assertion failed")
+print("CNZ_RESTORE_RETRIEVAL_OK=1")
+PY
+persist_after="$(project_fingerprint yunan-persist 5 3)"
+test "$persist_after" = "$persist_before" || { echo F9_PERSISTENCE_DRIFT; exit 79; }
+phase=verified
+echo "CNZ_RESTORE_VERIFIED project=$restore_project"
+'''
+
+
+def build_remote_script(api_key: str, request: dict, contract_source: bytes) -> str:
+    if "\n" in api_key or "\r" in api_key or not 8 <= len(api_key) <= 4096:
+        raise ValueError("F7: WeKnora API key has an invalid shape")
+    if set(request) != {"kb_id", "knowledge_id", "query"}:
+        raise ValueError("F7: synthetic retrieval request is incomplete")
+    script = REMOTE_RESTORE.replace(
+        "__CONTRACT_SOURCE_B64__", base64.b64encode(contract_source).decode("ascii")
+    ).replace("__API_KEY_B64__", base64.b64encode(api_key.encode("utf-8")).decode("ascii"))
+    return script.replace(
+        "__RETRIEVAL_REQUEST_B64__",
+        base64.b64encode(json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).decode("ascii"),
+    )
+
+
+def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query: str) -> int:
+    if target not in TARGETS:
+        raise ValueError("F1: only the explicitly authorized testkb alias yunan-101 is supported")
+    if not BACKUP_RE.fullmatch(backup_path) or Path(backup_path).name in {".", ".."}:
+        raise ValueError("F1: backup must be a direct child of /var/backups/cnz-weknora")
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", kb_id) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", knowledge_id):
+        raise ValueError("F1: synthetic KB/knowledge IDs have unsupported characters")
+    query = query.strip()
+    if not query or len(query) > 2000:
+        raise ValueError("F1: synthetic query is empty or too long")
+    api_key = os.environ.get("P0_WEKNORA_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError("F7: P0_WEKNORA_API_KEY must be configured in the private local environment")
+    base.main_sha()
+    request = {"kb_id": kb_id, "knowledge_id": knowledge_id, "query": query}
+    source = (ROOT / "scripts/cnz_restore_compose_contract.py").read_bytes()
+    script = build_remote_script(api_key, request, source)
+    result = base.remote(target, script, backup_path, timeout=7200)
+    output = (result.stdout + result.stderr).decode("utf-8", "replace")
+    if result.returncode != 0 or b"CNZ_RESTORE_CLEANED_OK" not in result.stdout:
+        match = re.search(r"CNZ_RESTORE_FAILED_PHASE=([a-z_]+)", output)
+        phase = match.group(1) if match else "preflight_or_cleanup"
+        if "F8_CLEANUP_INCOMPLETE" in output:
+            raise RuntimeError("F8: restore failed; tagged temporary resources may remain")
+        if "F9_PERSISTENCE_DRIFT" in output:
+            raise RuntimeError("F9: restore stopped because yunan-persist state changed")
+        raise RuntimeError(f"F2-F7: isolated restore stopped safely at stage {phase}")
+    if b"CNZ_RESTORE_VERIFIED" not in result.stdout:
+        raise RuntimeError("F7: cleanup succeeded but the restore verification marker is missing")
+    if b"CNZ_RESTORE_RETRIEVAL_OK=1" not in result.stdout:
+        raise RuntimeError("F7: cleanup succeeded but synthetic retrieval was not confirmed")
+    count_match = re.search(rb"DATABASE_TABLE_COUNTS_OK=([0-9]+)", result.stdout)
+    if not count_match:
+        raise RuntimeError("F7: cleanup succeeded but database row-count verification was not confirmed")
+    print(f"CNZ_RESTORE_CLEANED_OK services=6 database_tables={count_match.group(1).decode('ascii')} synthetic_retrieval=1 yunan_persist=unchanged")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--target", required=True, help="authorized testkb SSH alias (yunan-101 only)")
+    parser.add_argument("--backup-path", required=True, help="verified CNZ snapshot direct child path")
+    parser.add_argument("--kb-id", required=True, help="synthetic knowledge base ID")
+    parser.add_argument("--knowledge-id", required=True, help="single synthetic knowledge ID to query")
+    parser.add_argument("--query", required=True, help="synthetic retrieval question")
+    args = parser.parse_args()
+    try:
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", args.kb_id) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", args.knowledge_id):
+            raise ValueError("F1: synthetic KB/knowledge IDs have unsupported characters")
+        if not args.query.strip() or len(args.query) > 2000:
+            raise ValueError("F1: synthetic query is empty or too long")
+        restore._request = {"kb_id": args.kb_id, "knowledge_id": args.knowledge_id, "query": args.query.strip()}
+        return restore(args.target, args.backup_path, args.kb_id, args.knowledge_id, args.query)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        print(f"CNZ restore stopped safely: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
