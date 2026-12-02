@@ -103,26 +103,27 @@ project_fingerprint() {
 }
 
 restore_resources_absent() {
-  local count
-  count="$(docker ps -aq --filter "label=cnz.restore.project=$restore_project" | wc -l)"
-  test "$count" -eq 0
-  count="$(docker volume ls -q --filter "label=cnz.restore.project=$restore_project" | wc -l)"
-  test "$count" -eq 0
-  count="$(docker network ls -q --filter "label=cnz.restore.project=$restore_project" | wc -l)"
-  test "$count" -eq 0
+  local containers volumes networks
+  containers="$(docker ps -aq --filter "label=cnz.restore.project=$restore_project")" || return 1
+  volumes="$(docker volume ls -q --filter "label=cnz.restore.project=$restore_project")" || return 1
+  networks="$(docker network ls -q --filter "label=cnz.restore.project=$restore_project")" || return 1
+  test -z "$containers" && test -z "$volumes" && test -z "$networks"
 }
 
 cleanup_restore_resources() {
-  local failures=0 resource label
-  for resource in $(docker ps -aq --filter "label=cnz.restore.project=$restore_project" 2>/dev/null); do
+  local failures=0 resource label containers volumes networks
+  containers="$(docker ps -aq --filter "label=cnz.restore.project=$restore_project" 2>/dev/null)" || { failures=1; containers=""; }
+  for resource in $containers; do
     label="$(docker inspect -f '{{index .Config.Labels "cnz.restore.project"}}' "$resource" 2>/dev/null || true)"
     if [ "$label" = "$restore_project" ]; then docker rm -f "$resource" >/dev/null || failures=1; else failures=1; fi
   done
-  for resource in $(docker volume ls -q --filter "label=cnz.restore.project=$restore_project" 2>/dev/null); do
+  volumes="$(docker volume ls -q --filter "label=cnz.restore.project=$restore_project" 2>/dev/null)" || { failures=1; volumes=""; }
+  for resource in $volumes; do
     label="$(docker volume inspect -f '{{index .Labels "cnz.restore.project"}}' "$resource" 2>/dev/null || true)"
     if [ "$label" = "$restore_project" ]; then docker volume rm "$resource" >/dev/null || failures=1; else failures=1; fi
   done
-  for resource in $(docker network ls -q --filter "label=cnz.restore.project=$restore_project" 2>/dev/null); do
+  networks="$(docker network ls -q --filter "label=cnz.restore.project=$restore_project" 2>/dev/null)" || { failures=1; networks=""; }
+  for resource in $networks; do
     label="$(docker network inspect -f '{{index .Labels "cnz.restore.project"}}' "$resource" 2>/dev/null || true)"
     if [ "$label" = "$restore_project" ]; then docker network rm "$resource" >/dev/null || failures=1; else failures=1; fi
   done
@@ -131,7 +132,7 @@ cleanup_restore_resources() {
 
 on_exit() {
   local code=$? clean=0 persist_after="" cnz_after="" failed_phase="$phase"
-  trap - EXIT INT TERM
+  trap - EXIT HUP INT TERM
   set +e
   if [ -n "$restore_project" ]; then
     phase=cleanup

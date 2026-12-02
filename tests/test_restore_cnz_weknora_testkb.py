@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import fcntl
+import json
+import os
 import subprocess
 import tarfile
 from pathlib import Path
@@ -109,6 +112,30 @@ def test_F2_F3_preflight_lock_snapshot_and_persistence_gates_precede_creation():
     assert 'docker volume ls -q --filter "label=com.docker.compose.project=yunan-persist"' not in script
 
 
+@pytest.mark.parametrize(("hold_lock", "expected_code"), [(False, 0), (True, 40)])
+def test_F2_deploy_lock_gate_refuses_concurrent_restore(tmp_path, hold_lock, expected_code):
+    lockfile = tmp_path / ".deploy.lock"
+    script = restore.REMOTE_RESTORE
+    start = script.index('exec 9>>"$root/.deploy.lock"')
+    end = script.index("\nphase=preflight", start)
+    snippet = script[start:end]
+    flock_shim = '''flock() {
+  python3 -c "import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)" 2>/dev/null
+}
+'''
+    snippet = flock_shim + snippet
+    command = ["bash", "-c", snippet]
+    if hold_lock:
+        with lockfile.open("w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            result = subprocess.run(command, env={**os.environ, "root": str(tmp_path)}, capture_output=True, text=True)
+    else:
+        result = subprocess.run(command, env={**os.environ, "root": str(tmp_path)}, capture_output=True, text=True)
+    assert result.returncode == expected_code
+    if hold_lock:
+        assert "F2_DEPLOY_LOCKED" in result.stdout
+
+
 @pytest.mark.parametrize(("bad_label", "expected"), [("", 0), ("wrong-project", 1)])
 def test_F9_fingerprint_requires_named_persistence_containers_to_match_project_labels(tmp_path, bad_label, expected):
     script = restore.REMOTE_RESTORE
@@ -207,6 +234,26 @@ def test_F6_created_image_identity_is_checked_before_starting_any_service():
     assert '--no-build --pull never' in script
 
 
+def test_F6_image_mismatch_stops_before_any_restore_archive_step():
+    script = restore.REMOTE_RESTORE
+    start = script.index("for service in app frontend docreader postgres redis ollama; do")
+    end = script.index("\nphase=restore_archives", start)
+    gate = script[start:end]
+    wrapper = f'''set -e
+docker() {{
+  case "$*" in
+    *"cnz.restore.expected_image_id"*) printf 'sha256:%064d\\n' 1 ;;
+    *"{{.Image}}"*) printf 'sha256:%064d\\n' 2 ;;
+    *) return 2 ;;
+  esac
+}}
+{gate}
+'''
+    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    assert result.returncode == 61
+    assert "F6_IMAGE_ID" in result.stdout
+
+
 def test_F7_database_and_single_knowledge_retrieval_gates_are_required():
     script = restore.REMOTE_RESTORE
     assert 'verify_database_table_counts' in script
@@ -216,6 +263,30 @@ def test_F7_database_and_single_knowledge_retrieval_gates_are_required():
     assert 'localhost:8080/health' in script
     assert 'http://localhost/' in script
     assert 'http://app:8080/health' not in script
+
+
+@pytest.mark.parametrize(("response", "expected_code"), [
+    ({"data": [{"knowledge_id": "kn-synthetic", "content": "合成内容"}]}, 0),
+    ({"data": [{"knowledge_id": "other", "content": "错误知识"}]}, 1),
+    ({"data": [{"knowledge_id": "kn-synthetic", "content": ""}]}, 1),
+])
+def test_F7_retrieval_assertion_requires_matching_nonempty_synthetic_knowledge(tmp_path, response, expected_code):
+    script = restore.REMOTE_RESTORE
+    marker = 'python3 - "$temp_dir/search-response.json" "$temp_dir/retrieval-request.json" <<\'PY\'\n'
+    start = script.index(marker) + len(marker)
+    end = script.index("\nPY\npersist_after=", start)
+    verifier = script[start:end]
+    response_path = tmp_path / "response.json"
+    request_path = tmp_path / "request.json"
+    response_path.write_text(json.dumps(response), encoding="utf-8")
+    request_path.write_text(json.dumps(REQUEST), encoding="utf-8")
+    result = subprocess.run(
+        ["python3", "-c", verifier, str(response_path), str(request_path)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == expected_code
+    if expected_code == 0:
+        assert "CNZ_RESTORE_RETRIEVAL_OK=1" in result.stdout
 
 
 def test_F8_F9_cleanup_is_label_scoped_and_checks_both_stacks_afterward():
@@ -228,6 +299,104 @@ def test_F8_F9_cleanup_is_label_scoped_and_checks_both_stacks_afterward():
     assert "trap 'exit 129' HUP" in script
     assert 'docker compose down' not in script
     assert 'down -v' not in script
+
+
+@pytest.mark.parametrize(("kind", "resource_label", "fail_query", "expected_code", "expected_removal"), [
+    (kind, "restore-x", "", 0, {"container": "container1", "volume": "volume1", "network": "network1"}[kind])
+    for kind in ("container", "volume", "network")
+] + [(kind, "other-project", "", 1, "") for kind in ("container", "volume", "network")]
+  + [("none", "restore-x", query, 1, "") for query in ("ps", "volume", "network")]
+  + [("volume", "restore-x", "ps", 1, "volume1")])
+def test_F8_cleanup_removes_only_resources_with_this_restore_label(
+    tmp_path, kind, resource_label, fail_query, expected_code, expected_removal
+):
+    script = restore.REMOTE_RESTORE
+    start = script.index("cleanup_restore_resources() {")
+    end = script.index("\non_exit() {", start)
+    function = script[start:end]
+    removed = tmp_path / "removed.txt"
+    wrapper = f'''set -e
+restore_project=restore-x
+REMOVED={str(removed)!r}
+KIND={kind!r}
+FAIL_QUERY={fail_query!r}
+docker() {{
+  case "$*" in
+    *"ps -aq --filter label=cnz.restore.project=restore-x"*)
+      [ "$FAIL_QUERY" != ps ] || return 2
+      [ "$KIND" != container ] || printf 'container1\\n'
+      return 0 ;;
+    *"volume ls -q --filter label=cnz.restore.project=restore-x"*)
+      [ "$FAIL_QUERY" != volume ] || return 2
+      [ "$KIND" != volume ] || printf 'volume1\\n'
+      return 0 ;;
+    *"network ls -q --filter label=cnz.restore.project=restore-x"*)
+      [ "$FAIL_QUERY" != network ] || return 2
+      [ "$KIND" != network ] || printf 'network1\\n'
+      return 0 ;;
+    *"volume inspect"*"volume1"*) printf '%s\\n' "{resource_label}" ;;
+    *"network inspect"*"network1"*) printf '%s\\n' "{resource_label}" ;;
+    *"inspect"*"cnz.restore.project"*"container1"*) printf '%s\\n' "{resource_label}" ;;
+    *"rm -f container1"*) printf 'container1\\n' >> "$REMOVED" ;;
+    *"volume rm volume1"*) printf 'volume1\\n' >> "$REMOVED" ;;
+    *"network rm network1"*) printf 'network1\\n' >> "$REMOVED" ;;
+    *) return 2 ;;
+  esac
+}}
+{function}
+cleanup_restore_resources
+'''
+    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    assert result.returncode == expected_code
+    if expected_removal:
+        assert removed.exists()
+        assert removed.read_text() == expected_removal + "\n"
+    else:
+        assert not removed.exists()
+
+
+@pytest.mark.parametrize("failed_query", ["ps", "volume", "network"])
+def test_F8_cleanup_readback_query_failure_does_not_claim_resources_absent(tmp_path, failed_query):
+    script = restore.REMOTE_RESTORE
+    start = script.index("restore_resources_absent() {")
+    end = script.index("\ncleanup_restore_resources() {", start)
+    function = script[start:end]
+    wrapper = f'''restore_project=restore-x
+FAILED_QUERY={failed_query!r}
+docker() {{
+  case "$*" in
+    *"ps -aq"*) [ "$FAILED_QUERY" != ps ] ;;
+    *"volume ls -q"*) [ "$FAILED_QUERY" != volume ] ;;
+    *"network ls -q"*) [ "$FAILED_QUERY" != network ] ;;
+    *) return 2 ;;
+  esac
+}}
+{function}
+restore_resources_absent || exit 17
+'''
+    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    assert result.returncode == 17
+
+
+def test_F8_exit_trap_reports_cleanup_query_failure_without_success_marker():
+    script = restore.REMOTE_RESTORE
+    start = script.index("on_exit() {")
+    end = script.index("\ntrap on_exit EXIT", start)
+    function = script[start:end]
+    wrapper = f'''phase=verified
+restore_project=restore-x
+temp_dir=""
+persist_before=""
+cleanup_restore_resources() {{ return 1; }}
+restore_resources_absent() {{ return 1; }}
+docker() {{ return 0; }}
+{function}
+on_exit
+'''
+    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    assert result.returncode == 91
+    assert "F8_CLEANUP_INCOMPLETE" in result.stdout
+    assert "CNZ_RESTORE_CLEANED_OK" not in result.stdout
 
 
 def test_remote_script_parses_and_contains_no_literal_secret(tmp_path):
