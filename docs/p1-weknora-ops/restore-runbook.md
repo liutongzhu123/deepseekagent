@@ -1,0 +1,61 @@
+# 中汽 WeKnora 隔离恢复演练操作手册
+
+> 当前状态：本地脚本和自动化测试已完成；尚未合并、部署或在 testkb 执行。本文是执行步骤，不代表线上恢复已验收。
+
+## 目的与影响范围
+
+从 testkb 上一份经验证的 CNZ-only 备份创建短期隔离副本，验证数据库、文件/Redis/Ollama 卷、应用健康和指定合成知识检索，然后删除本次副本。原 `cnz-weknora` 与 `yunan-persist` 服务不得停止或挂载；禁止使用真实客户资料。
+
+备份命令会短暂停止 CNZ app、docreader 和 Redis 来冻结写入；PostgreSQL 保持运行。操作窗口内 CNZ 问答与资料写入可能暂不可用。`yunan-persist` 不在停机范围。恢复副本不发布 host port，只使用内部网络和独立命名的卷。
+
+## 执行前检查
+
+1. 当前恢复代码必须已通过 PR 合并到 `main`，并由部署流程部署到 testkb。目标机不得用手工 `scp` 覆盖代码。
+2. 选择只用于中汽测试 KB 的合成数据：记录现存 KB ID、已上传合成知识的 `knowledge_id` 和一个可命中的查询。目标知识内容不得是真实客户数据。
+3. 在本地私密环境配置 `P0_WEKNORA_API_KEY`。该 key 只用于检索指定知识库；不要放进聊天、命令参数、shell 历史或日志。脚本会拒绝缺少 key 的执行。
+4. 确认目标机 `/var/lib/docker` 至少可用归档展开大小 + DB 大小 + dump 大小 + 4 GiB。空间不足时先停止，不清理其他项目数据。
+5. 使用 Python 3.12、干净的 `main` checkout 和已授权的 SSH alias `yunan-101`。脚本会重新验证 main、目标 allowlist、共享部署锁和来源版本。
+
+## 生成新备份
+
+必须生成新快照；旧快照若缺数据库逐表计数、运行环境/源码指纹、数据库大小或任一服务镜像 ID，恢复脚本会拒绝继续。
+
+```bash
+uv run --python 3.12 python scripts/backup_cnz_weknora_testkb.py --target yunan-101
+```
+
+只使用命令成功输出的 `/var/backups/cnz-weknora/<snapshot>` 路径。备份器会检查归档和 SHA-256，并恢复被它暂停的 CNZ 服务；任何备份或重启失败都应停止后续步骤。
+
+## 执行隔离恢复
+
+将以下占位符替换为刚生成的快照路径及该合成测试 KB 的 ID。API key 从已配置的本地环境变量读取，不要在命令行加入 key。
+
+```bash
+uv run --python 3.12 python scripts/restore_cnz_weknora_testkb.py \
+  --target yunan-101 \
+  --backup-path /var/backups/cnz-weknora/<snapshot> \
+  --kb-id <synthetic-kb-id> \
+  --knowledge-id <synthetic-knowledge-id> \
+  --query '输入可命中合成资料的问题'
+```
+
+成功必须同时满足以下输出门槛：
+
+- `DATABASE_TABLE_COUNTS_OK=<N>`：备份与恢复后的 public 表名、行数完全一致；
+- `CNZ_RESTORE_RETRIEVAL_OK=1`：回答中包含指定合成 knowledge ID，且内容非空；
+- `CNZ_RESTORE_VERIFIED` 和最终 `CNZ_RESTORE_CLEANED_OK`；
+- 最终摘要包含 `services=6`、表数量和 `yunan_persist=unchanged`。
+
+只有最终清理标记返回后，才可记录本次隔离恢复成功。单独的 HTTP 200、容器健康或中间 `VERIFIED` 标记都不代表完整验收。
+
+## 失败和中断
+
+- 返回非零时记录失败阶段和原始脱敏输出，不得手工运行 `docker compose down -v`、`docker system prune` 或清理其他 Compose 项目。
+- `F8_CLEANUP_INCOMPLETE` 表示清理/枚举/清理后读回失败；按本次 `cnz.restore.project` 标签只读盘点，保留现场并先复核，不要扩大清理范围。
+- `F9_PERSISTENCE_DRIFT` 或 `F9_SOURCE_STACK_DRIFT` 表示原栈指纹发生变化或无法核实；停止所有后续写操作并复核目标环境。
+- `SIGKILL`、主机掉电等不可捕获中断不会运行 shell trap。此时不能声称已清理；先只读盘点本次唯一 restore 标签和受限临时目录，再恢复执行前必须确认残留归属。
+- 不要因旧快照不兼容而修改校验门禁。重新生成新备份后再试。
+
+## 验收边界
+
+当前自动化覆盖和未覆盖范围见[恢复合同与测试矩阵](restore-compose-contract.md)。本地脚本片段测试不能替代 testkb 端到端演练。当前仍未验证文件/Redis/Ollama 数据数量一致、交互式登录、客户 IdP 双端 SSO、业务工作台跳转/退出或全栈异常掉电后的恢复；这些必须单独记录，不得从本演练推断已通过。
