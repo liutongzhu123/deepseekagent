@@ -40,7 +40,7 @@ docker compose -p cnz-weknora \
 
 启动前要在 Compose 配置回读中确认项目名、端口、卷、容器名，并在服务器上确认端口未被占用、磁盘余量符合要求。首次管理员开户只能短暂将注册开关改为允许（服务端口仍只绑定 loopback），创建合成管理员账号后，通过 `WEKNORA_BOOTSTRAP_SYSTEM_ADMIN_EMAIL` 完成管理员提升；确认系统管理员可登录后马上将注册改回关闭并重启，再回读有效配置。示例默认关闭 OIDC；只有配置并检查可靠 IdP 的 issuer、client、JWKS、redirect URI 后才能启用，PKCE 保持开启。绑定账户按现有 `user_id` 与 IdP `sub` 逐账号办理。
 
-CNZ Compose 覆盖将 `OIDC_AUTH_PKCE_ENABLED` 固定为 `true`。首次部署仍强制 `OIDC_AUTH_ENABLE=false`；后端升级仅在同一配置合同验证完整 HTTPS IdP、client 凭据、`openid` scope 和声明的 `https://zqkb.yunanht.com` 公网 origin 后接受显式启用。合同不输出环境值或密钥；该 origin 检查不能替代反向代理回调实测。当前环境仍关闭 OIDC；真实 IdP、账号逐一绑定和双端登录尚未验收。详见 [`docs/cnz-weknora-oidc-opt-in.md`](../docs/cnz-weknora-oidc-opt-in.md)。
+CNZ Compose 覆盖将 `OIDC_AUTH_PKCE_ENABLED` 固定为 `true`，并将 `FRONTEND_BASE_URL` 固定为 `https://zqkb.yunanht.com`；WeKnora v0.9.1 用该值生成 OIDC callback。首次部署仍强制 `OIDC_AUTH_ENABLE=false`；后端升级仅在同一配置合同验证完整 HTTPS IdP、client 凭据、`openid` scope 和 callback origin 后接受显式启用。合同不输出环境值或密钥。当前 Nginx 会传递 Host 与 HTTPS 协议头；真实 IdP、账号逐一绑定和双端登录尚未验收。详见 [`docs/cnz-weknora-oidc-opt-in.md`](../docs/cnz-weknora-oidc-opt-in.md)。
 
 历史 reviewer 只对原有报告审核/标准复核任务保留隔离；用户已选择按账号确认，确认前不自动映射到中汽业务经理、技术人员或管理员。中汽工作台的四角色授权由其业务服务执行，WeKnora 内置角色仍用于知识资源自身的访问控制。管理员绑定/解除 OIDC 身份前先写入一条不含 subject 的请求审计；审计存储不可用时返回 503 并拒绝变更，成功后再记录完成事件。
 

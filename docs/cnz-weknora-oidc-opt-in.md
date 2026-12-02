@@ -12,7 +12,7 @@ The rendered app environment must satisfy all of the following before an enabled
 - Client ID, client secret, and the `openid` scope are present.
 - `FRONTEND_BASE_URL` is exactly `https://zqkb.yunanht.com`.
 
-`FRONTEND_BASE_URL` is only a declared expected public origin checked by this deployment contract. WeKnora builds the OIDC callback from the incoming request origin, so this check does not pin the effective callback. Before enabling login, verify the reverse proxy preserves the intended HTTPS host and register the observed exact callback path (for v0.9.1, `/api/v1/auth/oidc/callback`) with the IdP. A valid config contract does not prove provider metadata, TLS trust chain, callback registration, issuer match, account binding, or end-to-end SSO.
+The locked WeKnora v0.9.1 handler uses `frontendBaseURLFor` when deriving the OIDC callback, then appends `/api/v1/auth/oidc/callback`; the CNZ overlay fixes `FRONTEND_BASE_URL` to the approved origin. The [handler implementation](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/handler/auth.go#L364-L372) and [base URL lookup](https://github.com/Tencent/WeKnora/blob/v0.9.1/internal/handler/tenant_invite_link.go#L28-L36) establish that contract. The live `zqkb` Nginx TLS vhost was also read-only checked to forward `Host` and `X-Forwarded-Proto`. Register `https://zqkb.yunanht.com/api/v1/auth/oidc/callback` with the IdP. These checks do not prove provider metadata, TLS trust chain, callback registration, issuer match, account binding, or end-to-end SSO.
 
 ## Lifecycle behavior
 
