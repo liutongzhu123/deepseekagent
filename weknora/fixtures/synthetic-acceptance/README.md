@@ -17,6 +17,10 @@
 
 未读取知识标题、文件名、路径或正文。仅比较本地合成文件与数据库中的文件大小和 MD5：二者均为 1888 字节、MD5 `9e7981515052011c1e84cfb77d4c386e`，因此该条目与仓库中的虚构验收素材逐字节匹配。当前 testkb 的 KB ID 为 `6f48e22f-50ad-47ee-8100-d8bc4d508b42`，合成 knowledge ID 为 `c88798fa-2e30-4360-862c-1190603c1319`；运行前仍应只读回读一次，以免测试 KB 被重建后 ID 变化。
 
+2026-12-03 再次只读核验：当前 KB/knowledge ID 未变；数据库知识行仍为 1888 字节且 `file_hash` 与本地夹具一致。CNZ 文件卷中唯一一个 1888 字节候选文件的 MD5 也与夹具相同（匹配数 1）；命令没有输出文件名、路径或正文。因此当前唯一知识资源可确认是此合成夹具。WeKnora 严格评测和隔离恢复尚未运行：当前 Codex 执行环境没有配置所需的私密评测变量/API key。
+
+同日再次审查快照 `/var/backups/cnz-weknora/20261202T163547Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.CbuBj8`：目录权限 `0700`、文件权限 `0600`，`SHA256SUMS` 中所有条目通过；数据库计数为 tenants=1、knowledge_bases=1、knowledges=1、resources=1、chunks=7、messages=0。`files.tar.gz` 有 4 个归档成员，其中唯一 1888 字节文件的 MD5 匹配本地合成夹具。核验未输出归档成员名或内容。快照可用于隔离恢复演练；恢复器仍须完成整库逐表计数、各卷内容及 `yunan-persist` 不变性验收。
+
 当前 WeKnora 地址为 `https://zqkb.yunanht.com`。该 testkb 主机只部署 CNZ WeKnora，没有 P0 服务或 8090 监听端口；P0 业务工作台在单独的 `https://zhongqi.yunanht.com/p0/` 域名上。本轮仅核对其 health/login/provider HTTP 状态，未登录或访问业务数据。P0 与 CNZ WeKnora 的 OIDC 均未启用，双 Web 跳转与真实 SSO 验收仍未完成。
 
 ### WeKnora 真实检索验收

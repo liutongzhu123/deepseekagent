@@ -72,9 +72,9 @@
 
 `zqkb.yunanht.com` 已完成 DNS、TLS 和隔离 CNZ 前端路由。2026-12-02 经 `yunan-101` 只读核验：活动 release 标记为 `6ab3b4d950324e5f2ac318b3363dd2947480ff44`；CNZ app、docreader、PostgreSQL、Redis、Ollama 健康，frontend 运行中；内部 API 与前端健康探测均为 HTTP 200；原 `yunan-persist` 五个服务均 healthy。
 
-同次只读聚合结果：启用系统管理员 1 个；活跃“中汽零部件”租户 1 个；该管理员有效 Owner/Admin 成员关系 1 条；启用存储后端 1 个且租户默认后端指向同租户有效后端；知识库 1 个、未删除知识 1 条且 `parse_status=completed`、资源 1 条、chunks 7 条、data sources/messages 为 0。查询只返回计数与状态，没有读取知识标题、文件名或正文；因此这 1 条知识的合成属性尚未由本次核验确认。
+同次只读聚合结果：启用系统管理员 1 个；活跃“中汽零部件”租户 1 个；该管理员有效 Owner/Admin 成员关系 1 条；启用存储后端 1 个且租户默认后端指向同租户有效后端；知识库 1 个、未删除知识 1 条且 `parse_status=completed`、资源 1 条、chunks 7 条、data sources/messages 为 0。2026-12-03 重读知识 ID、KB ID、大小和文件哈希均与仓库合成夹具一致；CNZ 文件卷唯一一个同大小文件的哈希也匹配。因此唯一知识资源确认为虚构验收素材；未输出知识标题、文件名、路径或正文。
 
-最新 CNZ-only 快照为 `/var/backups/cnz-weknora/20261202T163547Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.CbuBj8`。PR #282 合并后的备份器生成了逐表计数、数据库大小、六个服务镜像 ID、运行 `.env` 哈希和源码指纹；独立 checksum 全部通过，目录 `0700`、文件 `0600`，计数基线 86/86 合格，无 `INCOMPLETE`。备份后的 CNZ API/前端均为 HTTP 200，`yunan-persist` 五项 healthy。备份窗口会短暂停止 CNZ app、docreader、Redis 与 Ollama，完成后脚本已回读确认服务恢复。该快照完整复制 CNZ 数据库和文件卷，其中 1 条 knowledge 的资料内容未读取，合成属性尚待业务方确认。
+最新 CNZ-only 快照为 `/var/backups/cnz-weknora/20261202T163547Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.CbuBj8`。PR #282 合并后的备份器生成了逐表计数、数据库大小、六个服务镜像 ID、运行 `.env` 哈希和源码指纹；独立 checksum 全部通过，目录 `0700`、文件 `0600`，计数基线 86/86 合格，无 `INCOMPLETE`。备份后的 CNZ API/前端均为 HTTP 200，`yunan-persist` 五项 healthy。备份窗口会短暂停止 CNZ app、docreader、Redis 与 Ollama，完成后脚本已回读确认服务恢复。该快照完整复制 CNZ 数据库和文件卷。2026-12-03 只读重验：快照权限和全部 SHA256SUMS 正常；计数中 tenants=1、knowledge_bases=1、knowledges=1、resources=1、chunks=7、messages=0；文件归档 4 项中，唯一 1888 字节项与合成夹具 MD5 一致。数据库 dump 与文件名/正文没有输出；因此快照可用于合成资料的隔离恢复演练，但仍须由恢复器逐表、逐卷复核并证明 yunan-persist 无变化。
 
 2026-11-30 的空库状态（users=1、tenants=0、knowledge_bases=0）是历史快照，不能再用来描述当前环境。当前栈健康与空间就绪也不等于双 Web 登录、业务权限或知识检索验收通过。
 
@@ -86,7 +86,7 @@
 
 首空间初始化已部署并经上面的只读数据库关系核验。备份器、隔离恢复执行器与 Compose 合同已合并到 `main`；这些工具从干净的本地 `main` 经 SSH 操作目标机，不需要把工具代码部署进 testkb。兼容快照已生成；实际知识检索、双 RP 浏览器流程和隔离冷恢复尚未现场验收。后续顺序为：
 
-1. 由业务方确认现有 1 条知识是合成测试资料；提供合成 KB ID、knowledge ID、可命中查询，并在私密运行环境配置仅限检索的 API key；
-2. 在确认快照不含真实客户资料后，使用已验证快照完成隔离恢复、合成检索与清理后读回；
+1. 在私密执行环境配置仅限检索的 API key；当前 Codex 执行环境没有该密钥变量，尚不能运行严格 WeKnora API 评测；
+2. 使用已验证快照完成隔离恢复、合成检索与清理后读回；恢复脚本仍会比较数据库逐表计数、文件/Redis/Ollama 卷内容并验证 yunan-persist 不变；
 3. 完成四角色与跨项目拒绝验证，并验收 P0/P1 与 WeKnora 同浏览器双 RP 登录、管理员跳转及退出边界；
 4. 汇总现场记录、限制和可复现恢复步骤，完成交付文档终审。
