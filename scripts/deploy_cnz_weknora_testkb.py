@@ -14,7 +14,7 @@ Unit tests must cover each failure. First-install only: existing CNZ containers 
 volumes abort; database upgrade/rollback is intentionally out of scope.
 """
 from __future__ import annotations
-import argparse, hashlib, os, re, stat, subprocess, sys, tarfile, tempfile
+import argparse, hashlib, importlib.util, os, re, stat, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +25,10 @@ CONTAINERS = {"app":"cnz-weknora-app", "frontend":"cnz-weknora-frontend",
               "docreader":"cnz-weknora-docreader", "postgres":"cnz-weknora-postgres",
               "redis":"cnz-weknora-redis", "ollama":"cnz-weknora-ollama"}
 REMOTE_ROOT = "/opt/cnz-weknora"
+OIDC_SPEC = importlib.util.spec_from_file_location("cnz_oidc_contract", ROOT/"scripts/cnz_oidc_contract.py")
+assert OIDC_SPEC and OIDC_SPEC.loader
+oidc_contract = importlib.util.module_from_spec(OIDC_SPEC)
+OIDC_SPEC.loader.exec_module(oidc_contract)
 
 PREFLIGHT = r'''set -euo pipefail
 sha="$1"; source_fingerprint="$2"; root=/opt/cnz-weknora; release="$root/releases/$sha"; incoming="$root/.incoming-$sha"
@@ -100,6 +104,8 @@ sha="$1"; root=/opt/cnz-weknora; incoming="$root/.incoming-$sha"; release="$root
 project="$incoming/source/WeKnora-0.9.1"; env_file="$project/.env"
 test -f "$project/docker-compose.yml"
 test -f "$incoming/docker-compose.testkb.override.yml"
+test -f "$incoming/cnz_oidc_contract.py" && test -f "$incoming/CNZ_OIDC_CONTRACT_SHA256"
+(cd "$incoming" && sha256sum -c CNZ_OIDC_CONTRACT_SHA256 >/dev/null)
 grep -Fxq "$sha" "$incoming/DEPLOYED_FROM_MAIN"
 cp -- /opt/cnz-weknora/active/WeKnora-0.9.1/.env "$env_file"
 chmod 0600 "$env_file"
@@ -246,6 +252,10 @@ def validate_compose(config: dict) -> None:
     app_env=s["app"].get("environment",{})
     if app_env.get("DISABLE_REGISTRATION") != "true" or app_env.get("OIDC_AUTH_ENABLE") != "false":
         raise ValueError("F6: registration must be disabled and OIDC must stay off")
+    try:
+        oidc_contract.validate_compose_environment(app_env)
+    except oidc_contract.OIDCContractError as exc:
+        raise ValueError(f"F6: {exc}") from exc
     # F10: if OIDC is enabled in a future CNZ release, its auth-code flow must
     # retain PKCE S256; reject a rendered Compose config that can downgrade it.
     if app_env.get("OIDC_AUTH_PKCE_ENABLED") != "true":
@@ -275,12 +285,17 @@ def make_bundle(sha,upstream,work) -> tuple[Path, str]:
     source=prepared/"WeKnora-0.9.1"
     if (source/".env").exists(): raise RuntimeError("F2: unexpected .env in prepared source")
     meta=work/"DEPLOYED_FROM_MAIN"; meta.write_text(sha+"\n",encoding="ascii")
+    oidc_contract=ROOT/"scripts/cnz_oidc_contract.py"
+    oidc_hash=work/"CNZ_OIDC_CONTRACT_SHA256"
+    oidc_hash.write_text(hashlib.sha256(oidc_contract.read_bytes()).hexdigest()+"  cnz_oidc_contract.py\n",encoding="ascii")
     result=work/"release.tar.gz"
     def exclude_git(entry):
         return None if ".git" in Path(entry.name).parts else entry
     with tarfile.open(result,"w:gz") as tar:
         tar.add(source,arcname="source/WeKnora-0.9.1",filter=exclude_git)
         tar.add(ROOT/"weknora/docker-compose.testkb.override.yml",arcname="docker-compose.testkb.override.yml")
+        tar.add(oidc_contract,arcname="cnz_oidc_contract.py")
+        tar.add(oidc_hash,arcname="CNZ_OIDC_CONTRACT_SHA256")
         tar.add(meta,arcname="DEPLOYED_FROM_MAIN")
     return result, source_fingerprint(source)
 

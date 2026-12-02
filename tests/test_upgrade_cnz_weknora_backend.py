@@ -67,14 +67,18 @@ def test_missing_completion_marker_names_are_reported_without_remote_logs():
     assert upgrade.missing_completion_markers(b"", commit) == (
         "BACKEND_UPGRADE_OK_APP_ONLY", "ACTIVE_RELEASE", "DATABASE_SCHEMA", "OIDC_AUTH_ENABLE"
     )
-    complete = b"BACKEND_UPGRADE_OK_APP_ONLY\nACTIVE_RELEASE=" + commit.encode() + b"\nDATABASE_SCHEMA=138|f\nOIDC_AUTH_ENABLE=false\n"
+    complete = b"BACKEND_UPGRADE_OK_APP_ONLY\nACTIVE_RELEASE=" + commit.encode() + b"\nDATABASE_SCHEMA=138|f\nOIDC_AUTH_ENABLE=true\n"
     assert upgrade.missing_completion_markers(complete, commit) == ()
+    missing_oidc_mode = complete.replace(b"OIDC_AUTH_ENABLE=true\n", b"")
+    assert upgrade.missing_completion_markers(missing_oidc_mode, commit) == ("OIDC_AUTH_ENABLE",)
 
 
 def test_upgrade_builds_and_replaces_only_app_with_rollback():
     script = upgrade.UPGRADE
     assert "compose_new build app" in script
     assert "compose_new up -d --no-deps app" in script
+    assert 'python3 "$new_release/cnz_oidc_contract.py" --environment-lines' in script
+    assert 'echo "OIDC_AUTH_ENABLE=$oidc_mode"' in script
     assert "compose_old up -d --no-deps app" in script
     assert "compose_bootstrap_new run --rm --no-deps bootstrap-app" in script
     assert "WEKNORA_BOOTSTRAP_TENANT_NAME='中汽零部件'" in script
@@ -198,8 +202,8 @@ def test_old_app_compose_uses_active_overlay_for_current_ollama_service():
     assert '"$old_project/docker-compose.yml"' in compose_old
     assert '"$active_release/docker-compose.testkb.override.yml"' in compose_old
     assert '"$old_release/docker-compose.testkb.override.yml"' not in compose_old
-    assert 'check_compose "$old_project/config/config.yaml" "$runtime_profile" any compose_old' in script
-    assert 'check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true compose_new' in script
+    assert 'check_compose "$old_project/config/config.yaml" "$runtime_profile" any "$new_release/cnz_oidc_contract.py" compose_old' in script
+    assert 'check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true "$new_release/cnz_oidc_contract.py" compose_new' in script
     assert 'assert s["app"]["environment"].get("WEKNORA_FEATURE_PROFILE","")==sys.argv[2]' in script
     assert 'BACKEND_RUNTIME_PROFILE_UNKNOWN' in script
 
@@ -229,11 +233,11 @@ def test_bootstrap_runtime_is_profile_free_while_main_app_requires_profile():
     assert 'wait_app "$old_image" "$runtime_profile"' in script
 
 
-def test_post_upgrade_checks_database_siblings_volumes_and_oidc_off():
+def test_post_upgrade_checks_database_siblings_volumes_and_validated_oidc_mode():
     script = upgrade.UPGRADE
     for required in (
         "schema_after", "frontend_id", "docreader_id", "postgres_id", "redis_id",
-        "volumes_before", "OIDC_AUTH_ENABLE=false", "BACKEND_UPGRADE_OK_APP_ONLY",
+        "volumes_before", "OIDC_AUTH_ENABLE=$oidc_mode", "BACKEND_UPGRADE_OK_APP_ONLY",
         "cnz-weknora_data-files", "cnz-weknora_docreader-tmp",
     ):
         assert required in script

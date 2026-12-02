@@ -11,6 +11,7 @@ services:
     container_name: cnz-weknora-app
     environment:
       OLLAMA_BASE_URL: http://ollama:11434
+      FRONTEND_BASE_URL: https://zqkb.yunanht.com
       # F10: CNZ OIDC must never silently downgrade to a non-PKCE flow.
       # OIDC remains disabled until the trusted IdP and identities are configured.
       OIDC_AUTH_PKCE_ENABLED: "true"

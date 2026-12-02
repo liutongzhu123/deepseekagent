@@ -202,6 +202,8 @@ CONFIGURE=r'''set -euo pipefail
 sha="$1"; root=/opt/cnz-weknora; incoming="$root/.incoming-$sha"; release="$root/releases/$sha"
 active="$(readlink -f "$root/active-release")"; project="$incoming/source/WeKnora-0.9.1"
 test -f "$project/docker-compose.yml" && test -f "$incoming/docker-compose.testkb.override.yml"
+test -f "$incoming/cnz_oidc_contract.py" && test -f "$incoming/CNZ_OIDC_CONTRACT_SHA256"
+(cd "$incoming" && sha256sum -c CNZ_OIDC_CONTRACT_SHA256 >/dev/null)
 grep -Fxq "$sha" "$incoming/DEPLOYED_FROM_CODE"
 test ! -e "$release" && test ! -L "$release"
 cp -- "$active/.env" "$project/.env"; chmod 0600 "$project/.env"
@@ -259,7 +261,7 @@ compose_new() { docker compose -p cnz-weknora --project-directory "$new_project"
 compose_old() { docker compose -p cnz-weknora --project-directory "$old_project" --env-file "$old_project/.env" -f "$old_project/docker-compose.yml" -f "$active_release/docker-compose.testkb.override.yml" "$@"; }
 compose_bootstrap_new() { docker compose -p cnz-weknora --project-directory "$new_project" --env-file "$new_project/.env" -f "$new_project/docker-compose.yml" -f "$new_release/docker-compose.testkb.override.yml" -f "$new_release/docker-compose.testkb.bootstrap.override.yml" "$@"; }
 check_compose() {
- project_config="$1"; expected_profile="$2"; expected_pkce="$3"; shift 3
+ project_config="$1"; expected_profile="$2"; expected_pkce="$3"; oidc_contract="$4"; shift 4
  "$@" config --format json | python3 -c '
 import json, os, sys
 c=json.load(sys.stdin); s=c["services"]
@@ -286,13 +288,13 @@ app_mounts={(m["type"],m["source"],m["target"],bool(m.get("read_only",False))) f
 expected={("volume","data-files","/data/files",False),("volume","docreader-tmp","/tmp/docreader",True),("bind",os.path.abspath(sys.argv[1]),"/app/config/config.yaml",False)}
 assert app_mounts==expected,(app_mounts,expected)
 assert s["app"]["environment"]["DISABLE_REGISTRATION"]=="true"
-assert s["app"]["environment"]["OIDC_AUTH_ENABLE"]=="false"
 if sys.argv[3] != "any":
     assert s["app"]["environment"].get("OIDC_AUTH_PKCE_ENABLED")==sys.argv[3]
 assert s["app"]["environment"].get("WEKNORA_FEATURE_PROFILE","")==sys.argv[2]
 assert any(p.get("host_ip")=="127.0.0.1" and p.get("target")==80 and p.get("published")=="18082" for p in s["frontend"].get("ports",[]))
 assert any(p.get("host_ip")=="127.0.0.1" and p.get("target")==8080 and p.get("published")=="39301" for p in s["app"].get("ports",[]))
  ' "$project_config" "$expected_profile" "$expected_pkce"
+ "$@" config --format json | python3 "$oidc_contract" --oidc-only >/dev/null
 }
 wait_app() {
  expected="$1"; expected_profile="$2"; ready=0
@@ -319,8 +321,8 @@ schema_before="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_P
 test "$schema_before" = 138\|f && grep -Fxq "database_schema=$schema_before" "$backup/METADATA.txt"
 test "$(fingerprint_source "$new_project")" = "$fingerprint"
 test "$(sha256sum "$new_release/docker-compose.testkb.bootstrap.override.yml" | cut -d' ' -f1)" = "$(cat "$new_release/BOOTSTRAP_OVERRIDE_SHA256")"
-check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true compose_new
-check_compose "$old_project/config/config.yaml" "$runtime_profile" any compose_old
+check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true "$new_release/cnz_oidc_contract.py" compose_new
+check_compose "$old_project/config/config.yaml" "$runtime_profile" any "$new_release/cnz_oidc_contract.py" compose_old
 
 if docker image inspect "$rollback_tag" >/dev/null 2>&1; then
  test "$(docker image inspect -f '{{.Id}}' "$rollback_tag")" = "$old_image"
@@ -350,7 +352,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap rollback EXIT
-check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true compose_new
+check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true "$new_release/cnz_oidc_contract.py" compose_new
 if [[ "$workspace_state" = bootstrap_required || "$workspace_state" = bootstrap_resume_required ]]; then
  compose_bootstrap_new config --format json | python3 -c 'import json,sys; c=json.load(sys.stdin); s=c["services"]["bootstrap-app"]; e=s["environment"]; assert s.get("container_name") is None and s["restart"]=="no" and s.get("ports",[])==[]; assert e["DISABLE_REGISTRATION"]=="true" and e["OIDC_AUTH_ENABLE"]=="false"; assert e["WEKNORA_TENANT_SELF_SERVICE_CREATION_ENABLED"]=="false" and e["WEKNORA_TENANT_ENABLE_CROSS_TENANT_ACCESS"]=="false" and e["WEKNORA_AUTH_DEFAULT_TENANT_MODE"]=="tenantless"; assert e.get("WEKNORA_FEATURE_PROFILE","")==""; assert set(s.get("networks",{}))=={"WeKnora-network"}'
  compose_bootstrap_new config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["bootstrap-app"]; assert s["environment"]["OLLAMA_BASE_URL"]=="http://ollama:11434"'
@@ -385,7 +387,8 @@ test "$(docker inspect -f '{{.Id}}' cnz-weknora-postgres)" = "$postgres_id"
 test "$(docker inspect -f '{{.Id}}' cnz-weknora-redis)" = "$redis_id"
 test "$(docker inspect -f '{{.Id}}' cnz-weknora-ollama)" = "$ollama_id"
 test "$(docker volume ls -q --filter name=cnz-weknora | sort)" = "$volumes_before"
-test "$(docker inspect -f '{{.Config.Env}}' cnz-weknora-app | grep -o 'OIDC_AUTH_ENABLE=false')" = OIDC_AUTH_ENABLE=false
+oidc_mode="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app | python3 "$new_release/cnz_oidc_contract.py" --environment-lines | sed -n 's/^CNZ_OIDC_CONFIG_VALID enabled=//p')"
+test "$oidc_mode" = true -o "$oidc_mode" = false
 docker inspect -f '{{json .Mounts}}' cnz-weknora-app | python3 -c 'import json,sys; got=sorted([[m.get("Type"),m.get("Destination"),m.get("Name") if m.get("Type")=="volume" else m.get("Source"),m.get("RW")] for m in json.load(sys.stdin)]); expected=sorted([["volume","/data/files","cnz-weknora_data-files",True],["volume","/tmp/docreader","cnz-weknora_docreader-tmp",False],["bind","/app/config/config.yaml",sys.argv[1],True]]); assert got==expected,got' "$new_project/config/config.yaml"
 for c in cnz-weknora-app cnz-weknora-frontend cnz-weknora-docreader cnz-weknora-postgres cnz-weknora-redis; do
   docker inspect -f '{{json .NetworkSettings.Networks}}' "$c" | python3 -c 'import json,sys; assert set(json.load(sys.stdin))=={"cnz-weknora_WeKnora-network"}'
@@ -401,7 +404,7 @@ echo BACKEND_UPGRADE_OK_APP_ONLY
 echo "ACTIVE_RELEASE=$sha"
 echo "APP_IMAGE=$new_image"
 echo "DATABASE_SCHEMA=$schema_after"
-echo "OIDC_AUTH_ENABLE=false"
+echo "OIDC_AUTH_ENABLE=$oidc_mode"
 trap - EXIT
 '''
 
@@ -418,12 +421,17 @@ def make_bundle(commit, archive, work):
  versions=[int(m.group(1)) for p in (source/"migrations/versioned").glob("*.up.sql") if (m:=re.match(r"^(\d+)_",p.name))]
  if not versions or max(versions)!=138: raise RuntimeError("F2: source SQL migrations exceed schema 138")
  marker=work/"DEPLOYED_FROM_CODE"; marker.write_text(commit+"\n",encoding="ascii")
+ oidc_contract=ROOT/"scripts/cnz_oidc_contract.py"
+ oidc_hash=work/"CNZ_OIDC_CONTRACT_SHA256"
+ oidc_hash.write_text(hashlib.sha256(oidc_contract.read_bytes()).hexdigest()+"  cnz_oidc_contract.py\n",encoding="ascii")
  upstream=json.loads((ROOT/"ci/upstream-v0.9.1.json").read_text())["commit"]
  uf=work/"UPSTREAM_COMMIT"; uf.write_text(upstream+"\n",encoding="ascii")
  packed=work/"release.tar.gz"
  with tarfile.open(packed,"w:gz") as tar:
   tar.add(source,arcname="source/WeKnora-0.9.1",filter=lambda item: None if ".git" in Path(item.name).parts else item)
   tar.add(ROOT/"weknora/docker-compose.testkb.override.yml",arcname="docker-compose.testkb.override.yml")
+  tar.add(oidc_contract,arcname="cnz_oidc_contract.py")
+  tar.add(oidc_hash,arcname="CNZ_OIDC_CONTRACT_SHA256")
   bootstrap_override=ROOT/"weknora/docker-compose.testkb.bootstrap.override.yml"
   bootstrap_hash=hashlib.sha256(bootstrap_override.read_bytes()).hexdigest()
   bootstrap_marker=work/"BOOTSTRAP_OVERRIDE_SHA256"; bootstrap_marker.write_text(bootstrap_hash+"\n",encoding="ascii")
@@ -438,8 +446,10 @@ def release_state_from_preflight(output):
  return match.group(1).decode()
 
 def missing_completion_markers(output, commit):
- expected=(b"BACKEND_UPGRADE_OK_APP_ONLY",f"ACTIVE_RELEASE={commit}".encode(),b"DATABASE_SCHEMA=138|f",b"OIDC_AUTH_ENABLE=false")
- return tuple(marker.split(b"=",1)[0].decode() for marker in expected if marker not in output)
+ expected=(b"BACKEND_UPGRADE_OK_APP_ONLY",f"ACTIVE_RELEASE={commit}".encode(),b"DATABASE_SCHEMA=138|f")
+ missing=[marker.split(b"=",1)[0].decode() for marker in expected if marker not in output]
+ if not re.search(rb"(?m)^OIDC_AUTH_ENABLE=(?:true|false)$",output): missing.append("OIDC_AUTH_ENABLE")
+ return tuple(missing)
 
 def upgrade(target, archive, backup, bootstrap_admin_email=""):
  if target not in TARGETS: raise ValueError("F1: only yunan-101 is authorized")

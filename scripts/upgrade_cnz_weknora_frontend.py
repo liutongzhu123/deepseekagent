@@ -73,6 +73,8 @@ active="$(readlink -f "$root/active-release")"
 project="$incoming/source/WeKnora-0.9.1"
 test -f "$project/docker-compose.yml"
 test -f "$incoming/docker-compose.testkb.override.yml"
+test -f "$incoming/cnz_oidc_contract.py" && test -f "$incoming/CNZ_OIDC_CONTRACT_SHA256"
+(cd "$incoming" && sha256sum -c CNZ_OIDC_CONTRACT_SHA256 >/dev/null)
 grep -Fxq "$sha" "$incoming/DEPLOYED_FROM_MAIN"
 test ! -e "$release" && test ! -L "$release"
 cp -- "$active/.env" "$project/.env"
@@ -111,8 +113,9 @@ PY
 compose_new() { docker compose -p cnz-weknora --project-directory "$new_project" --env-file "$new_project/.env" -f "$new_project/docker-compose.yml" -f "$new_release/docker-compose.testkb.override.yml" "$@"; }
 compose_old() { docker compose -p cnz-weknora --project-directory "$old_project" --env-file "$old_project/.env" -f "$old_project/docker-compose.yml" -f "$old_release/docker-compose.testkb.override.yml" "$@"; }
 assert_compose() {
-  expected_pkce="$1"; shift
-  "$@" config --format json | python3 -c 'import json,sys; c=json.load(sys.stdin); s=c["services"]; assert set(s)=={"app","frontend","docreader","postgres","redis","ollama"}; assert all(s[k]["container_name"]==v for k,v in {"app":"cnz-weknora-app","frontend":"cnz-weknora-frontend","docreader":"cnz-weknora-docreader","postgres":"cnz-weknora-postgres","redis":"cnz-weknora-redis","ollama":"cnz-weknora-ollama"}.items()); assert any(p.get("host_ip")=="127.0.0.1" and p.get("target")==80 and p.get("published")=="18082" for p in s["frontend"].get("ports",[])); assert any(p.get("host_ip")=="127.0.0.1" and p.get("target")==8080 and p.get("published")=="39301" for p in s["app"].get("ports",[])); assert not s["ollama"].get("ports"); assert s["ollama"]["image"]=="ollama/ollama@sha256:b2f0122c476bc9fe7ce679d8bb4bd555351e25e2554eefb156f61cb0a89cf429"; assert s["ollama"]["environment"]["OLLAMA_HOST"]=="0.0.0.0:11434"; assert s["ollama"]["healthcheck"]["test"]==["CMD","ollama","list"]; assert [(v["type"],v["source"],v["target"]) for v in s["ollama"]["volumes"]]==[("volume","ollama-data","/root/.ollama")]; assert set(c["volumes"])=={"data-files","docreader-tmp","postgres-data","redis-data","ollama-data"}; assert all(not v.get("external",False) and v.get("driver","local")=="local" and not v.get("driver_opts") and v.get("name") in (None,"cnz-weknora_"+k) for k,v in c["volumes"].items()); assert all("/var/run/docker.sock" not in str(m) for x in s.values() for m in x.get("volumes",[])); assert s["app"]["environment"]["DISABLE_REGISTRATION"]=="true"; assert s["app"]["environment"]["OIDC_AUTH_ENABLE"]=="false"; assert sys.argv[1]=="any" or s["app"]["environment"].get("OIDC_AUTH_PKCE_ENABLED")==sys.argv[1]' "$expected_pkce"
+  expected_pkce="$1"; oidc_contract="$2"; shift 2
+  "$@" config --format json | python3 -c 'import json,sys; c=json.load(sys.stdin); s=c["services"]; assert set(s)=={"app","frontend","docreader","postgres","redis","ollama"}; assert all(s[k]["container_name"]==v for k,v in {"app":"cnz-weknora-app","frontend":"cnz-weknora-frontend","docreader":"cnz-weknora-docreader","postgres":"cnz-weknora-postgres","redis":"cnz-weknora-redis","ollama":"cnz-weknora-ollama"}.items()); assert any(p.get("host_ip")=="127.0.0.1" and p.get("target")==80 and p.get("published")=="18082" for p in s["frontend"].get("ports",[])); assert any(p.get("host_ip")=="127.0.0.1" and p.get("target")==8080 and p.get("published")=="39301" for p in s["app"].get("ports",[])); assert not s["ollama"].get("ports"); assert s["ollama"]["image"]=="ollama/ollama@sha256:b2f0122c476bc9fe7ce679d8bb4bd555351e25e2554eefb156f61cb0a89cf429"; assert s["ollama"]["environment"]["OLLAMA_HOST"]=="0.0.0.0:11434"; assert s["ollama"]["healthcheck"]["test"]==["CMD","ollama","list"]; assert [(v["type"],v["source"],v["target"]) for v in s["ollama"]["volumes"]]==[("volume","ollama-data","/root/.ollama")]; assert set(c["volumes"])=={"data-files","docreader-tmp","postgres-data","redis-data","ollama-data"}; assert all(not v.get("external",False) and v.get("driver","local")=="local" and not v.get("driver_opts") and v.get("name") in (None,"cnz-weknora_"+k) for k,v in c["volumes"].items()); assert all("/var/run/docker.sock" not in str(m) for x in s.values() for m in x.get("volumes",[])); assert s["app"]["environment"]["DISABLE_REGISTRATION"]=="true"; assert sys.argv[1]=="any" or s["app"]["environment"].get("OIDC_AUTH_PKCE_ENABLED")==sys.argv[1]' "$expected_pkce"
+  "$@" config --format json | python3 "$oidc_contract" --oidc-only >/dev/null
 }
 wait_frontend() {
   expected_image="$1"; ready=0
@@ -147,8 +150,8 @@ rollback() {
 }
 trap rollback EXIT
 test "$(readlink -f "$root/active-release")" = "$old_project" || { echo FRONTEND_ACTIVE_POINTER_CHANGED; exit 1; }
-assert_compose true compose_new
-assert_compose any compose_old
+assert_compose true "$new_release/cnz_oidc_contract.py" compose_new
+assert_compose any "$new_release/cnz_oidc_contract.py" compose_old
 test "$(docker inspect -f '{{.Image}}' cnz-weknora-frontend)" = "$old_image"
 test "$(fingerprint_source "$new_project")" = "$source_fingerprint"
 other_containers=(cnz-weknora-app cnz-weknora-docreader cnz-weknora-postgres cnz-weknora-redis cnz-weknora-ollama)

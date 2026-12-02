@@ -11,6 +11,7 @@ F6 a persistent bootstrap app is forbidden; the initializer runs once with no pu
 F7 the active .env is not copied; database and volume archives may contain persisted secrets.
 F8 psql needs the table-count SQL forwarded into the container; an empty baseline is rejected before a snapshot can complete.
 F9 the \\gexec generator prints its SQL rows as well as executed counts; collect counts through a temporary table and emit only the normalized rows.
+F10 an OIDC-enabled runtime must pass the bundled value-free HTTPS/PKCE/callback contract; older releases without the validator are accepted only while OIDC is disabled.
 Snapshot directory is mode 0700 and every snapshot artifact is mode 0600.
 
 The brief outage is limited to the isolated CNZ app, docreader, and Redis containers.
@@ -87,7 +88,12 @@ test "$(docker ps --filter name='^cnz-weknora-postgres$' --format '{{.Status}}' 
 test "$(docker ps --filter name='^cnz-weknora-redis$' --format '{{.Status}}' | grep -c '(healthy)' || true)" -eq 1
 app_env="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app)"
 grep -Fxq 'DISABLE_REGISTRATION=true' <<<"$app_env"
-grep -Fxq 'OIDC_AUTH_ENABLE=false' <<<"$app_env"
+oidc_contract="$runtime_release/cnz_oidc_contract.py"
+if [ -f "$oidc_contract" ] && [ ! -L "$oidc_contract" ]; then
+  docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app | python3 "$oidc_contract" --environment-lines >/dev/null
+else
+  grep -Fxq 'OIDC_AUTH_ENABLE=false' <<<"$app_env"
+fi
 profile_values="$(grep -E '^WEKNORA_FEATURE_PROFILE=' <<<"$app_env" || true)"
 case "$profile_values" in
   ""|WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin) ;;

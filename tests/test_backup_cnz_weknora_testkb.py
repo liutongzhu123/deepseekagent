@@ -96,6 +96,8 @@ def test_remote_script_quiesces_and_restarts_only_cnz_services_in_safe_order():
     assert "CNZ_PERSISTENT_BOOTSTRAP_CONTAINER_FORBIDDEN" in script
     assert "app_env=\"$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app)\"" in script
     assert "grep -Fxq 'DISABLE_REGISTRATION=true' <<<\"$app_env\"" in script
+    assert 'oidc_contract="$runtime_release/cnz_oidc_contract.py"' in script
+    assert 'python3 "$oidc_contract" --environment-lines >/dev/null' in script
     assert "grep -Fxq 'OIDC_AUTH_ENABLE=false' <<<\"$app_env\"" in script
     assert 'profile_values="$(grep -E \'^WEKNORA_FEATURE_PROFILE=\' <<<"$app_env" || true)"' in script
     assert '""|WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin)' in script
