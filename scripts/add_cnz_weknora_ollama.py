@@ -7,6 +7,10 @@ F3 staging/verification fails: clean only the incoming release.
 F4 Compose contract fails: do not start Ollama.
 F5 Ollama health/post-check fails: remove only its container; keep all volumes.
 F6 switch active-release only after all old-container and isolation checks pass.
+F7 inspected runtime environment is malformed, ambiguous, or has a multiline
+   Ollama URL: abort rather than guessing the app's effective value.
+F8 rollback runtime inspection fails while the old URL is empty: do not interpret
+   a failed read as equality with that empty optional setting.
 """
 from __future__ import annotations
 
@@ -124,6 +128,28 @@ new_release="$root/releases/$sha"; project="$new_release/source/WeKnora-0.9.1"
 old_project="$root/releases/$old_sha/source/WeKnora-0.9.1"
 compose_new() { docker compose -p cnz-weknora --project-directory "$project" --env-file "$project/.env" -f "$project/docker-compose.yml" -f "$new_release/docker-compose.testkb.override.yml" "$@"; }
 compose_old() { docker compose -p cnz-weknora --project-directory "$old_project" --env-file "$old_project/.env" -f "$old_project/docker-compose.yml" -f "$root/releases/$old_sha/docker-compose.testkb.override.yml" "$@"; }
+runtime_env_value() {
+  docker inspect -f '{{json .Config.Env}}' cnz-weknora-app | python3 -c '
+import json,sys
+key=sys.argv[1]
+payload=json.load(sys.stdin)
+if not isinstance(payload,list): raise SystemExit(1)
+env={}
+for item in payload:
+    if not isinstance(item,str) or "=" not in item: raise SystemExit(1)
+    name,value=item.split("=",1)
+    if not name or name in env: raise SystemExit(1)
+    env[name]=value
+value=env.get(key,"")
+if "\n" in value or "\r" in value: raise SystemExit(1)
+sys.stdout.write(value)
+' "$1"
+}
+runtime_env_matches() {
+  local expected="$1" actual
+  actual="$(runtime_env_value OLLAMA_BASE_URL)" || return 1
+  [ "$actual" = "$expected" ]
+}
 fingerprint_source() {
  python3 - "$1" <<'PY'
 import hashlib,os,stat,sys
@@ -147,7 +173,7 @@ test "$(readlink -f "$root/active-release")" = "$old_project"
 test "$(fingerprint_source "$project")" = "$fingerprint"
 old_ids=()
 for c in cnz-weknora-frontend cnz-weknora-docreader cnz-weknora-postgres cnz-weknora-redis; do old_ids+=("$(docker inspect -f '{{.Id}}' "$c")"); done
-old_ollama_url="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app | sed -n 's/^OLLAMA_BASE_URL=//p')"
+old_ollama_url="$(runtime_env_value OLLAMA_BASE_URL)"
 volumes_before="$(docker volume ls -q --filter name=cnz-weknora | sort)"
 for v in cnz-weknora_data-files cnz-weknora_docreader-tmp cnz-weknora_postgres-data cnz-weknora_redis-data; do printf '%s\n' "$volumes_before" | grep -Fxq "$v"; done
 schema_before="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "select version,dirty from schema_migrations order by version desc limit 1"')"
@@ -161,7 +187,7 @@ rollback() {
      compose_old up -d --no-deps app >/dev/null 2>&1
      for _ in $(seq 1 90); do
        state="$(docker inspect -f '{{.State.Health.Status}}' cnz-weknora-app 2>/dev/null || true)"
-       if [ "$state" = healthy ] && [ "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app | sed -n 's/^OLLAMA_BASE_URL=//p')" = "$old_ollama_url" ]; then
+       if [ "$state" = healthy ] && runtime_env_matches "$old_ollama_url"; then
          restored=1; echo PREVIOUS_APP_RUNTIME_RESTORED; break
        fi
        sleep 2
@@ -195,7 +221,7 @@ for _ in $(seq 1 90); do
  sleep 2
 done
 test "$ready" -eq 1
-test "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' cnz-weknora-app | sed -n 's/^OLLAMA_BASE_URL=//p')" = http://ollama:11434
+test "$(runtime_env_value OLLAMA_BASE_URL)" = http://ollama:11434
 phase=post_checks
 test "$(docker inspect -f '{{.Config.Image}}' cnz-weknora-ollama)" = ''' + IMAGE + r'''
 test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' cnz-weknora-ollama)" = cnz-weknora

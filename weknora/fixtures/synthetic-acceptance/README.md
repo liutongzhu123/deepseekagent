@@ -17,6 +17,10 @@
 
 未读取知识标题、文件名、路径或正文。仅比较本地合成文件与数据库中的文件大小和 MD5：二者均为 1888 字节、MD5 `9e7981515052011c1e84cfb77d4c386e`，因此该条目与仓库中的虚构验收素材逐字节匹配。当前 testkb 的 KB ID 为 `6f48e22f-50ad-47ee-8100-d8bc4d508b42`，合成 knowledge ID 为 `c88798fa-2e30-4360-862c-1190603c1319`；运行前仍应只读回读一次，以免测试 KB 被重建后 ID 变化。
 
+2026-12-03 再次只读核验：当前 KB/knowledge ID 未变；数据库知识行仍为 1888 字节且 `file_hash` 与本地夹具一致。CNZ 文件卷中唯一一个 1888 字节候选文件的 MD5 也与夹具相同（匹配数 1）；命令没有输出文件名、路径或正文。因此当前唯一知识资源可确认是此合成夹具。WeKnora 严格评测和隔离恢复尚未运行：当前 Codex 执行环境没有配置所需的私密评测变量/API key。
+
+同日再次审查快照 `/var/backups/cnz-weknora/20261202T163547Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.CbuBj8`：目录权限 `0700`、文件权限 `0600`，`SHA256SUMS` 中所有条目通过；数据库计数为 tenants=1、knowledge_bases=1、knowledges=1、resources=1、chunks=7、messages=0。`files.tar.gz` 有 4 个归档成员，其中唯一 1888 字节文件的 MD5 匹配本地合成夹具。核验未输出归档成员名或内容。快照可用于隔离恢复演练；恢复器仍须完成整库逐表计数、各卷内容及 `yunan-persist` 不变性验收。
+
 当前 WeKnora 地址为 `https://zqkb.yunanht.com`。该 testkb 主机只部署 CNZ WeKnora，没有 P0 服务或 8090 监听端口；P0 业务工作台在单独的 `https://zhongqi.yunanht.com/p0/` 域名上。本轮仅核对其 health/login/provider HTTP 状态，未登录或访问业务数据。P0 与 CNZ WeKnora 的 OIDC 均未启用，双 Web 跳转与真实 SSO 验收仍未完成。
 
 ### WeKnora 真实检索验收
@@ -41,8 +45,8 @@ python p0/scripts/run_weknora_eval.py \
 
 22 条检索验收通过后，再由管理员在知识库 UI 执行合成知识删除，并只读回读确认 `knowledge_id` 已删除、对应资源已按策略清除；在这一步之前不要删除现有素材。UI 登录态与双 Web SSO 仍需单独验收，不从 API 检索成功推断。
 
-### 本地关键词基线（2026-12-02）
+### 本地关键词基线（2026-12-03 复核）
 
-此项只评估 P0 的离线关键词基线，不是 WeKnora 检索结果。用当前 22 条数据运行 `--mode keyword --strict` 得到 **9/14 库内命中、8/8 库外拒答、64.3% 引用准确率**，严格模式退出码为 1；失败集中在 5 条改写问法 `q08`–`q12`。输入和实现 SHA-256：dataset `0683e1848e90d234687636c7aea51173d25c41501598bbab9d909e85395c54a0`、`standard_qa.py` `e57eaef47da04282584b360b6412920b9e9a9c2484ab95bc3e940b57856b758e`、评测脚本 `5bdf388acf3aa87ba8cac639fbb398d5e06765a52ff996c1cac53e9ca4c3fa41`。
+此项只评估 P0 的离线关键词基线，不是 WeKnora 检索结果。2026-12-03 使用 `--mode keyword --strict` 复跑 22 条数据，结果仍为 **9/14 库内命中、8/8 库外拒答、64.3% 引用准确率**，严格模式退出码为 1；5 条未命中均为改写问法 `q08`–`q12`。当前输入与实现 SHA-256：dataset `0683e1848e90d234687636c7aea51173d25c41501598bbab9d909e85395c54a0`、`standard_qa.py` `e57eaef47da04282584b360b6412920b9e9a9c2484ab95bc3e940b57856b758e`、评测脚本 `0c3a6541bf79ecc91ca2de4cfb578f7f2d2d2e4080ce476234580a309d8301db`。这次报告来自明确的 keyword 模式；没有发起 WeKnora API 请求。
 
-同日已有一份关键词报告显示 14/14 命中，但没有记录对应的输入/代码哈希，无法证明与当前基线使用相同版本；本次不将其视作当前结果。此离线差异不影响或替代真实 WeKnora API 评测。
+较早一份无输入/代码哈希的关键词报告显示 14/14 命中，无法与当前版本比较，因此不作为验收结果。当前离线差异不替代真实 WeKnora API 评测。

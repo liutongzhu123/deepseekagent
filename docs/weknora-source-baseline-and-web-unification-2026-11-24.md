@@ -43,6 +43,14 @@
 - 本机 Docker CLI 为 27.5.1，但 Docker daemon 未运行，因此本地镜像构建无法执行。testkb 部署、线上严格 WeKnora 检索、真实 IdP 双 Web 联登和整栈冷恢复仍未验收；这些不能用源码测试替代。
 - 当前合成数据关键词严格基线为 **9/14 命中、8/8 库外拒答、64.3% 引用准确率**，`q08`–`q12` 五条改写问法未命中。仓库中记录的旧 14/14 关键词评测没有对应输入/代码哈希，当前无法解释，故不作为本轮结果。详细口径见 [合成验收说明](../weknora/fixtures/synthetic-acceptance/README.md)。
 
+## 2026-12-03 OIDC 部署合同与现场网络状态
+
+- 只读回读 testkb：TLS 验证通过的公开 `https://zqkb.yunanht.com/api/v1/auth/oidc/config` 与 loopback `http://127.0.0.1:39301/api/v1/auth/oidc/config` 均返回 `enabled=false`；容器环境为 `OIDC_AUTH_ENABLE=false`、`OIDC_AUTH_PKCE_ENABLED=true`、`FRONTEND_BASE_URL` 为空。当前分支的固定公网 callback 设置尚未部署。
+- Nginx `zqkb.yunanht.com` TLS 虚拟主机将请求代理到 `127.0.0.1:18082`，转发 `Host` 与 `X-Forwarded-Proto`。活动 v0.9.1 handler 的 `oidcCallbackURL` 优先采用 `frontendBaseURLFor` 并拼接 `/api/v1/auth/oidc/callback`；本地 CNZ Compose 合同因此固定 `FRONTEND_BASE_URL=https://zqkb.yunanht.com`。细节见 [OIDC opt-in 合同](cnz-weknora-oidc-opt-in.md)。
+- 本地分支 `codex/cnz-oidc-opt-in-contract-20261203` 相对 `origin/main` 有 **396 行新增、21 行删除**，包含校验器、部署/升级/备份门禁、合同文档及打包哈希回归测试；定向套件为 **268 passed**，嵌入 shell 的 `bash -n` 为 **8/8 通过**。第二方只读安全复核未发现绕过默认关闭或密钥回显阻断；启用 OIDC 的快照仍会被当前恢复合同拒绝。
+- 尚未推送或创建 PR：仓库规则要求超过 300 行的改动先获得用户批准；`gh auth status` 显示 token 无效。Shell 的 `HTTP_PROXY/HTTPS_PROXY` 指向未监听的 `127.0.0.1:7897`，匿名直连 GitHub 的 DNS 查询在 5 秒内超时。浏览器可用不代表此 shell 网络/凭据可用；不得据此绕过审批或擅自更改代理配置。
+- 当前仍未配置可信 IdP/client 凭据或逐账号身份绑定；testkb OIDC 保持关闭。通过 PR/CI/合并、获得后续部署授权及 IdP 验收条件前，不将该本地分支部署到共享环境。
+
 ## 1. 决策建议
 
 1. 当前线上知识库是在官方 WeKnora v0.9.0 上叠加提示词、内置助手、品牌和前端编译资源的版本。已有证据不支持“检索/鉴权/解析 Go 核心被重写”。当前运行后端继承官方完整镜像层，增加的 4 层只覆盖 YAML。

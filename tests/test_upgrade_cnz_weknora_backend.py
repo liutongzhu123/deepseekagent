@@ -52,6 +52,39 @@ def test_release_build_has_no_sql_migration_after_138():
     assert "docker-compose.testkb.bootstrap.override.yml" in Path(upgrade.__file__).read_text()
 
 
+def test_backend_bundle_contains_one_hash_verified_oidc_contract(tmp_path, monkeypatch):
+    archive = tmp_path / "upstream.tar.gz"
+    archive.write_bytes(b"synthetic upstream archive")
+    work = tmp_path / "bundle-work"
+    work.mkdir()
+
+    class Result:
+        returncode = 0
+        stdout = ""
+
+    def prepare_source(args, timeout):
+        prepared = Path(args[-1])
+        migrations = prepared / "WeKnora-0.9.1/migrations/versioned"
+        migrations.mkdir(parents=True)
+        (migrations / "138_synthetic.up.sql").write_text("-- synthetic", encoding="utf-8")
+        return Result()
+
+    monkeypatch.setattr(upgrade.base, "run", prepare_source)
+    bundle, _ = upgrade.make_bundle("a" * 40, archive, work)
+
+    import hashlib
+    import tarfile
+
+    with tarfile.open(bundle, "r:gz") as tar:
+        members = tar.getnames()
+        assert members.count("cnz_oidc_contract.py") == 1
+        assert members.count("CNZ_OIDC_CONTRACT_SHA256") == 1
+        contract = tar.extractfile("cnz_oidc_contract.py").read()
+        checksum = tar.extractfile("CNZ_OIDC_CONTRACT_SHA256").read().decode().split()[0]
+    assert contract == (ROOT / "scripts/cnz_oidc_contract.py").read_bytes()
+    assert checksum == hashlib.sha256(contract).hexdigest()
+
+
 def test_validated_staged_release_is_reused_without_retransfer():
     assert 'release_state=ready' in upgrade.PREFLIGHT
     assert 'RELEASE_STATE=%s' in upgrade.PREFLIGHT
@@ -67,14 +100,21 @@ def test_missing_completion_marker_names_are_reported_without_remote_logs():
     assert upgrade.missing_completion_markers(b"", commit) == (
         "BACKEND_UPGRADE_OK_APP_ONLY", "ACTIVE_RELEASE", "DATABASE_SCHEMA", "OIDC_AUTH_ENABLE"
     )
-    complete = b"BACKEND_UPGRADE_OK_APP_ONLY\nACTIVE_RELEASE=" + commit.encode() + b"\nDATABASE_SCHEMA=138|f\nOIDC_AUTH_ENABLE=false\n"
+    complete = b"BACKEND_UPGRADE_OK_APP_ONLY\nACTIVE_RELEASE=" + commit.encode() + b"\nDATABASE_SCHEMA=138|f\nOIDC_AUTH_ENABLE=true\n"
     assert upgrade.missing_completion_markers(complete, commit) == ()
+    missing_oidc_mode = complete.replace(b"OIDC_AUTH_ENABLE=true\n", b"")
+    assert upgrade.missing_completion_markers(missing_oidc_mode, commit) == ("OIDC_AUTH_ENABLE",)
 
 
 def test_upgrade_builds_and_replaces_only_app_with_rollback():
     script = upgrade.UPGRADE
     assert "compose_new build app" in script
     assert "compose_new up -d --no-deps app" in script
+    assert 'python3 "$new_release/cnz_oidc_contract.py" --runtime-json' in script
+    assert "--environment-lines" not in script
+    assert "{{range .Config.Env}}{{println .}}{{end}}" not in script
+    assert "{{json .Config.Env}}" in script
+    assert 'echo "OIDC_AUTH_ENABLE=$oidc_mode"' in script
     assert "compose_old up -d --no-deps app" in script
     assert "compose_bootstrap_new run --rm --no-deps bootstrap-app" in script
     assert "WEKNORA_BOOTSTRAP_TENANT_NAME='中汽零部件'" in script
@@ -93,11 +133,33 @@ def test_upgrade_builds_and_replaces_only_app_with_rollback():
     assert 'exec 9>"$root/.deploy.lock"' in script
     assert 'assert not definition.get("external",False)' in script
     assert 'assert not definition.get("driver_opts")' in script
+    assert 'runtime_state_matches "$runtime_state" "$expected_profile"' in script
+    assert "'CNZ_RUNTIME_CONFIG_VALID enabled=false profile=cnz-knowledge-admin'" in script
     assert 'assert definition.get("name") in (None,"cnz-weknora_"+logical)' in script
     assert "down -v" not in script and "volume rm" not in script
     assert "compose_new up -d --no-deps frontend" not in script
     assert script.index('app_mounts=') < script.index("compose_new up -d --no-deps app")
     assert 'set(c["networks"])=={"WeKnora-network"}' in script
+
+
+def test_f13a_failed_runtime_helper_cannot_match_empty_legacy_profile():
+    script = upgrade.UPGRADE
+    start = script.index("runtime_state_matches() {")
+    end = script.index("\n}\n", start) + 2
+    function = script[start:end]
+
+    def run(runtime_state, expected_profile):
+        return subprocess.run(
+            ["bash", "-c", function + "\nruntime_state_matches \"$1\" \"$2\"", "test", runtime_state, expected_profile],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    assert run("", "").returncode != 0
+    assert run("CNZ_RUNTIME_CONFIG_VALID enabled=false profile=", "").returncode == 0
+    assert run("CNZ_RUNTIME_CONFIG_VALID enabled=true profile=cnz-knowledge-admin", "cnz-knowledge-admin").returncode == 0
+    assert run("CNZ_RUNTIME_CONFIG_VALID enabled=false profile=unknown", "").returncode != 0
 
 
 def test_bootstrap_is_transient_and_persistent_bootstrap_services_are_rejected():
@@ -198,8 +260,8 @@ def test_old_app_compose_uses_active_overlay_for_current_ollama_service():
     assert '"$old_project/docker-compose.yml"' in compose_old
     assert '"$active_release/docker-compose.testkb.override.yml"' in compose_old
     assert '"$old_release/docker-compose.testkb.override.yml"' not in compose_old
-    assert 'check_compose "$old_project/config/config.yaml" "$runtime_profile" any compose_old' in script
-    assert 'check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true compose_new' in script
+    assert 'check_compose "$old_project/config/config.yaml" "$runtime_profile" any "$new_release/cnz_oidc_contract.py" compose_old' in script
+    assert 'check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true "$new_release/cnz_oidc_contract.py" compose_new' in script
     assert 'assert s["app"]["environment"].get("WEKNORA_FEATURE_PROFILE","")==sys.argv[2]' in script
     assert 'BACKEND_RUNTIME_PROFILE_UNKNOWN' in script
 
@@ -225,15 +287,15 @@ def test_bootstrap_runtime_is_profile_free_while_main_app_requires_profile():
     assert 'compose_bootstrap_new run --rm --no-deps bootstrap-app' in script
     assert 'require_bootstrap_state' in script
     assert "WEKNORA_BOOTSTRAP_TENANT_NAME='中汽零部件'" in script
-    assert 'wait_app "$new_image" cnz-knowledge-admin' in script
-    assert 'wait_app "$old_image" "$runtime_profile"' in script
+    assert 'wait_app "$new_image" cnz-knowledge-admin "$new_release/cnz_oidc_contract.py"' in script
+    assert 'wait_app "$old_image" "$runtime_profile" "$new_release/cnz_oidc_contract.py"' in script
 
 
-def test_post_upgrade_checks_database_siblings_volumes_and_oidc_off():
+def test_post_upgrade_checks_database_siblings_volumes_and_validated_oidc_mode():
     script = upgrade.UPGRADE
     for required in (
         "schema_after", "frontend_id", "docreader_id", "postgres_id", "redis_id",
-        "volumes_before", "OIDC_AUTH_ENABLE=false", "BACKEND_UPGRADE_OK_APP_ONLY",
+        "volumes_before", "OIDC_AUTH_ENABLE=$oidc_mode", "BACKEND_UPGRADE_OK_APP_ONLY",
         "cnz-weknora_data-files", "cnz-weknora_docreader-tmp",
     ):
         assert required in script
@@ -525,7 +587,7 @@ def test_rollback_restores_quiesced_app_after_workspace_gate_failure(replacement
     rollback = script[script.index('rollback() {'):script.index('\ntrap rollback EXIT')]
     harness = """set -eu
 phase=app_build; switch_started=1
-old_image=synthetic; runtime_profile=old
+old_image=synthetic; runtime_profile=old; new_release=/synthetic/release
 old_active=/synthetic/old; new_project=/synthetic/new; root=/synthetic; sha=synthetic
 app_replace_started="$CNZ_TEST_REPLACED"
 app_quiesce_started="$CNZ_TEST_QUIESCED"
@@ -549,7 +611,7 @@ def test_term_signal_runs_exit_rollback_after_app_quiescence():
     rollback = script[script.index('rollback() {'):script.index("\ntrap 'exit 129' HUP")]
     harness = """set -eu
 phase=workspace_bootstrap; switch_started=1; app_replace_started=0; app_quiesce_started=1
-old_image=synthetic; runtime_profile=old; old_active=/synthetic/old
+old_image=synthetic; runtime_profile=old; old_active=/synthetic/old; new_release=/synthetic/release
 new_project=/synthetic/new; root=/synthetic; sha=synthetic
 docker() { echo IMAGE_TAG_RESTORED; }
 compose_old() { echo APP_RECREATED; }
