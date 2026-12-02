@@ -31,7 +31,7 @@
 5. 恢复演练必须为容器、网络和卷使用全新的唯一项目名；前后复核标签筛出的五个 `yunan-persist` 容器与固定名称列表的容器 ID 完全相同、均健康，并比较其实际挂载的三个卷；同时复核原 CNZ 六容器和五卷指纹不变；最后只清理带本次 restore 标签的资源。
 6. 当前执行器会逐表比较数据库行数（来自快照 `database-table-counts.txt`），并在启动任何恢复服务前，将文件、Redis、以及存在时的 Ollama 卷重新流式打包，与快照归档逐项比较路径、类型、大小和 SHA-256 内容摘要；缺失、多余或变化均停止恢复。它也检查各服务健康、应用 `/health`、隔离前端首页可响应，并对指定合成 knowledge ID 执行检索且要求返回非空内容。该卷内容核对证明解包结果在启动服务前与归档一致，不证明 Redis/Ollama 启动后的业务可用性。交互式登录仍未验证。
 
-在镜像 ID 门禁、main 合并、目标机部署和清理流程完成之前，不应使用该配置启动恢复服务。恢复执行器目前已在本地实现并通过自动化测试，但尚未合并、部署或在 testkb 执行；这不等于冷恢复验收。
+恢复执行器、镜像 ID 门禁和清理流程已合并到 `main`；这些本地执行工具经 SSH 操作目标机，不需要把工具代码部署到 testkb。testkb 已生成并验证一份 CNZ-only 快照，但隔离冷恢复、卷恢复及合成检索仍未执行；这不等于冷恢复验收。
 
 ### 本地复核记录（2026-12-02）
 
@@ -41,6 +41,14 @@
 - testkb 只读重新渲染（2026-12-02）：正常 CNZ 配置为 6 个服务、2 个 loopback-only 发布端口，注册关闭、OIDC 关闭、profile 为 `cnz-knowledge-admin`；一次性 `bootstrap-app` 无端口、`restart=no`、无固定容器名，注册/OIDC/自助建空间/跨租户访问均关闭且 profile 未设置。只读取 Compose 渲染并输出摘要，没有启动服务或打印环境变量。完整 bootstrap 配置还包含常驻 `app` 定义；升级器实际通过 `run --rm --no-deps bootstrap-app` 仅运行一次性服务。
 - 同日运行态只读检查：CNZ 6/6 容器运行，5 个配置了健康检查的服务均 healthy；frontend 未配置 Docker healthcheck，但从 app 容器访问 `http://frontend/` 返回 HTTP 200。WeKnora app `/health` 返回 HTTP 200；`yunan-persist` 5/5 容器均 healthy。没有重启或修改容器。
 - `git diff --check main...HEAD` 通过。上述均为本地证据；数据库冷恢复、卷导入、合成知识实时检索、服务健康及清理后读回仍须在 testkb 执行并留存终态输出。
+
+### 最新进展（2026-12-03）
+
+- PR #280（`85500ad`）修复 PostgreSQL 容器 stdin 转发；PR #281（`dfc86a7`）加入 psql quiet 模式，但实际失败根因是 `\gexec` 同时输出生成 SQL 和计数行。PR #282（`f0bb7be`）以会话临时表与 PL/pgSQL 动态计数替换 `\gexec`，并同步修改备份、恢复两端，固定只输出排序后的 `schema.table|count` 行。
+- 针对性测试：备份器全组及恢复 SQL 合同/门禁共 **22 passed**；Python 编译和 `git diff --check` 通过。完整 `test_restore_cnz_weknora_testkb.py` 曾有 **74 passed、16 failed**；失败子进程被本机环境以 SIGKILL（137）终止，不能作为代码通过证据，需在 CI 或可运行子进程的环境重试。
+- 在 testkb 活跃 PostgreSQL 上执行与备份/恢复脚本相同的计数 SQL：输出 **86 行、0 条格式错误**；不输出表名和记录数。SQL 仅创建会话临时表、不改持久表数据。此前失败快照为 172 行，其中 86 条是计数，86 条是 `\gexec` 生成 SQL，格式校验拒绝。
+- 成功快照：`/var/backups/cnz-weknora/20261202T163547Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.CbuBj8`。独立 `sha256sum -c` 每项均 OK；目录权限 0700、文件权限 0600；计数 **86/86** 合格，无 `INCOMPLETE`。CNZ 六容器恢复运行，API `/health` 与前端 HTTP 200；`yunan-persist` **5/5 healthy**。
+- 冷恢复仍需合成 KB ID、knowledge ID、可命中查询和本地私密环境的 `P0_WEKNORA_API_KEY`，并须确认完整快照仅含系统数据与合成资料。密钥不得进入聊天或命令行；收到非密钥参数、确认快照数据范围并确认私密变量存在后再继续。
 
 ## 恢复事务状态机
 
