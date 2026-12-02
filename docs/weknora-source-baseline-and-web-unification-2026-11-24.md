@@ -24,9 +24,10 @@
 通过授权 SSH alias `yunan-101` 进行只读核验，结果为：
 
 - 活动 CNZ release 的 `DEPLOYED_FROM_CODE` 标记为 `6ab3b4d950324e5f2ac318b3363dd2947480ff44`；CNZ app、docreader、PostgreSQL、Redis、Ollama 健康，frontend 运行中；内部 API 与前端探测均 HTTP 200；`yunan-persist` 五个服务均 healthy。
-- 数据库只返回聚合计数：启用系统管理员 1 个、活跃“中汽零部件”租户 1 个、管理员有效 Owner/Admin 成员关系 1 条、默认存储后端有效；知识库 1 个、未删除知识 1 条且已解析、资源 1 条、chunks 7 条、data sources/messages 为 0。未读取知识标题、文件名或正文，所以本次不能独立确认该知识为合成资料。
+- 数据库只返回聚合计数及必要身份/哈希元数据：启用系统管理员 1 个、活跃“中汽零部件”租户 1 个、管理员有效 Owner/Admin 成员关系 1 条、默认存储后端有效；知识库 1 个、未删除知识 1 条且已解析、资源 1 条、chunks 7 条、data sources/messages 为 0。未读取知识标题、文件名、路径或正文；仅将数据库中的 1888 字节文件大小与 MD5 和仓库合成 fixture 比较，均一致，因此确认该条目与虚构验收素材逐字节匹配。只读查询还确认其处于 enabled/completed、资源为 persistent/active。
+- 只读检查服务单元、监听端口与 Nginx 路由确认：`zqkb.yunanht.com` 当前代理到 WeKnora 前端 18082；该 testkb 主机没有 P0 业务服务或 8090 监听端口。仓库部署文档指向另一独立 P0 地址 `https://zhongqi.yunanht.com/p0/`；本轮只探测其健康端点、登录页和公开身份提供方状态，分别返回 200、303、200，没有登录或读取业务数据。身份状态显示 P0 OIDC 未配置/未启用，CNZ WeKnora `OIDC_AUTH_ENABLE=false`。因此两个服务当前分离，双 Web 跳转与真实 SSO 尚未联调。
 - 最新快照 `20261130T160550Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.zVVaJN` 目录为 `0700`，但缺少 `database-table-counts.txt`、数据库大小、六个服务镜像 ID、运行 `.env` 哈希与源码指纹等当前恢复门禁字段；不能用于新恢复验收，必须在兼容备份器部署后重新备份。
-- 当前本地开发分支为 `codex/cnz-restore-compose-contract-20261202`，相对本地 `main` 有 2,240 行新增、3 行删除；包含 CNZ-only 备份与隔离恢复执行器及 F10 卷内容核对，自动化全量测试 382 项通过，尚未创建 PR、推送、部署或做现场恢复。
+- 当前本地开发分支为 `codex/cnz-restore-compose-contract-20261202`，相对本地 `main` 有 2,361 行新增、24 行删除；包含 CNZ-only 备份与隔离恢复执行器及 F10 卷内容核对。2026-12-02 本地合并回归 `pytest -q tests p0/tests` 为 **1585 passed / 42 skipped / 5 warnings**（26.93 秒）；其中部署、Supervisor、复核器测试的持久状态目录改为每个用例独立临时目录，避免写入固定 `/opt/dsh-agent/state`。现场/合成素材状态修订及测试隔离已记录在本地提交。尚未创建 PR、推送、部署或做现场恢复。
 - GitHub CLI 当前回报本地令牌无效；HTTPS/SSH 直连 GitHub 的 DNS 也失败。环境代理指向 `127.0.0.1:7897`，该端口不可达。以上凭据/网络状态应在下一次操作前重验，不能沿用 11 月的登录结论。
 
 本次现场核验没有改动服务、账号或资料，也没有读取知识正文。账号密码、API key、令牌和密钥材料不进入代码或报告。

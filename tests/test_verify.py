@@ -6,6 +6,8 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -17,6 +19,14 @@ def load_verify():
 
 
 ver = load_verify()
+
+
+@pytest.fixture(autouse=True)
+def isolate_verify_state(monkeypatch, tmp_path):
+    """验证器测试只写入临时目录，不创建部署机的 /opt/dsh-agent/state。"""
+    state_dir = tmp_path / "state"
+    monkeypatch.setattr(ver, "STATE_DIR", state_dir)
+    monkeypatch.setattr(ver, "STATE", state_dir / "verify.json")
 
 
 # ---------- F34：风险路径判定 ----------
