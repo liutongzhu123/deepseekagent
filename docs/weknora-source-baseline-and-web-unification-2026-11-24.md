@@ -27,10 +27,17 @@
 - 数据库只返回聚合计数及必要身份/哈希元数据：启用系统管理员 1 个、活跃“中汽零部件”租户 1 个、管理员有效 Owner/Admin 成员关系 1 条、默认存储后端有效；知识库 1 个、未删除知识 1 条且已解析、资源 1 条、chunks 7 条、data sources/messages 为 0。未读取知识标题、文件名、路径或正文；仅将数据库中的 1888 字节文件大小与 MD5 和仓库合成 fixture 比较，均一致，因此确认该条目与虚构验收素材逐字节匹配。只读查询还确认其处于 enabled/completed、资源为 persistent/active。
 - 只读检查服务单元、监听端口与 Nginx 路由确认：`zqkb.yunanht.com` 当前代理到 WeKnora 前端 18082；该 testkb 主机没有 P0 业务服务或 8090 监听端口。仓库部署文档指向另一独立 P0 地址 `https://zhongqi.yunanht.com/p0/`；本轮只探测其健康端点、登录页和公开身份提供方状态，分别返回 200、303、200，没有登录或读取业务数据。身份状态显示 P0 OIDC 未配置/未启用，CNZ WeKnora `OIDC_AUTH_ENABLE=false`。因此两个服务当前分离，双 Web 跳转与真实 SSO 尚未联调。
 - 最新快照 `20261130T160550Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.zVVaJN` 目录为 `0700`，但缺少 `database-table-counts.txt`、数据库大小、六个服务镜像 ID、运行 `.env` 哈希与源码指纹等当前恢复门禁字段；不能用于新恢复验收，必须在兼容备份器部署后重新备份。
-- 当前本地开发分支为 `codex/cnz-restore-compose-contract-20261202`，相对本地 `main` 有 2,361 行新增、24 行删除；包含 CNZ-only 备份与隔离恢复执行器及 F10 卷内容核对。2026-12-02 本地合并回归 `pytest -q tests p0/tests` 为 **1585 passed / 42 skipped / 5 warnings**（26.93 秒）；其中部署、Supervisor、复核器测试的持久状态目录改为每个用例独立临时目录，避免写入固定 `/opt/dsh-agent/state`。现场/合成素材状态修订及测试隔离已记录在本地提交。尚未创建 PR、推送、部署或做现场恢复。
+- 当前本地开发分支为 `codex/cnz-restore-compose-contract-20261202`，相对本地 `main` 有 2,373 行新增、23 行删除；包含 CNZ-only 备份与隔离恢复执行器及 F10 卷内容核对。2026-12-02 本地合并回归 `pytest -q tests p0/tests` 为 **1585 passed / 42 skipped / 5 warnings**（26.93 秒）；其中部署、Supervisor、复核器测试的持久状态目录改为每个用例独立临时目录，避免写入固定 `/opt/dsh-agent/state`。现场/合成素材状态修订及测试隔离已记录在本地提交。尚未创建 PR、推送、部署或做现场恢复。
 - GitHub CLI 当前回报本地令牌无效；HTTPS/SSH 直连 GitHub 的 DNS 也失败。环境代理指向 `127.0.0.1:7897`，该端口不可达。以上凭据/网络状态应在下一次操作前重验，不能沿用 11 月的登录结论。
 
 本次现场核验没有改动服务、账号或资料，也没有读取知识正文。账号密码、API key、令牌和密钥材料不进入代码或报告。
+
+## 2026-12-02 本地补充验证
+
+- 使用本地锁定归档重新执行 `scripts/prepare_weknora_source.py`：上游 commit `71c32af9273482e0dad013d0e3bea2f4d719516c` 的 **6,441** 个文件通过 manifest 校验，并从干净临时目录应用仓库 **10** 个补丁成功。重建目录位于 `/private/tmp/cnz-goal-source-repro-20261202/WeKnora-0.9.1`。
+- 在该新鲜副本离线运行 `go test -count=1 ./internal/application/service ./internal/handler ./internal/application/repository ./internal/config ./internal/router ./internal/types`，**6/6 包通过，0 个测试失败**。Python verifier 测试使用无第三方包的 Python 3.12 venv；系统默认 Python 3.13 在这组子进程测试中曾被杀，混有 pandas 的 Python 3.12 运行时则会使“缺少 pandas”测试前置失真。定向 OIDC 测试在相同 6 个包也均以退出码 0 完成。
+- 本机 Docker CLI 为 27.5.1，但 Docker daemon 未运行，因此本地镜像构建无法执行。testkb 部署、线上严格 WeKnora 检索、真实 IdP 双 Web 联登和整栈冷恢复仍未验收；这些不能用源码测试替代。
+- 当前合成数据关键词严格基线为 **9/14 命中、8/8 库外拒答、64.3% 引用准确率**，`q08`–`q12` 五条改写问法未命中。仓库中记录的旧 14/14 关键词评测没有对应输入/代码哈希，当前无法解释，故不作为本轮结果。详细口径见 [合成验收说明](../weknora/fixtures/synthetic-acceptance/README.md)。
 
 ## 1. 决策建议
 
