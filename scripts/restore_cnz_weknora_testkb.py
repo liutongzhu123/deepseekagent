@@ -12,6 +12,7 @@ F7 import/count/health/synthetic-query failure: remove only tagged resources.
 F8 cleanup failure: return failure and report only resources with this run's label.
 F9 yunan-persist identity or health drift: stop the run and report protection failure.
 F10 restored file/Redis/Ollama volume content differs from its snapshot: do not start services.
+F11 Docker data-root discovery fails, or an inspected filesystem has insufficient free space: do not create restore resources.
 
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
@@ -258,15 +259,20 @@ PY
 dump_bytes="$(stat -c %s "$backup/database.dump")"
 database_size_bytes="$(awk -F= '$1=="database_size_bytes" {print $2}' "$backup/METADATA.txt")"
 [[ "$database_size_bytes" =~ ^[0-9]+$ ]]
-available_kib="$(df -Pk /var/lib/docker | awk 'NR==2 {print $4}')"
-python3 - "$expanded_bytes" "$database_size_bytes" "$dump_bytes" "$available_kib" <<'PY'
+docker_root="$(docker info --format '{{.DockerRootDir}}')"
+[[ -n "$docker_root" && "$docker_root" = /* && -d "$docker_root" ]] || { printf 'F5_DOCKER_ROOT_INVALID\n'; exit 50; }
+docker_root_available_kib="$(df -Pk "$docker_root" | awk 'NR==2 {print $4}')"
+backup_available_kib="$(df -Pk "$backup" | awk 'NR==2 {print $4}')"
+temp_available_kib="$(df -Pk "$temp_dir" | awk 'NR==2 {print $4}')"
+python3 - "$expanded_bytes" "$database_size_bytes" "$dump_bytes" "$docker_root_available_kib" "$backup_available_kib" "$temp_available_kib" <<'PY'
 import re, sys
 if any(not re.fullmatch(r"[0-9]+", value) for value in sys.argv[1:]):
     raise SystemExit("F5_DISK_SPACE_INVALID")
-expanded, database, dump, available_kib = map(int, sys.argv[1:])
+expanded, database, dump, docker_kib, backup_kib, temp_kib = map(int, sys.argv[1:])
 required = expanded + database + dump + 4294967296
-available = available_kib * 1024
-if available < required:
+docker_available = docker_kib * 1024
+side_margin = 64 * 1024 * 1024
+if docker_available < required or backup_kib * 1024 < side_margin or temp_kib * 1024 < side_margin:
     print("F5_DISK_SPACE")
     raise SystemExit(51)
 PY

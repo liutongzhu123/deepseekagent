@@ -4,7 +4,7 @@
 
 `scripts/cnz_restore_compose_contract.py` 只读取已渲染的 Compose JSON，验证 CNZ 服务拓扑，再生成唯一命名、不可对外发布端口的临时恢复配置。它不会启动容器、创建卷/网络、导入数据或清理资源。
 
-此合同已用锁定的 WeKnora v0.9.1 源码和 CNZ `docker-compose.testkb.override.yml` 实际渲染核对：6 个服务、6 个镜像引用、5 个卷、0 个发布端口、1 个 internal bridge 网络。校验通过时，服务的 `pull_policy` 均为 `never`；PostgreSQL 健康探针改为 exec-form 参数，避免将用户名和数据库名送入 shell。镜像 ID 门禁会比较六个正在运行的 CNZ 容器和本机缓存 tag 的不可变 image ID，并将预期 ID 写进恢复容器标签。此结果是 Compose 配置检查；没有连接 Docker daemon 或进行恢复。
+此合同已用锁定的 WeKnora v0.9.1 源码和 CNZ `docker-compose.testkb.override.yml` 实际渲染核对：6 个服务、6 个镜像引用、5 个卷、0 个发布端口、1 个 internal bridge 网络。校验通过时，服务的 `pull_policy` 均为 `never`；PostgreSQL 健康探针改为 exec-form 参数，避免将用户名和数据库名送入 shell。镜像 ID 门禁会比较六个正在运行的 CNZ 容器和本机缓存 tag 的不可变 image ID，并将预期 ID 写进恢复容器标签。此结果是 Compose 配置检查；没有连接 Docker daemon 或进行恢复。internal bridge 仅表示没有外部路由；宿主机桥接地址及宿主机非 loopback 监听端口的可达性未动态验证。
 
 ## 失败场景与测试
 
@@ -39,7 +39,7 @@
 |---|---|---|---|
 | `START` | 输入和 main 版本校验通过 | `PREFLIGHT` | 输入快照是备份根目录的直接子目录；不输出环境变量或密钥 |
 | `PREFLIGHT` | 拿到共享部署锁，快照/磁盘/运行栈检查通过 | `PREPARED` | `yunan-persist` 五服务健康指纹已记录；原 CNZ 服务不停止 |
-| `PREPARED` | 唯一临时 Compose 模型通过合同校验并创建隔离资源 | `CREATED` | 无 host ports、无 pull/build、只有内部 bridge，服务/卷/网均贴 restore 标签 |
+| `PREPARED` | 唯一临时 Compose 模型通过合同校验并创建恢复资源 | `CREATED` | 无 host ports、无 pull/build、internal bridge 无外部路由，服务/卷/网均贴 restore 标签；不据此推断宿主机接口不可达 |
 | `CREATED` | 归档解包、数据库恢复和逐表计数通过 | `RESTORED` | 所有容器实际镜像 ID 与预期标签一致；原栈未被挂载 |
 | `RESTORED` | 健康检查及内部合成检索通过 | `VERIFIED` | `yunan-persist` 指纹与开始时相同 |
 | `PREPARED` / `CREATED` / `RESTORED` / `VERIFIED` | 任一错误、超时或可捕获中断 | `CLEANING` | 清理只筛选本次 `cnz.restore.project` 标签的资源；`SIGKILL` 或主机掉电无法触发 trap，需先按标签盘点残留再继续 |
@@ -48,7 +48,7 @@
 
 恢复执行器的失败清单（每项需有失败路径测试）：
 
-当前自动化测试覆盖 CLI 参数/密钥门禁、输出成功标记门禁、生成脚本语法、各阶段执行顺序、部署锁冲突、备份与恢复源码指纹一致、持久栈固定容器名与 Compose 标签不一致/服务停止/不健康时拒绝、镜像 ID 不匹配拒绝、归档与解包后卷内容的缺失/多余/变化及非法归档拒绝、只接受指定且非空合成检索结果、容器/卷/网络逐类标签清理、资源列表查询失败及清理后读回失败时拒绝成功、备份元数据字段、tar traversal/symlink/重复成员拒绝，以及超过 int64 的空间计算。远端 Docker/数据库阶段的端到端故障注入（数据库导入/行数、服务健康、远端检索 HTTP 和前后全栈指纹漂移）尚未在 testkb 动态执行；这些仍须在隔离环境补足可重复验证，且不得把本地脚本片段测试说成恢复验收。
+当前自动化测试覆盖 CLI 参数/密钥门禁、输出成功标记门禁、生成脚本语法、各阶段执行顺序、部署锁冲突、备份与恢复源码指纹一致、持久栈固定容器名与 Compose 标签不一致/服务停止/不健康时拒绝、镜像 ID 不匹配拒绝、归档与解包后卷内容的缺失/多余/变化及非法归档拒绝、只接受指定且非空合成检索结果、容器/卷/网络逐类标签清理、资源列表查询失败及清理后读回失败时拒绝成功、备份元数据字段、tar traversal/symlink/重复成员拒绝；空间门禁覆盖 Docker 自定义 `DockerRootDir`、读取失败、Docker/备份/临时文件系统余量不足以及超过 int64 的空间计算。远端 Docker/数据库阶段的端到端故障注入（数据库导入/行数、服务健康、远端检索 HTTP 和前后全栈指纹漂移）尚未在 testkb 动态执行；这些仍须在隔离环境补足可重复验证，且不得把本地脚本片段测试说成恢复验收。
 
 - F1 非授权目标、非法快照路径或非 `main` 代码：不发起远端写入。
 - F2 无法获取部署锁、原 CNZ/持久栈不健康或运行拓扑漂移：不创建 restore 资源。

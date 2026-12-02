@@ -6,14 +6,14 @@
 
 从 testkb 上一份经验证的 CNZ-only 备份创建短期隔离副本，验证数据库、文件/Redis/Ollama 卷、应用健康和指定合成知识检索，然后删除本次副本。原 `cnz-weknora` 与 `yunan-persist` 服务不得停止或挂载；禁止使用真实客户资料。
 
-备份命令会短暂停止 CNZ app、docreader 和 Redis 来冻结写入；PostgreSQL 保持运行。操作窗口内 CNZ 问答与资料写入可能暂不可用。`yunan-persist` 不在停机范围。恢复副本不发布 host port，只使用内部网络和独立命名的卷。
+备份命令会短暂停止 CNZ app、docreader 和 Redis 来冻结写入；PostgreSQL 保持运行。操作窗口内 CNZ 问答与资料写入可能暂不可用。`yunan-persist` 不在停机范围。恢复副本不发布 host port、使用无外部路由的 internal bridge 和独立命名的卷。该 Compose 边界不代表宿主机网络隔离：宿主机桥接地址或其非 loopback 监听端口的可达性尚未动态验证。
 
 ## 执行前检查
 
 1. 当前恢复代码必须已通过 PR 合并到 `main`，并由部署流程部署到 testkb。目标机不得用手工 `scp` 覆盖代码。
 2. 选择只用于中汽测试 KB 的合成数据：记录现存 KB ID、已上传合成知识的 `knowledge_id` 和一个可命中的查询。目标知识内容不得是真实客户数据。
 3. 在本地私密环境配置 `P0_WEKNORA_API_KEY`。该 key 只用于检索指定知识库；不要放进聊天、命令参数、shell 历史或日志。脚本会拒绝缺少 key 的执行。
-4. 确认目标机 `/var/lib/docker` 至少可用归档展开大小 + DB 大小 + dump 大小 + 4 GiB。空间不足时先停止，不清理其他项目数据。
+4. 执行器会读取 Docker daemon 的实际 `DockerRootDir`，并检查该文件系统至少可用“归档展开大小 + DB 大小 + dump 大小 + 4 GiB”；备份源和受限临时目录所在文件系统还需各留出 64 MiB。任一路径或空间读数无法核实时停止，不清理其他项目数据。
 5. 使用 Python 3.12、干净的 `main` checkout 和已授权的 SSH alias `yunan-101`。脚本会重新验证 main、目标 allowlist、共享部署锁和来源版本。
 
 ## 生成新备份

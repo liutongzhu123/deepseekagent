@@ -249,7 +249,10 @@ def test_F4_F5_compose_and_archive_contract_run_before_any_resource_creation():
     assert script.index('python3 "$contract_source"') < script.index('create --no-build')
     assert script.index('tarfile.open(path, "r:gz")') < script.index('create --no-build')
     assert script.index('required = expanded + database + dump + 4294967296') < script.index('create --no-build')
-    assert 'available = available_kib * 1024' in script
+    assert 'docker info --format' in script
+    assert 'df -Pk "$docker_root"' in script
+    assert 'df -Pk "$backup"' in script
+    assert 'df -Pk "$temp_dir"' in script
     assert 'F5_DISK_SPACE' in script
     assert 'member.issym() or member.islnk()' in script
     assert 'network none' in script
@@ -286,23 +289,64 @@ def test_F5_archive_preflight_rejects_unsafe_or_ambiguous_members(tmp_path, entr
     assert result.returncode == expected_code
 
 
-@pytest.mark.parametrize(("expanded", "available_kib", "expected_code"), [
-    (2**63, 2**53, 51),
-    (100, 2**32, 0),
+@pytest.mark.parametrize(("expanded", "docker_kib", "backup_kib", "temp_kib", "expected_code"), [
+    (2**63, 2**53, 2**20, 2**20, 51),
+    (100, 2**32, 2**20, 2**20, 0),
+    (100, 2**32, 1, 2**20, 51),
+    (100, 2**32, 2**20, 1, 51),
 ])
-def test_F5_disk_gate_uses_arbitrary_precision(expanded, available_kib, expected_code):
+def test_F5_disk_gate_uses_arbitrary_precision_and_checks_all_filesystems(expanded, docker_kib, backup_kib, temp_kib, expected_code):
     script = restore.REMOTE_RESTORE
-    marker = 'python3 - "$expanded_bytes" "$database_size_bytes" "$dump_bytes" "$available_kib" <<\'PY\'\n'
+    marker = 'python3 - "$expanded_bytes" "$database_size_bytes" "$dump_bytes" "$docker_root_available_kib" "$backup_available_kib" "$temp_available_kib" <<\'PY\'\n'
     start = script.index(marker) + len(marker)
     end = script.index("\nPY\n\nphase=render_compose", start)
     gate = script[start:end]
     result = subprocess.run(
-        ["python3", "-c", gate, str(expanded), "0", "0", str(available_kib)],
+        ["python3", "-c", gate, str(expanded), "0", "0", str(docker_kib), str(backup_kib), str(temp_kib)],
         capture_output=True, text=True,
     )
     assert result.returncode == expected_code
     if expected_code:
         assert "F5_DISK_SPACE" in result.stdout
+
+
+def test_F5_uses_configured_docker_root_and_refuses_discovery_failure(tmp_path):
+    script = restore.REMOTE_RESTORE
+    start = script.index('docker_root="$(docker info --format')
+    end = script.index('\nphase=render_compose', start)
+    preflight = script[start:end]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    docker_root = tmp_path / "custom-docker"
+    docker_root.mkdir()
+    docker = bin_dir / "docker"
+    docker.write_text(
+        '#!/bin/sh\n[ "$1" = info ] || exit 9\n[ "${DOCKER_FAIL:-0}" = 0 ] || exit 8\nprintf "%s\\n" "${DOCKER_ROOT:-/mnt/custom-docker}"\n',
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    df = bin_dir / "df"
+    df.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$DF_CALLS"\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nmock 99999999 1 99999998 1% /mock\\n"\n',
+        encoding="utf-8",
+    )
+    df.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "DF_CALLS": str(tmp_path / "df-calls"),
+        "DOCKER_ROOT": str(docker_root),
+    }
+    wrapper = 'backup="$1"; temp_dir="$2"; expanded_bytes=1; database_size_bytes=1; dump_bytes=1\n' + preflight
+    result = subprocess.run(["bash", "-c", wrapper, "disk", str(tmp_path), str(tmp_path)], env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert str(docker_root) in (tmp_path / "df-calls").read_text(encoding="utf-8")
+    failed = subprocess.run(
+        ["bash", "-c", wrapper, "disk", str(tmp_path), str(tmp_path)],
+        env={**env, "DOCKER_FAIL": "1"}, capture_output=True, text=True,
+    )
+    assert failed.returncode == 50
+    assert "F5_DOCKER_ROOT_INVALID" in failed.stdout
 
 
 def test_F6_created_image_identity_is_checked_before_starting_any_service():
