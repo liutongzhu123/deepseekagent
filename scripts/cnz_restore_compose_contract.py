@@ -13,6 +13,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -26,6 +27,14 @@ SERVICE_FIELDS = {
     "postgres": {"command", "container_name", "entrypoint", "environment", "healthcheck", "image", "networks", "restart", "stop_grace_period", "volumes", "pull_policy", "labels"},
     "redis": {"command", "container_name", "entrypoint", "healthcheck", "image", "networks", "restart", "volumes", "pull_policy", "labels"},
     "ollama": {"command", "container_name", "entrypoint", "environment", "healthcheck", "image", "networks", "volumes", "pull_policy", "labels"},
+}
+SOURCE_CONTAINERS = {
+    "app": "cnz-weknora-app",
+    "frontend": "cnz-weknora-frontend",
+    "docreader": "cnz-weknora-docreader",
+    "postgres": "cnz-weknora-postgres",
+    "redis": "cnz-weknora-redis",
+    "ollama": "cnz-weknora-ollama",
 }
 IMAGES = {
     "app": "cnz-weknora-app:dev",
@@ -62,13 +71,14 @@ OLLAMA_IMAGE = (
     "ollama/ollama@sha256:b2f0122c476bc9fe7ce679d8bb4bd555351e25e2554eefb156f61cb0a89cf429"
 )
 PG_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 class RestoreConfigError(ValueError):
     pass
 
 
-def isolate_config(raw: dict, project: str, release_project: Path) -> dict:
+def isolate_config(raw: dict, project: str, release_project: Path, verified_image_ids: dict[str, str]) -> dict:
     """Validate the released CNZ topology, then make every runtime resource unique.
 
     Failure cases:
@@ -84,6 +94,7 @@ def isolate_config(raw: dict, project: str, release_project: Path) -> dict:
     F8 all generated names and labels are scoped to the unique restore project.
     F9 input configuration must be a private regular file; output is atomically
        published with private mode and never overwrites an existing path.
+    F10 each cached image ID must match the same CNZ service's running image ID.
     """
     if not PROJECT_RE.fullmatch(project):
         raise RestoreConfigError("F1: invalid temporary restore project name")
@@ -92,6 +103,11 @@ def isolate_config(raw: dict, project: str, release_project: Path) -> dict:
         raise RestoreConfigError("F3: top-level secrets/configs are forbidden")
     if set(config) - {"name", "services", "volumes", "networks"}:
         raise RestoreConfigError("F2: unexpected top-level Compose configuration")
+    if set(verified_image_ids) != SERVICES or any(
+        not isinstance(image_id, str) or not IMAGE_ID_RE.fullmatch(image_id)
+        for image_id in verified_image_ids.values()
+    ):
+        raise RestoreConfigError("F10: verified image ID set is incomplete or malformed")
     services = config.get("services")
     if not isinstance(services, dict) or set(services) != SERVICES:
         raise RestoreConfigError("F2: unexpected Compose service set")
@@ -277,6 +293,7 @@ def isolate_config(raw: dict, project: str, release_project: Path) -> dict:
             **service.get("labels", {}),
             "cnz.restore.managed": "true",
             "cnz.restore.project": project,
+            "cnz.restore.expected_image_id": verified_image_ids[name],
         }
 
     config["name"] = project
@@ -289,10 +306,12 @@ def main() -> int:
     parser.add_argument("output_config", type=Path)
     parser.add_argument("project")
     parser.add_argument("release_project", type=Path)
+    parser.add_argument("--docker", default="docker")
     args = parser.parse_args()
     try:
         raw = _read_private_input(args.raw_config)
-        isolated = isolate_config(raw, args.project, args.release_project)
+        image_ids = verify_runtime_images(args.docker)
+        isolated = isolate_config(raw, args.project, args.release_project, image_ids)
         payload = json.dumps(isolated, separators=(",", ":")).encode("utf-8")
         _write_private_output(args.output_config, payload)
     except (OSError, UnicodeError, json.JSONDecodeError, RestoreConfigError) as exc:
@@ -300,6 +319,36 @@ def main() -> int:
         return 2
     print("RESTORE_CONFIG_OK services=6 published_ports=0 internal_network=1 isolated_volumes=5")
     return 0
+
+
+def verify_runtime_images(docker_executable: str = "docker", runner=subprocess.run) -> dict[str, str]:
+    """Bind each immutable local image ID to its currently running CNZ service."""
+    image_ids: dict[str, str] = {}
+    for service, expected_ref in (IMAGES | {"ollama": OLLAMA_IMAGE}).items():
+        container = SOURCE_CONTAINERS[service]
+        try:
+            inspect = runner(
+                [docker_executable, "inspect", "--format", "{{.Config.Image}}|{{.Image}}", container],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RestoreConfigError(f"F10: cannot execute the Docker image inspector: {service}") from exc
+        if inspect.returncode != 0:
+            raise RestoreConfigError(f"F10: cannot inspect active CNZ image: {service}")
+        parts = inspect.stdout.strip().split("|")
+        if len(parts) != 2 or parts[0] != expected_ref or not IMAGE_ID_RE.fullmatch(parts[1]):
+            raise RestoreConfigError(f"F10: active CNZ container image reference/ID mismatch: {service}")
+        try:
+            cached = runner(
+                [docker_executable, "image", "inspect", "--format", "{{.Id}}", expected_ref],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RestoreConfigError(f"F10: cannot inspect the cached CNZ image: {service}") from exc
+        if cached.returncode != 0 or cached.stdout.strip() != parts[1]:
+            raise RestoreConfigError(f"F10: cached CNZ image ID differs from active container: {service}")
+        image_ids[service] = parts[1]
+    return image_ids
 
 
 def _write_private_output(destination: Path, payload: bytes) -> None:

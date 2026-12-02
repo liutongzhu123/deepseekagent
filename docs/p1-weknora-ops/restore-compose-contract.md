@@ -4,7 +4,7 @@
 
 `scripts/cnz_restore_compose_contract.py` 只读取已渲染的 Compose JSON，验证 CNZ 服务拓扑，再生成唯一命名、不可对外发布端口的临时恢复配置。它不会启动容器、创建卷/网络、导入数据或清理资源。
 
-此合同已用锁定的 WeKnora v0.9.1 源码和 CNZ `docker-compose.testkb.override.yml` 实际渲染核对：6 个服务、6 个镜像引用、5 个卷、0 个发布端口、1 个 internal bridge 网络。校验通过时，服务的 `pull_policy` 均为 `never`；PostgreSQL 健康探针改为 exec-form 参数，避免将用户名和数据库名送入 shell。此结果是 Compose 配置检查；没有连接 Docker daemon 或进行恢复。
+此合同已用锁定的 WeKnora v0.9.1 源码和 CNZ `docker-compose.testkb.override.yml` 实际渲染核对：6 个服务、6 个镜像引用、5 个卷、0 个发布端口、1 个 internal bridge 网络。校验通过时，服务的 `pull_policy` 均为 `never`；PostgreSQL 健康探针改为 exec-form 参数，避免将用户名和数据库名送入 shell。镜像 ID 门禁会比较六个正在运行的 CNZ 容器和本机缓存 tag 的不可变 image ID，并将预期 ID 写进恢复容器标签。此结果是 Compose 配置检查；没有连接 Docker daemon 或进行恢复。
 
 ## 失败场景与测试
 
@@ -19,12 +19,13 @@
 | F7 | 恢复镜像禁止 pull、build 和自动重启 | `test_F7_disables_restart_and_build_for_temporary_recovery` |
 | F8 | 容器、卷、网络均使用唯一 restore 名称和标记 | `test_F8_assigns_unique_scoped_names_internal_network_and_labels` |
 | F9 | 输入必须是私有普通文件并从已检查文件描述符读取；输出以 0600 权限原子发布且拒绝覆盖 | `test_F9_*` |
+| F10 | 缓存镜像 ID 必须与对应活动 CNZ 容器镜像 ID 一致 | `test_F10_*` |
 
 ## 实际恢复前的硬门槛
 
 1. 只使用已合并至 `main` 的恢复编排；目标机禁止手工覆盖代码。
 2. 先重新校验当前快照的 SHA-256 清单、权限和归档结构，并检查磁盘余量。
-3. 本工具锁定的是镜像引用名称；`cnz-weknora-app:dev`、UI/docreader `:dev` 及带版本 tag 的 PostgreSQL/Redis 都不能代表不可变内容。恢复调用器必须在创建前回读现运行容器的 `.Image` 和缓存镜像 ID，确认二者一致；随后以 `pull_policy=never` 运行。当前调用器尚未实现此 image-ID 门禁。
+3. 镜像 ID 门禁在生成配置时回读现运行容器 `.Image` 和缓存引用的 `docker image inspect .Id`，不匹配即拒绝；随后配置统一使用 `pull_policy=never`，预期 ID 也写进容器标签。完整恢复编排仍必须持有与部署脚本相同的部署锁，并在容器创建后再次比较实际 `.Image` 与该标签，避免检查与创建间的 tag 变化。
 4. 渲染输入和输出都只能放在权限受限的临时目录，不能打印 Compose JSON 或环境值。端口清除 override 必须参与最终渲染；合同会拒绝仍有发布端口的模型。
 5. 恢复演练必须为容器、网络和卷使用全新的唯一项目名，核对 `yunan-persist` 容器与卷 ID/健康状态前后不变，最后只清理带本次 restore 标签的资源。
 6. 恢复后需比较数据库/文件/Redis/Ollama 数据计数与快照基线，验证登录、健康探针和合成知识检索，再保留清理与恢复日志。

@@ -4,6 +4,7 @@ import copy
 import json
 from pathlib import Path
 import stat
+import subprocess
 import sys
 
 import pytest
@@ -16,13 +17,19 @@ from scripts.cnz_restore_compose_contract import (
     PROJECT_RE,
     RestoreConfigError,
     SERVICES,
+    SOURCE_CONTAINERS,
     VOLUMES,
     _write_private_output,
     isolate_config,
+    verify_runtime_images,
 )
 
 
 PROJECT = "cnz-restore-20261202T120000Z-a1b2c3d4"
+
+
+def image_ids() -> dict[str, str]:
+    return {name: f"sha256:{index:064x}" for index, name in enumerate(sorted(SERVICES), 1)}
 
 
 @pytest.fixture
@@ -92,7 +99,7 @@ def valid_config(release_project: Path) -> dict:
 def test_F1_rejects_malformed_or_non_unique_project_identity(release_project):
     assert PROJECT_RE.fullmatch(PROJECT)
     with pytest.raises(RestoreConfigError, match="F1"):
-        isolate_config(valid_config(release_project), "cnz-restore-latest", release_project)
+        isolate_config(valid_config(release_project), "cnz-restore-latest", release_project, image_ids())
 
 
 @pytest.mark.parametrize("mutation", [
@@ -106,7 +113,7 @@ def test_F2_rejects_unexpected_topology(mutation, release_project):
     config = valid_config(release_project)
     mutation(config)
     with pytest.raises(RestoreConfigError, match="F2"):
-        isolate_config(config, PROJECT, release_project)
+        isolate_config(config, PROJECT, release_project, image_ids())
 
 
 @pytest.mark.parametrize("mutation", [
@@ -147,7 +154,7 @@ def test_F3_rejects_exposed_or_host_integrated_resources(mutation, release_proje
     config = valid_config(release_project)
     mutation(config)
     with pytest.raises(RestoreConfigError, match="F3"):
-        isolate_config(config, PROJECT, release_project)
+        isolate_config(config, PROJECT, release_project, image_ids())
 
 
 def test_F4_rejects_any_additional_host_bind(release_project):
@@ -156,7 +163,7 @@ def test_F4_rejects_any_additional_host_bind(release_project):
         "type": "bind", "source": "/etc", "target": "/host-etc",
     })
     with pytest.raises(RestoreConfigError, match="F4"):
-        isolate_config(config, PROJECT, release_project)
+        isolate_config(config, PROJECT, release_project, image_ids())
 
 
 def test_F4_rejects_symlinked_release_config_outside_release(tmp_path, release_project):
@@ -167,7 +174,7 @@ def test_F4_rejects_symlinked_release_config_outside_release(tmp_path, release_p
     outside.write_text("production: true\n", encoding="utf-8")
     config_path.symlink_to(outside)
     with pytest.raises(RestoreConfigError, match="F4"):
-        isolate_config(config, PROJECT, release_project)
+        isolate_config(config, PROJECT, release_project, image_ids())
 
 
 @pytest.mark.parametrize(("key", "value"), [
@@ -182,7 +189,7 @@ def test_F5_requires_closed_cnz_auth_and_internal_service_endpoints(key, value, 
     config = valid_config(release_project)
     config["services"]["app"]["environment"][key] = value
     with pytest.raises(RestoreConfigError, match="F5"):
-        isolate_config(config, PROJECT, release_project)
+        isolate_config(config, PROJECT, release_project, image_ids())
 
 
 @pytest.mark.parametrize("mutation", [
@@ -202,20 +209,20 @@ def test_F6_requires_expected_image_reference_and_exact_storage_layout(mutation,
     config = valid_config(release_project)
     mutation(config)
     with pytest.raises(RestoreConfigError, match="F6"):
-        isolate_config(config, PROJECT, release_project)
+        isolate_config(config, PROJECT, release_project, image_ids())
 
 
 def test_F7_disables_restart_and_build_for_temporary_recovery(release_project):
     config = valid_config(release_project)
     config["services"]["app"]["pull_policy"] = "always"
-    result = isolate_config(config, PROJECT, release_project)
+    result = isolate_config(config, PROJECT, release_project, image_ids())
     assert all(service["restart"] == "no" for service in result["services"].values())
     assert all(service["pull_policy"] == "never" for service in result["services"].values())
     assert all("build" not in service for service in result["services"].values())
 
 
 def test_F8_assigns_unique_scoped_names_internal_network_and_labels(release_project):
-    result = isolate_config(valid_config(release_project), PROJECT, release_project)
+    result = isolate_config(valid_config(release_project), PROJECT, release_project, image_ids())
     assert result["name"] == PROJECT
     assert result["networks"]["WeKnora-network"]["name"] == f"{PROJECT}-network"
     assert result["networks"]["WeKnora-network"]["internal"] is True
@@ -226,6 +233,7 @@ def test_F8_assigns_unique_scoped_names_internal_network_and_labels(release_proj
         assert service["container_name"] == f"{PROJECT}-{name}"
         assert service["labels"]["cnz.restore.managed"] == "true"
         assert service["labels"]["cnz.restore.project"] == PROJECT
+        assert service["labels"]["cnz.restore.expected_image_id"] == image_ids()[name]
     assert result["services"]["app"]["volumes"][-1]["read_only"] is True
     assert all(not service.get("ports") for service in result["services"].values())
     assert "extra_hosts" not in result["services"]["app"]
@@ -243,6 +251,8 @@ def test_F9_cli_creates_private_output_without_overwriting_existing_file(tmp_pat
     monkeypatch.setattr(sys, "argv", [
         "cnz_restore_compose_contract.py", str(source), str(output), PROJECT, str(release_project),
     ])
+    import scripts.cnz_restore_compose_contract as contract
+    monkeypatch.setattr(contract, "verify_runtime_images", lambda _docker: image_ids())
     from scripts.cnz_restore_compose_contract import main
 
     assert main() == 0
@@ -318,3 +328,53 @@ def test_F9_cli_rejects_symlinked_rendered_input(tmp_path, monkeypatch, capsys, 
     assert main() == 2
     assert not output.exists()
     assert "REJECTED" in capsys.readouterr().err
+
+
+def test_F10_binds_cached_image_ids_to_active_cnz_containers():
+    expected_refs = {**IMAGES, "ollama": OLLAMA_IMAGE}
+    expected_ids = image_ids()
+    source_by_container = {container: service for service, container in SOURCE_CONTAINERS.items()}
+
+    def runner(args, **_kwargs):
+        if args[1] == "inspect" and args[2] == "--format":
+            service = source_by_container[args[-1]]
+            output = f"{expected_refs[service]}|{expected_ids[service]}\n"
+        else:
+            service = next(name for name, ref in expected_refs.items() if ref == args[-1])
+            output = f"{expected_ids[service]}\n"
+        return type("Result", (), {"returncode": 0, "stdout": output})()
+
+    assert verify_runtime_images("docker", runner) == expected_ids
+
+
+def test_F10_rejects_missing_image_id_manifest(release_project):
+    with pytest.raises(RestoreConfigError, match="F10"):
+        isolate_config(valid_config(release_project), PROJECT, release_project, {})
+
+
+@pytest.mark.parametrize("failure", ["container_ref", "container_id", "cached_id", "inspect_failed", "exec_error", "timeout"])
+def test_F10_rejects_missing_or_mismatched_runtime_image_identity(failure):
+    expected_refs = {**IMAGES, "ollama": OLLAMA_IMAGE}
+    expected_ids = image_ids()
+    source_by_container = {container: service for service, container in SOURCE_CONTAINERS.items()}
+
+    def runner(args, **_kwargs):
+        if failure == "exec_error" and args[-1] == SOURCE_CONTAINERS["app"]:
+            raise FileNotFoundError("docker missing")
+        if failure == "timeout" and args[-1] == SOURCE_CONTAINERS["app"]:
+            raise subprocess.TimeoutExpired(args, timeout=10)
+        if args[1] == "inspect" and args[2] == "--format":
+            service = source_by_container[args[-1]]
+            if failure == "inspect_failed" and service == "app":
+                return type("Result", (), {"returncode": 1, "stdout": ""})()
+            reference = "wrong/app:latest" if failure == "container_ref" and service == "app" else expected_refs[service]
+            image_id = "invalid" if failure == "container_id" and service == "app" else expected_ids[service]
+            output = f"{reference}|{image_id}\n"
+        else:
+            service = next(name for name, ref in expected_refs.items() if ref == args[-1])
+            image_id = f"sha256:{'f' * 64}" if failure == "cached_id" and service == "app" else expected_ids[service]
+            output = f"{image_id}\n"
+        return type("Result", (), {"returncode": 0, "stdout": output})()
+
+    with pytest.raises(RestoreConfigError, match="F10"):
+        verify_runtime_images("docker", runner)
