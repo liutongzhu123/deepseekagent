@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import importlib.util
-import re
 import subprocess
 from pathlib import Path
 
@@ -139,7 +138,8 @@ def test_backup_archives_are_verified_private_and_do_not_copy_credentials():
         "docreader_image_id", "redis_image_id", "ollama_image_id",
     ):
         assert image_field in script
-    assert "\\gexec" in script
+    assert "\\gexec" not in script
+    assert "CREATE TEMP TABLE cnz_table_counts" in script
     assert 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER"' in script
     assert "LC_ALL=C sort -c \"$backup/database-table-counts.txt\"" in script
     assert '"$backup/files.tar.gz"' in script
@@ -170,15 +170,13 @@ def test_F8_table_count_sql_is_forwarded_to_the_postgres_container():
     assert "<<'SQL'" in line
 
 
-def test_F9_table_count_artifact_does_not_echo_sql_input():
-    line = next(
-        line
-        for line in backup.REMOTE_BACKUP.splitlines()
-        if '> "$backup/database-table-counts.txt" <<\'SQL\'' in line
-    )
-    assert 'psql -X -v ON_ERROR_STOP=1' in line
-    assert ' -Atq\'' in line
-    assert not re.search(r"\s-a(?:\s|')", line)
+def test_F9_count_artifact_emits_only_deterministic_table_rows():
+    script = backup.REMOTE_BACKUP
+    assert "DO $cnz$" in script
+    assert "EXECUTE format('SELECT count(*) FROM %I.%I'" in script
+    assert "INSERT INTO pg_temp.cnz_table_counts" in script
+    assert "SELECT qualified_name || '|' || row_count::text" in script
+    assert "\\gexec" not in script
 
 
 @pytest.mark.parametrize(
@@ -187,6 +185,7 @@ def test_F9_table_count_artifact_does_not_echo_sql_input():
         ("public.knowledge|4\npublic.resources|9\n", 0),
         ("public.knowledge|four\n", 1),
         ("public.bad-name|1\n", 1),
+        ("SELECT 'public.knowledge', count(*) FROM public.knowledge;\npublic.knowledge|4\n", 1),
         ("", 1),
     ],
 )
