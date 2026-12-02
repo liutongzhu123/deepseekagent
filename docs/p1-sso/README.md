@@ -68,6 +68,8 @@ P0_TEST_DATABASE_URL=postgresql+psycopg://postgres@127.0.0.1:55432/p0_test pytes
 - 用真实账号完成一次登录、失败（停用账号）与回退到本地账号的演练；
 - 管理员先根据已核实的 IdP issuer/subject 为目标账号显式绑定；邮箱仅供人工核对，不参与登录匹配。
 
+2026-12-03 本地回归刷新：`test_oidc.py`、`test_ui_sso.py`、`test_p1_identity.py` 共 41 passed；`test_auth.py`、`test_admin_config.py`、`test_weknora.py` 共 49 passed；两组各有 1 条 Starlette/httpx 弃用警告。全部使用本地合成数据。此结果验证 P0 的认证/跳转/WeKnora 适配器代码路径，不代表真实 IdP 已配置、testkb WeKnora OIDC 已启用，或两端已在同一浏览器完成联登。
+
 ## 5. Before / After
 
 - **Before**：`main` @ PR #28 合并后（0.8.3），登录页只有账号密码；
