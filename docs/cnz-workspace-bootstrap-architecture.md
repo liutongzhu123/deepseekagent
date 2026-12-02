@@ -78,6 +78,10 @@
 
 2026-11-30 的空库状态（users=1、tenants=0、knowledge_bases=0）是历史快照，不能再用来描述当前环境。当前栈健康与空间就绪也不等于双 Web 登录、业务权限或知识检索验收通过。
 
+2026-12-03 追加只读核验：CNZ app、docreader、PostgreSQL、Redis、Ollama 均 healthy；frontend 正常运行，内部 API 与页面分别返回 HTTP 200；`yunan-persist` 为 5/5 healthy。活动版本的 `OIDC_AUTH_ENABLE=false`，WeKnora issuer、client、discovery、token、JWKS 与 UserInfo 配置均未设置，所以线上尚未启用 WeKnora OIDC，也未完成双 RP 登录。
+
+同日以官方 v0.9.1 锁定归档加 main 上 10 个补丁重建源码，并与活动 release 比较路径、权限位和文件哈希：两边均为 6,924 项，无缺失或新增，仅 `frontend/src/config/cnzFeatureProfile.ts` 与对应测试文件不同。main 版本开放 Owner 专用的租户 API 集成设置，活动前端仍隐藏该入口。前端升级器的只读远端预检已通过；升级会只替换前端并保留回滚镜像，但实际替换尚未执行，等待对共享 testkb 前端升级的明确批准。
+
 首空间初始化已部署并经上面的只读数据库关系核验。备份器、隔离恢复执行器与 Compose 合同已合并到 `main`；这些工具从干净的本地 `main` 经 SSH 操作目标机，不需要把工具代码部署进 testkb。兼容快照已生成；实际知识检索、双 RP 浏览器流程和隔离冷恢复尚未现场验收。后续顺序为：
 
 1. 由业务方确认现有 1 条知识是合成测试资料；提供合成 KB ID、knowledge ID、可命中查询，并在私密运行环境配置仅限检索的 API key；
