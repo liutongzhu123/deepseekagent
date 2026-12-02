@@ -10,6 +10,7 @@ F5 service restart or health error: report separately; never touch yunan-persist
 F6 a persistent bootstrap app is forbidden; the initializer runs once with no published port.
 F7 the active .env is not copied; database and volume archives may contain persisted secrets.
 F8 psql needs the table-count SQL forwarded into the container; an empty baseline is rejected before a snapshot can complete.
+F9 psql input echo must stay disabled; otherwise SQL statements are mixed into the machine-readable row-count artifact.
 Snapshot directory is mode 0700 and every snapshot artifact is mode 0600.
 
 The brief outage is limited to the isolated CNZ app, docreader, and Redis containers.
@@ -224,7 +225,7 @@ if [ "$ollama_present" -eq 1 ]; then [[ "$ollama_image_id" =~ ^sha256:[0-9a-f]{6
 docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$backup/database.dump"
 database_size_bytes="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "select pg_database_size(current_database())"')"
 [[ "$database_size_bytes" =~ ^[0-9]+$ ]]
-docker exec -i cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -At' > "$backup/database-table-counts.txt" <<'SQL'
+docker exec -i cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atq' > "$backup/database-table-counts.txt" <<'SQL'
 SELECT format('SELECT %L, count(*) FROM %I.%I;', schemaname || '.' || tablename, schemaname, tablename)
 FROM pg_tables
 WHERE schemaname = 'public'
