@@ -52,6 +52,39 @@ def test_release_build_has_no_sql_migration_after_138():
     assert "docker-compose.testkb.bootstrap.override.yml" in Path(upgrade.__file__).read_text()
 
 
+def test_backend_bundle_contains_one_hash_verified_oidc_contract(tmp_path, monkeypatch):
+    archive = tmp_path / "upstream.tar.gz"
+    archive.write_bytes(b"synthetic upstream archive")
+    work = tmp_path / "bundle-work"
+    work.mkdir()
+
+    class Result:
+        returncode = 0
+        stdout = ""
+
+    def prepare_source(args, timeout):
+        prepared = Path(args[-1])
+        migrations = prepared / "WeKnora-0.9.1/migrations/versioned"
+        migrations.mkdir(parents=True)
+        (migrations / "138_synthetic.up.sql").write_text("-- synthetic", encoding="utf-8")
+        return Result()
+
+    monkeypatch.setattr(upgrade.base, "run", prepare_source)
+    bundle, _ = upgrade.make_bundle("a" * 40, archive, work)
+
+    import hashlib
+    import tarfile
+
+    with tarfile.open(bundle, "r:gz") as tar:
+        members = tar.getnames()
+        assert members.count("cnz_oidc_contract.py") == 1
+        assert members.count("CNZ_OIDC_CONTRACT_SHA256") == 1
+        contract = tar.extractfile("cnz_oidc_contract.py").read()
+        checksum = tar.extractfile("CNZ_OIDC_CONTRACT_SHA256").read().decode().split()[0]
+    assert contract == (ROOT / "scripts/cnz_oidc_contract.py").read_bytes()
+    assert checksum == hashlib.sha256(contract).hexdigest()
+
+
 def test_validated_staged_release_is_reused_without_retransfer():
     assert 'release_state=ready' in upgrade.PREFLIGHT
     assert 'RELEASE_STATE=%s' in upgrade.PREFLIGHT
