@@ -39,6 +39,7 @@
 - 恢复和 Compose 合同针对性测试：**140 passed**；覆盖自定义 `DockerRootDir`、根目录读取失败/空值/相对路径/不存在路径、`df` 失败/异常输出、Docker/备份/临时目录空间不足、归档非法成员和 Compose 拓扑拒绝。
 - 第二方只读安全复核 `4caa772`：未发现阻断项；确认容量门禁先于恢复资源创建，并确认隔离范围表述已收窄。复核没有连接线上 Docker 或验证宿主机接口连通性。
 - testkb 只读重新渲染（2026-12-02）：正常 CNZ 配置为 6 个服务、2 个 loopback-only 发布端口，注册关闭、OIDC 关闭、profile 为 `cnz-knowledge-admin`；一次性 `bootstrap-app` 无端口、`restart=no`、无固定容器名，注册/OIDC/自助建空间/跨租户访问均关闭且 profile 未设置。只读取 Compose 渲染并输出摘要，没有启动服务或打印环境变量。完整 bootstrap 配置还包含常驻 `app` 定义；升级器实际通过 `run --rm --no-deps bootstrap-app` 仅运行一次性服务。
+- 同日运行态只读检查：CNZ 6/6 容器运行，5 个配置了健康检查的服务均 healthy；frontend 未配置 Docker healthcheck，但从 app 容器访问 `http://frontend/` 返回 HTTP 200。WeKnora app `/health` 返回 HTTP 200；`yunan-persist` 5/5 容器均 healthy。没有重启或修改容器。
 - `git diff --check main...HEAD` 通过。上述均为本地证据；数据库冷恢复、卷导入、合成知识实时检索、服务健康及清理后读回仍须在 testkb 执行并留存终态输出。
 
 ## 恢复事务状态机
