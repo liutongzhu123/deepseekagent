@@ -27,6 +27,7 @@ def valid_config():
                 {"host_ip": "127.0.0.1", "target": 8080, "published": "39301"}],
                 "build": {"args": {"CNZ_DOCKERHUB_MIRROR_ARG": "docker.m.daocloud.io", "GOPROXY_ARG": "https://goproxy.cn"}},
                 "environment": {"DISABLE_REGISTRATION": "true", "OIDC_AUTH_ENABLE": "false",
+                    "OIDC_AUTH_PKCE_ENABLED": "true",
                     "WEKNORA_FEATURE_PROFILE": "cnz-knowledge-admin"}},
             "frontend": {"container_name": "cnz-weknora-frontend", "ports": [
                 {"host_ip": "127.0.0.1", "target": 80, "published": "18082"}],
@@ -203,6 +204,15 @@ def test_f6_compose_rejects_docker_socket_registration_or_oidc():
     config["services"]["app"]["environment"]["DISABLE_REGISTRATION"] = "false"
     with pytest.raises(ValueError, match="F6"):
         deploy.validate_compose(config)
+    # F10: a runtime override must not permit CNZ OIDC to downgrade from PKCE.
+    for value in ("false", None):
+        config = valid_config()
+        if value is None:
+            config["services"]["app"]["environment"].pop("OIDC_AUTH_PKCE_ENABLED")
+        else:
+            config["services"]["app"]["environment"]["OIDC_AUTH_PKCE_ENABLED"] = value
+        with pytest.raises(ValueError, match="PKCE"):
+            deploy.validate_compose(config)
     config = valid_config()
     config["services"]["app"]["environment"].pop("WEKNORA_FEATURE_PROFILE")
     with pytest.raises(ValueError, match="CNZ server feature profile"):

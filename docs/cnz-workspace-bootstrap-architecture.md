@@ -78,7 +78,7 @@
 
 2026-11-30 的空库状态（users=1、tenants=0、knowledge_bases=0）是历史快照，不能再用来描述当前环境。当前栈健康与空间就绪也不等于双 Web 登录、业务权限或知识检索验收通过。
 
-2026-12-03 追加只读核验：CNZ app、docreader、PostgreSQL、Redis、Ollama 均 healthy；frontend 正常运行，内部 API 与页面分别返回 HTTP 200；`yunan-persist` 为 5/5 healthy。活动版本的 `OIDC_AUTH_ENABLE=false`，WeKnora issuer、client、discovery、token、JWKS 与 UserInfo 配置均未设置，所以线上尚未启用 WeKnora OIDC，也未完成双 RP 登录。
+2026-12-03 追加只读核验：CNZ app、docreader、PostgreSQL、Redis、Ollama 均 healthy；frontend 正常运行，内部 API 与页面分别返回 HTTP 200；`yunan-persist` 为 5/5 healthy。活动版本的 `OIDC_AUTH_ENABLE=false`，WeKnora issuer、client、discovery、token、JWKS 与 UserInfo 配置均未设置，所以线上尚未启用 WeKnora OIDC，也未完成双 RP 登录。后续 CNZ Compose 部署/升级现已将 PKCE 固定启用并校验；OIDC 登录仍保持关闭，等待可信 IdP 配置和逐账号身份绑定验收。
 
 同日以官方 v0.9.1 锁定归档加 main 上 10 个补丁重建源码，并与活动 release 比较路径、权限位和文件哈希：两边均为 6,924 项，无缺失或新增，仅 `frontend/src/config/cnzFeatureProfile.ts` 与对应测试文件不同。main 版本开放 Owner 专用的租户 API 集成设置，活动前端仍隐藏该入口。前端升级器的只读远端预检已通过；升级会只替换前端并保留回滚镜像，但实际替换尚未执行，等待对共享 testkb 前端升级的明确批准。
 
