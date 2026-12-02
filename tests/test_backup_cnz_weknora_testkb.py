@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 from pathlib import Path
 
@@ -167,6 +168,17 @@ def test_F8_table_count_sql_is_forwarded_to_the_postgres_container():
     )
     assert "docker exec -i cnz-weknora-postgres" in line
     assert "<<'SQL'" in line
+
+
+def test_F9_table_count_artifact_does_not_echo_sql_input():
+    line = next(
+        line
+        for line in backup.REMOTE_BACKUP.splitlines()
+        if '> "$backup/database-table-counts.txt" <<\'SQL\'' in line
+    )
+    assert 'psql -X -v ON_ERROR_STOP=1' in line
+    assert ' -Atq\'' in line
+    assert not re.search(r"\s-a(?:\s|')", line)
 
 
 @pytest.mark.parametrize(
