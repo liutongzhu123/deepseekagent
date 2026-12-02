@@ -1,10 +1,10 @@
 # 中汽 WeKnora 隔离恢复演练操作手册
 
-> 当前状态（2026-12-02）：备份器、恢复执行器和 Compose 合同已通过 PR #277 合并到 `main`（`3addd1191e1ab8cd600a450e91b12e2589b63327`）；执行器从干净的本地 `main` checkout 经 SSH 运行，不需部署这批工具代码到 testkb。新快照和隔离恢复尚未在 testkb 执行；本文是操作步骤，不代表线上恢复已验收。
+> 当前状态（2026-12-03）：备份器、恢复执行器和 Compose 合同已合并到 `main`；计数输出修复由 PR #282 合入（`f0bb7be318efcbe3437f061274c9428c002ce735`）。执行器从干净的本地 `main` checkout 经 SSH 运行，不需部署工具代码到 testkb。已生成并独立验证快照 `/var/backups/cnz-weknora/20261202T163547Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.CbuBj8`：SHA-256 清单全通过、目录 0700、文件 0600、86 张 public 表计数行格式有效、无 `INCOMPLETE`。备份后 CNZ API/前端均返回 HTTP 200，`yunan-persist` 5/5 healthy。冷恢复尚未执行：等待合成 KB ID、knowledge ID、查询和私密环境中的 `P0_WEKNORA_API_KEY`，并确认该全量快照不含真实客户资料；当前不代表恢复验收通过。
 
 ## 目的与影响范围
 
-从 testkb 上一份经验证的 CNZ-only 备份创建短期隔离副本，验证数据库、文件/Redis/Ollama 卷、应用健康和指定合成知识检索，然后删除本次副本。原 `cnz-weknora` 与 `yunan-persist` 服务不得停止或挂载；禁止使用真实客户资料。
+从 testkb 上一份经验证且已确认只含系统数据与合成资料的 CNZ-only 备份创建短期隔离副本，验证数据库、文件/Redis/Ollama 卷、应用健康和指定合成知识检索，然后删除本次副本。快照包含整个 CNZ 数据库和文件卷；若无法确认快照不含真实客户资料，则不得恢复该快照。原 `cnz-weknora` 与 `yunan-persist` 服务不得停止或挂载；禁止使用真实客户资料。
 
 备份命令会短暂停止 CNZ app、docreader 和 Redis 来冻结写入；PostgreSQL 保持运行。操作窗口内 CNZ 问答与资料写入可能暂不可用。`yunan-persist` 不在停机范围。恢复副本不发布 host port、使用无外部路由的 internal bridge 和独立命名的卷。该 Compose 边界不代表宿主机网络隔离：宿主机桥接地址或其非 loopback 监听端口的可达性尚未动态验证。
 
@@ -18,7 +18,7 @@
 
 ## 生成新备份
 
-必须生成新快照；旧快照若缺数据库逐表计数、运行环境/源码指纹、数据库大小或任一服务镜像 ID，恢复脚本会拒绝继续。
+当前可用快照见本文顶部状态。以后重复演练前仍须生成新快照；旧快照若缺数据库逐表计数、运行环境/源码指纹、数据库大小或任一服务镜像 ID，恢复脚本会拒绝继续。
 
 ```bash
 uv run --python 3.12 python scripts/backup_cnz_weknora_testkb.py --target yunan-101
