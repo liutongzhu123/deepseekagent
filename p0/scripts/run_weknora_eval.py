@@ -16,9 +16,12 @@ Dataset shape (JSON)::
     }
 
 With ``--from-store`` the local published KBs (``standard_store.published_kbs``)
-replace ``kbs``, so the same cases can run against production data.  ``--mode
-auto`` uses WeKnora when configured, otherwise the keyword baseline; the demo
-dataset therefore reproduces without the server.
+replace ``kbs``. Online evaluation requires every selected KB to carry a
+WeKnora knowledge ID (or an explicit ``--knowledge-id`` override) and rejects
+more than 20 IDs, because an unbounded request would search beyond the
+intended evaluation scope. ``--mode auto`` uses WeKnora when configured,
+otherwise the keyword baseline; the demo dataset therefore reproduces without
+the server.
 
 The report records hit rate, refusal accuracy, citation accuracy and latency
 (avg / p95), plus per-case results.  ``--strict`` exits non-zero on any miss, so
@@ -28,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
 import time
@@ -77,7 +81,13 @@ def _citation_matches(
     return False
 
 
-def evaluate(dataset: dict, *, mode: str = "auto", from_store: bool = False) -> dict:
+def evaluate(
+    dataset: dict,
+    *,
+    mode: str = "auto",
+    from_store: bool = False,
+    knowledge_id: str = "",
+) -> dict:
     # F1: explicitly requesting WeKnora without a configured connection must
     # fail before reading a store or issuing cases; never label a local fallback
     # as a WeKnora evaluation.
@@ -91,9 +101,39 @@ def evaluate(dataset: dict, *, mode: str = "auto", from_store: bool = False) -> 
         kbs = standard_store.published_kbs()
     else:
         kbs = dataset.get("kbs") or []
+    knowledge_id = str(knowledge_id or "").strip()
+    if knowledge_id:
+        # The CLI override is for a single operator-confirmed synthetic item.
+        # Copy records so this never mutates a shared store or input dataset.
+        kbs = [
+            {
+                **kb,
+                "weknora": {
+                    **(kb.get("weknora") or {}),
+                    "knowledge_id": knowledge_id,
+                },
+            }
+            for kb in kbs
+        ]
     chosen_mode = mode
     if mode == "auto":
         chosen_mode = "weknora" if weknora.configured() else "keyword"
+    # F4: an online evaluation must never issue an unscoped search. A missing
+    # ID would make WeKnora search the whole KB; fail before evaluating any case.
+    # F5: WeKnora silently omits knowledge_ids when there are more than 20, so
+    # reject oversized scopes instead of accidentally broadening the search.
+    if chosen_mode == "weknora":
+        ids = [
+            str((kb.get("weknora") or {}).get("knowledge_id") or "").strip()
+            for kb in kbs
+        ]
+        if not ids or any(not item for item in ids):
+            raise ValueError(
+                "WeKnora evaluation requires an explicit knowledge_id scope; "
+                "set it on every dataset KB or pass --knowledge-id"
+            )
+        if len(ids) > 20:
+            raise ValueError("WeKnora evaluation supports at most 20 scoped knowledge IDs")
     cases = dataset.get("cases") or []
     if not isinstance(cases, list) or not cases:
         raise ValueError("dataset has no cases")
@@ -250,13 +290,23 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--from-store", action="store_true", help="use locally published KBs instead of dataset.kbs")
     parser.add_argument("--mode", choices=["auto", "weknora", "keyword"], default="auto")
+    parser.add_argument(
+        "--knowledge-id",
+        default=os.getenv("P0_WEKNORA_EVAL_KNOWLEDGE_ID", ""),
+        help="scope all dataset KBs to one synthetic WeKnora knowledge ID (or set P0_WEKNORA_EVAL_KNOWLEDGE_ID)",
+    )
     parser.add_argument("--report", default="", help="write JSON report here")
     parser.add_argument("--markdown", default="", help="write Markdown report here")
     parser.add_argument("--strict", action="store_true", help="exit 1 if any case fails")
     args = parser.parse_args(argv)
     dataset = json.loads(Path(args.dataset).read_text(encoding="utf-8"))
     try:
-        report = evaluate(dataset, mode=args.mode, from_store=args.from_store)
+        report = evaluate(
+            dataset,
+            mode=args.mode,
+            from_store=args.from_store,
+            knowledge_id=args.knowledge_id,
+        )
     except (ValueError, weknora.WeKnoraError, weknora.WeKnoraUnavailable) as exc:
         print(f"评测失败：{exc}", file=sys.stderr)
         return 2

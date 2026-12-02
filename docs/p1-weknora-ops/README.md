@@ -113,6 +113,7 @@ P0 是 WeKnora 业务知识库的唯一写入方；权限映射：
 ```
 
 - `--from-store` 从 `standard_store.published_kbs()` 取已发布 KB，不再使用数据集里的 `kbs`；
+- 在线评测要求所有本地 KB 都有对应的 WeKnora knowledge ID，且最多 20 个；缺失或超限会在任何网络请求前拒绝。若评测仓库内的单条合成样例，可用 `--knowledge-id <合成知识ID>` 覆盖为精确单条范围；不要把没有 ID 的 demo 数据直接发到线上 KB 搜索；
 - 用例字段：`expect=hit|refuse`、`standard_no`、`clause`、`tag=direct|paraphrase|out_of_kb`；
 - 指标：库内命中率、库外拒答率、引用准确率（标准号+条款）、平均/P95 延迟、按标签拆分；
 - `--strict` 任一条失败即退出 1，可用于发布门禁；
