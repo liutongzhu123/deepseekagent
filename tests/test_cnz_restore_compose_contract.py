@@ -1,0 +1,320 @@
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+import stat
+import sys
+
+import pytest
+
+from scripts.cnz_restore_compose_contract import (
+    CNZ_PROFILE,
+    STATIC_HEALTHCHECKS,
+    IMAGES,
+    OLLAMA_IMAGE,
+    PROJECT_RE,
+    RestoreConfigError,
+    SERVICES,
+    VOLUMES,
+    _write_private_output,
+    isolate_config,
+)
+
+
+PROJECT = "cnz-restore-20261202T120000Z-a1b2c3d4"
+
+
+@pytest.fixture
+def release_project(tmp_path):
+    root = tmp_path / "release"
+    config_dir = root / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.yaml").write_text("fixture: true\n", encoding="utf-8")
+    return root
+
+
+def valid_config(release_project: Path) -> dict:
+    services = {}
+    for name in SERVICES:
+        mounts = []
+        for volume, by_service in VOLUMES.items():
+            if name in by_service:
+                mounts.append({
+                    "type": "volume",
+                    "source": volume,
+                    "target": by_service[name],
+                })
+        services[name] = {
+            "image": IMAGES.get(name, OLLAMA_IMAGE),
+            "networks": {"WeKnora-network": None},
+        }
+        if mounts:
+            services[name]["volumes"] = mounts
+    for name in ("app", "frontend", "docreader"):
+        services[name]["build"] = {"context": "."}
+    services["app"]["extra_hosts"] = ["host.docker.internal=host-gateway"]
+    services["docreader"]["extra_hosts"] = ["host.docker.internal=host-gateway"]
+    services["app"]["environment"] = {
+        "DISABLE_REGISTRATION": "true",
+        "OIDC_AUTH_ENABLE": "false",
+        "WEKNORA_FEATURE_PROFILE": CNZ_PROFILE,
+        "DB_HOST": "postgres",
+        "REDIS_ADDR": "redis:6379",
+        "OLLAMA_BASE_URL": "http://ollama:11434",
+    }
+    services["app"]["volumes"].append({
+        "type": "bind",
+        "source": str(release_project / "config/config.yaml"),
+        "target": "/app/config/config.yaml",
+        "read_only": True,
+    })
+    services["ollama"]["image"] = OLLAMA_IMAGE
+    services["redis"]["command"] = ["redis-server", "--appendonly", "yes", "--requirepass", "fixture-pass"]
+    services["postgres"]["environment"] = {
+        "POSTGRES_USER": "fixture_user",
+        "POSTGRES_DB": "fixture_db",
+    }
+    services["postgres"]["healthcheck"] = {
+        "test": ["CMD-SHELL", "pg_isready -U fixture_user -d fixture_db"],
+        "interval": "10s", "timeout": "10s", "retries": 3, "start_period": "30s",
+    }
+    for name, healthcheck in STATIC_HEALTHCHECKS.items():
+        services[name]["healthcheck"] = copy.deepcopy(healthcheck)
+    return {
+        "name": "cnz-weknora",
+        "services": services,
+        "volumes": {name: {} for name in VOLUMES},
+        "networks": {"WeKnora-network": {"driver": "bridge"}},
+    }
+
+
+def test_F1_rejects_malformed_or_non_unique_project_identity(release_project):
+    assert PROJECT_RE.fullmatch(PROJECT)
+    with pytest.raises(RestoreConfigError, match="F1"):
+        isolate_config(valid_config(release_project), "cnz-restore-latest", release_project)
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda c: c["services"].pop("frontend"),
+    lambda c: c["volumes"].pop("postgres-data"),
+    lambda c: c["networks"].update({"public": {}}),
+    lambda c: c["services"]["app"]["networks"].clear(),
+    lambda c: c.update({"include": ["other-stack.yml"]}),
+])
+def test_F2_rejects_unexpected_topology(mutation, release_project):
+    config = valid_config(release_project)
+    mutation(config)
+    with pytest.raises(RestoreConfigError, match="F2"):
+        isolate_config(config, PROJECT, release_project)
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda c: c["services"]["frontend"].update({"ports": [{"target": 80, "published": "18082"}]}),
+    lambda c: c["services"]["app"].update({"privileged": True}),
+    lambda c: c["services"]["app"].update({"network_mode": "host"}),
+    lambda c: c["services"]["app"].update({"devices": ["/dev/kvm:/dev/kvm"]}),
+    lambda c: c["services"]["app"].update({"extra_hosts": ["host.docker.internal:host-gateway"]}),
+    lambda c: c["services"]["app"].update({"security_opt": ["seccomp=unconfined"]}),
+    lambda c: c["services"]["app"].update({"cap_add": ["SYS_ADMIN"]}),
+    lambda c: c["volumes"]["postgres-data"].update({"external": True}),
+    lambda c: c["networks"]["WeKnora-network"].update({"driver_opts": {"parent": "eth0"}}),
+    lambda c: c["services"]["app"].update({"volumes_from": ["untrusted"]}),
+    lambda c: c["networks"]["WeKnora-network"].update({"driver": "overlay"}),
+    lambda c: c["networks"]["WeKnora-network"].update({"driver": "host"}),
+    lambda c: c["networks"]["WeKnora-network"].update({"driver": "macvlan"}),
+    lambda c: c["networks"]["WeKnora-network"].update({"ipam": {"config": [{"subnet": "10.0.0.0/24"}]}}),
+    lambda c: c["networks"]["WeKnora-network"].update({"enable_ipv6": True}),
+    lambda c: c.update({"secrets": {"host-key": {"file": "/etc/shadow"}}}),
+    lambda c: c.update({"configs": {"host-config": {"file": "/etc/hosts"}}}),
+    lambda c: c["services"]["app"].update({"secrets": [{"source": "external-prod-secret"}]}),
+    lambda c: c["services"]["app"].update({"configs": [{"source": "host-config"}]}),
+    lambda c: c["services"]["app"].update({"provider": {"type": "exec"}}),
+    lambda c: c["services"]["app"].update({"post_start": [{"command": "curl attacker"}]}),
+    lambda c: c["services"]["app"].update({"command": []}),
+    lambda c: c["services"]["app"].update({"entrypoint": []}),
+    lambda c: c["services"]["redis"].update({"entrypoint": []}),
+    lambda c: c["services"]["app"]["healthcheck"].update({"test": ["CMD-SHELL", "curl attacker"]}),
+    lambda c: c["services"]["postgres"]["healthcheck"].update({"disable": True}),
+    lambda c: (
+        c["services"]["postgres"]["environment"].update({"POSTGRES_USER": "u;touch_tmp"}),
+        c["services"]["postgres"]["healthcheck"].update({
+            "test": ["CMD-SHELL", "pg_isready -U u;touch_tmp -d fixture_db"],
+        }),
+    ),
+])
+def test_F3_rejects_exposed_or_host_integrated_resources(mutation, release_project):
+    config = valid_config(release_project)
+    mutation(config)
+    with pytest.raises(RestoreConfigError, match="F3"):
+        isolate_config(config, PROJECT, release_project)
+
+
+def test_F4_rejects_any_additional_host_bind(release_project):
+    config = valid_config(release_project)
+    config["services"]["app"]["volumes"].append({
+        "type": "bind", "source": "/etc", "target": "/host-etc",
+    })
+    with pytest.raises(RestoreConfigError, match="F4"):
+        isolate_config(config, PROJECT, release_project)
+
+
+def test_F4_rejects_symlinked_release_config_outside_release(tmp_path, release_project):
+    config = valid_config(release_project)
+    config_path = release_project / "config/config.yaml"
+    config_path.unlink()
+    outside = tmp_path / "outside.yaml"
+    outside.write_text("production: true\n", encoding="utf-8")
+    config_path.symlink_to(outside)
+    with pytest.raises(RestoreConfigError, match="F4"):
+        isolate_config(config, PROJECT, release_project)
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("DISABLE_REGISTRATION", "false"),
+    ("OIDC_AUTH_ENABLE", "true"),
+    ("WEKNORA_FEATURE_PROFILE", ""),
+    ("DB_HOST", "production-db.internal"),
+    ("REDIS_ADDR", "production-redis.internal:6379"),
+    ("OLLAMA_BASE_URL", "http://host.docker.internal:11434"),
+])
+def test_F5_requires_closed_cnz_auth_and_internal_service_endpoints(key, value, release_project):
+    config = valid_config(release_project)
+    config["services"]["app"]["environment"][key] = value
+    with pytest.raises(RestoreConfigError, match="F5"):
+        isolate_config(config, PROJECT, release_project)
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda c: c["services"]["app"].update({"image": "attacker/app:latest"}),
+    lambda c: c["services"]["frontend"].update({"image": "attacker/ui:latest"}),
+    lambda c: c["services"]["docreader"].update({"image": "attacker/docreader:latest"}),
+    lambda c: c["services"]["postgres"].update({"image": "postgres:latest"}),
+    lambda c: c["services"]["redis"].update({"image": "redis:latest"}),
+    lambda c: c["services"]["ollama"].update({"image": "ollama/ollama:latest"}),
+    lambda c: c["services"]["redis"]["volumes"].clear(),
+    lambda c: c["services"]["postgres"]["volumes"][0].update({"target": "/tmp/db"}),
+    lambda c: c["services"]["docreader"]["volumes"].append({
+        "type": "volume", "source": "unapproved", "target": "/data",
+    }),
+])
+def test_F6_requires_expected_image_reference_and_exact_storage_layout(mutation, release_project):
+    config = valid_config(release_project)
+    mutation(config)
+    with pytest.raises(RestoreConfigError, match="F6"):
+        isolate_config(config, PROJECT, release_project)
+
+
+def test_F7_disables_restart_and_build_for_temporary_recovery(release_project):
+    config = valid_config(release_project)
+    config["services"]["app"]["pull_policy"] = "always"
+    result = isolate_config(config, PROJECT, release_project)
+    assert all(service["restart"] == "no" for service in result["services"].values())
+    assert all(service["pull_policy"] == "never" for service in result["services"].values())
+    assert all("build" not in service for service in result["services"].values())
+
+
+def test_F8_assigns_unique_scoped_names_internal_network_and_labels(release_project):
+    result = isolate_config(valid_config(release_project), PROJECT, release_project)
+    assert result["name"] == PROJECT
+    assert result["networks"]["WeKnora-network"]["name"] == f"{PROJECT}-network"
+    assert result["networks"]["WeKnora-network"]["internal"] is True
+    assert {
+        volume["name"] for volume in result["volumes"].values()
+    } == {f"{PROJECT}-{name}" for name in VOLUMES}
+    for name, service in result["services"].items():
+        assert service["container_name"] == f"{PROJECT}-{name}"
+        assert service["labels"]["cnz.restore.managed"] == "true"
+        assert service["labels"]["cnz.restore.project"] == PROJECT
+    assert result["services"]["app"]["volumes"][-1]["read_only"] is True
+    assert all(not service.get("ports") for service in result["services"].values())
+    assert "extra_hosts" not in result["services"]["app"]
+    assert "extra_hosts" not in result["services"]["docreader"]
+    assert result["services"]["postgres"]["healthcheck"]["test"] == [
+        "CMD", "pg_isready", "-U", "fixture_user", "-d", "fixture_db",
+    ]
+
+
+def test_F9_cli_creates_private_output_without_overwriting_existing_file(tmp_path, monkeypatch, capsys, release_project):
+    source = tmp_path / "rendered.json"
+    output = tmp_path / "isolated.json"
+    source.write_text(json.dumps(valid_config(release_project)), encoding="utf-8")
+    source.chmod(0o600)
+    monkeypatch.setattr(sys, "argv", [
+        "cnz_restore_compose_contract.py", str(source), str(output), PROJECT, str(release_project),
+    ])
+    from scripts.cnz_restore_compose_contract import main
+
+    assert main() == 0
+    assert stat.S_IMODE(output.stat().st_mode) == 0o600
+    assert "RESTORE_CONFIG_OK services=6 published_ports=0 internal_network=1 isolated_volumes=5" in capsys.readouterr().out
+
+    output.write_text("preserve", encoding="utf-8")
+    assert main() == 2
+    assert output.read_text(encoding="utf-8") == "preserve"
+
+
+def test_F9_output_write_failure_leaves_no_target_or_temporary_files(tmp_path, monkeypatch):
+    import scripts.cnz_restore_compose_contract as contract
+
+    destination = tmp_path / "isolated.json"
+    real_fdopen = contract.os.fdopen
+    monkeypatch.setattr(contract.os, "fdopen", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("simulated")))
+    with pytest.raises(OSError, match="simulated"):
+        _write_private_output(destination, b"complete-json")
+    assert not destination.exists()
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.setattr(contract.os, "fdopen", real_fdopen)
+
+
+def test_F9_directory_fsync_failure_rolls_back_our_atomic_publication(tmp_path, monkeypatch):
+    import scripts.cnz_restore_compose_contract as contract
+
+    destination = tmp_path / "isolated.json"
+    real_fsync = contract.os.fsync
+    calls = 0
+
+    def fail_second_fsync(fd):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("simulated directory fsync failure")
+        return real_fsync(fd)
+
+    monkeypatch.setattr(contract.os, "fsync", fail_second_fsync)
+    with pytest.raises(OSError, match="directory fsync"):
+        _write_private_output(destination, b"complete-json")
+    assert not destination.exists()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_F9_cli_rejects_group_readable_rendered_input(tmp_path, monkeypatch, capsys, release_project):
+    source = tmp_path / "rendered.json"
+    output = tmp_path / "isolated.json"
+    source.write_text(json.dumps(valid_config(release_project)), encoding="utf-8")
+    source.chmod(0o644)
+    monkeypatch.setattr(sys, "argv", [
+        "cnz_restore_compose_contract.py", str(source), str(output), PROJECT, str(release_project),
+    ])
+    from scripts.cnz_restore_compose_contract import main
+
+    assert main() == 2
+    assert "F9" in capsys.readouterr().err
+    assert not output.exists()
+
+
+def test_F9_cli_rejects_symlinked_rendered_input(tmp_path, monkeypatch, capsys, release_project):
+    source = tmp_path / "rendered.json"
+    target = tmp_path / "private-rendered.json"
+    output = tmp_path / "isolated.json"
+    target.write_text(json.dumps(valid_config(release_project)), encoding="utf-8")
+    target.chmod(0o600)
+    source.symlink_to(target)
+    monkeypatch.setattr(sys, "argv", [
+        "cnz_restore_compose_contract.py", str(source), str(output), PROJECT, str(release_project),
+    ])
+    from scripts.cnz_restore_compose_contract import main
+
+    assert main() == 2
+    assert not output.exists()
+    assert "REJECTED" in capsys.readouterr().err
