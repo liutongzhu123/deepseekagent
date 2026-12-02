@@ -328,7 +328,13 @@ def verify_runtime_images(docker_executable: str = "docker", runner=subprocess.r
         container = SOURCE_CONTAINERS[service]
         try:
             inspect = runner(
-                [docker_executable, "inspect", "--format", "{{.Config.Image}}|{{.Image}}", container],
+                [
+                    docker_executable,
+                    "inspect",
+                    "--format",
+                    '{{.Config.Image}}|{{.Image}}|{{.State.Running}}|{{index .Config.Labels "com.docker.compose.project"}}',
+                    container,
+                ],
                 capture_output=True, text=True, check=False, timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -336,7 +342,13 @@ def verify_runtime_images(docker_executable: str = "docker", runner=subprocess.r
         if inspect.returncode != 0:
             raise RestoreConfigError(f"F10: cannot inspect active CNZ image: {service}")
         parts = inspect.stdout.strip().split("|")
-        if len(parts) != 2 or parts[0] != expected_ref or not IMAGE_ID_RE.fullmatch(parts[1]):
+        if (
+            len(parts) != 4
+            or parts[0] != expected_ref
+            or not IMAGE_ID_RE.fullmatch(parts[1])
+            or parts[2] != "true"
+            or parts[3] != "cnz-weknora"
+        ):
             raise RestoreConfigError(f"F10: active CNZ container image reference/ID mismatch: {service}")
         try:
             cached = runner(

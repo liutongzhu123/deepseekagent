@@ -338,7 +338,7 @@ def test_F10_binds_cached_image_ids_to_active_cnz_containers():
     def runner(args, **_kwargs):
         if args[1] == "inspect" and args[2] == "--format":
             service = source_by_container[args[-1]]
-            output = f"{expected_refs[service]}|{expected_ids[service]}\n"
+            output = f"{expected_refs[service]}|{expected_ids[service]}|true|cnz-weknora\n"
         else:
             service = next(name for name, ref in expected_refs.items() if ref == args[-1])
             output = f"{expected_ids[service]}\n"
@@ -352,7 +352,10 @@ def test_F10_rejects_missing_image_id_manifest(release_project):
         isolate_config(valid_config(release_project), PROJECT, release_project, {})
 
 
-@pytest.mark.parametrize("failure", ["container_ref", "container_id", "cached_id", "inspect_failed", "exec_error", "timeout"])
+@pytest.mark.parametrize("failure", [
+    "container_ref", "container_id", "cached_id", "inspect_failed", "exec_error",
+    "timeout", "not_running", "wrong_project", "cache_inspect_failed",
+])
 def test_F10_rejects_missing_or_mismatched_runtime_image_identity(failure):
     expected_refs = {**IMAGES, "ollama": OLLAMA_IMAGE}
     expected_ids = image_ids()
@@ -369,9 +372,13 @@ def test_F10_rejects_missing_or_mismatched_runtime_image_identity(failure):
                 return type("Result", (), {"returncode": 1, "stdout": ""})()
             reference = "wrong/app:latest" if failure == "container_ref" and service == "app" else expected_refs[service]
             image_id = "invalid" if failure == "container_id" and service == "app" else expected_ids[service]
-            output = f"{reference}|{image_id}\n"
+            running = "false" if failure == "not_running" and service == "app" else "true"
+            compose_project = "other-stack" if failure == "wrong_project" and service == "app" else "cnz-weknora"
+            output = f"{reference}|{image_id}|{running}|{compose_project}\n"
         else:
             service = next(name for name, ref in expected_refs.items() if ref == args[-1])
+            if failure == "cache_inspect_failed" and service == "app":
+                return type("Result", (), {"returncode": 1, "stdout": ""})()
             image_id = f"sha256:{'f' * 64}" if failure == "cached_id" and service == "app" else expected_ids[service]
             output = f"{image_id}\n"
         return type("Result", (), {"returncode": 0, "stdout": output})()
