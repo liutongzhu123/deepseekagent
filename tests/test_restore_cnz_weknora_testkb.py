@@ -59,6 +59,32 @@ def test_F2_missing_api_key_refuses_before_remote(monkeypatch):
     assert calls == []
 
 
+def test_F3_backup_and_restore_source_fingerprints_match_on_files_modes_and_symlinks(tmp_path):
+    from scripts import backup_cnz_weknora_testkb as backup
+
+    tree = tmp_path / "release"
+    (tree / "config").mkdir(parents=True)
+    (tree / "config").chmod(0o750)
+    (tree / "config" / "settings.yaml").write_text("mode: fixture\n", encoding="utf-8")
+    (tree / "config" / "settings.yaml").chmod(0o640)
+    (tree / ".env").write_text("secret=excluded\n", encoding="utf-8")
+    (tree / "link-to-config").symlink_to("config/settings.yaml")
+    scripts = []
+    for source in (backup.REMOTE_BACKUP, restore.REMOTE_RESTORE):
+        start = source.index("fingerprint_source() {")
+        end = source.index("\n}", start) + 2
+        scripts.append(source[start:end])
+    fingerprints = []
+    for function in scripts:
+        result = subprocess.run(
+            ["bash", "-c", f"{function}\nfingerprint_source \"$1\"", "fingerprint", str(tree)],
+            capture_output=True, text=True,
+        )
+        assert result.returncode == 0, result.stderr
+        fingerprints.append(result.stdout.strip())
+    assert fingerprints[0] == fingerprints[1]
+
+
 @pytest.mark.parametrize("failure", ["error", "cleanup", "persist"])
 def test_F8_F9_remote_failures_are_sanitized(monkeypatch, failure):
     monkeypatch.setenv("P0_WEKNORA_API_KEY", "do-not-leak-this-api-key")
@@ -136,8 +162,15 @@ def test_F2_deploy_lock_gate_refuses_concurrent_restore(tmp_path, hold_lock, exp
         assert "F2_DEPLOY_LOCKED" in result.stdout
 
 
-@pytest.mark.parametrize(("bad_label", "expected"), [("", 0), ("wrong-project", 1)])
-def test_F9_fingerprint_requires_named_persistence_containers_to_match_project_labels(tmp_path, bad_label, expected):
+@pytest.mark.parametrize(("project_label", "running", "health", "expected"), [
+    ("yunan-persist", "true", "healthy", 0),
+    ("wrong-project", "true", "healthy", 1),
+    ("yunan-persist", "false", "healthy", 1),
+    ("yunan-persist", "true", "unhealthy", 1),
+])
+def test_F9_fingerprint_requires_named_persistence_containers_to_match_project_and_health(
+    tmp_path, project_label, running, health, expected
+):
     script = restore.REMOTE_RESTORE
     start = script.index("project_fingerprint() {")
     end = script.index("\nrestore_resources_absent() {", start)
@@ -148,9 +181,9 @@ docker() {{
   case "$*" in
     *"ps -q --filter label=com.docker.compose.project=yunan-persist"*)
       for name in yunan-persist-app-1 yunan-persist-frontend-1 yunan-persist-docreader-1 yunan-persist-postgres-1 yunan-persist-redis-1; do printf 'id-%s\\n' "$name"; done ;;
-    *"com.docker.compose.project"*) printf '%s\\n' "{bad_label or 'yunan-persist'}" ;;
-    *"{{.State.Running}}"*) printf 'true\\n' ;;
-    *"{{.State.Health.Status}}"*) printf 'healthy\\n' ;;
+    *"com.docker.compose.project"*) printf '%s\\n' "{project_label}" ;;
+    *"{{.State.Running}}"*) printf '%s\\n' "{running}" ;;
+    *"{{.State.Health.Status}}"*) printf '%s\\n' "{health}" ;;
     *"{{.Name}}|{{.Id}}"*) name="${{@: -1}}"; printf '/%s|id-%s|running|healthy|\\n' "$name" "$name" ;;
     *"{{.Id}}"*) printf 'id-%s\\n' "${{@: -1}}" ;;
     *"{{range .Mounts}}"*) printf '\\n' ;;
