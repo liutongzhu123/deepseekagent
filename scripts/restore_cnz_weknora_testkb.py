@@ -259,7 +259,10 @@ PY
 dump_bytes="$(stat -c %s "$backup/database.dump")"
 database_size_bytes="$(awk -F= '$1=="database_size_bytes" {print $2}' "$backup/METADATA.txt")"
 [[ "$database_size_bytes" =~ ^[0-9]+$ ]]
-docker_root="$(docker info --format '{{.DockerRootDir}}')"
+if ! docker_root="$(docker info --format '{{.DockerRootDir}}')"; then
+  printf 'F5_DOCKER_ROOT_INVALID\n'
+  exit 50
+fi
 [[ -n "$docker_root" && "$docker_root" = /* && -d "$docker_root" ]] || { printf 'F5_DOCKER_ROOT_INVALID\n'; exit 50; }
 docker_root_available_kib="$(df -Pk "$docker_root" | awk 'NR==2 {print $4}')"
 backup_available_kib="$(df -Pk "$backup" | awk 'NR==2 {print $4}')"

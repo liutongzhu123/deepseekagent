@@ -312,7 +312,7 @@ def test_F5_disk_gate_uses_arbitrary_precision_and_checks_all_filesystems(expand
 
 def test_F5_uses_configured_docker_root_and_refuses_discovery_failure(tmp_path):
     script = restore.REMOTE_RESTORE
-    start = script.index('docker_root="$(docker info --format')
+    start = script.index('if ! docker_root="$(docker info --format')
     end = script.index('\nphase=render_compose', start)
     preflight = script[start:end]
     bin_dir = tmp_path / "bin"
@@ -321,13 +321,17 @@ def test_F5_uses_configured_docker_root_and_refuses_discovery_failure(tmp_path):
     docker_root.mkdir()
     docker = bin_dir / "docker"
     docker.write_text(
-        '#!/bin/sh\n[ "$1" = info ] || exit 9\n[ "${DOCKER_FAIL:-0}" = 0 ] || exit 8\nprintf "%s\\n" "${DOCKER_ROOT:-/mnt/custom-docker}"\n',
+        '#!/bin/sh\n[ "$1" = info ] || exit 9\n[ "${DOCKER_FAIL:-0}" = 0 ] || exit 8\n'
+        'if [ "${DOCKER_EMPTY:-0}" = 1 ]; then printf "\\n"; else printf "%s\\n" "${DOCKER_ROOT:-/mnt/custom-docker}"; fi\n',
         encoding="utf-8",
     )
     docker.chmod(0o755)
     df = bin_dir / "df"
     df.write_text(
-        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$DF_CALLS"\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nmock 99999999 1 99999998 1% /mock\\n"\n',
+        '#!/bin/sh\n[ "${DF_FAIL:-0}" = 0 ] || exit 8\n'
+        '[ "${DF_BAD:-0}" = 0 ] || { printf "bad output\\n"; exit 0; }\n'
+        'printf "%s\\n" "$*" >> "$DF_CALLS"\n'
+        'printf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nmock 99999999 1 99999998 1%% /mock\\n"\n',
         encoding="utf-8",
     )
     df.chmod(0o755)
@@ -337,7 +341,7 @@ def test_F5_uses_configured_docker_root_and_refuses_discovery_failure(tmp_path):
         "DF_CALLS": str(tmp_path / "df-calls"),
         "DOCKER_ROOT": str(docker_root),
     }
-    wrapper = 'backup="$1"; temp_dir="$2"; expanded_bytes=1; database_size_bytes=1; dump_bytes=1\n' + preflight
+    wrapper = 'set -Eeuo pipefail\nbackup="$1"; temp_dir="$2"; expanded_bytes=1; database_size_bytes=1; dump_bytes=1\n' + preflight
     result = subprocess.run(["bash", "-c", wrapper, "disk", str(tmp_path), str(tmp_path)], env=env, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert str(docker_root) in (tmp_path / "df-calls").read_text(encoding="utf-8")
@@ -347,6 +351,22 @@ def test_F5_uses_configured_docker_root_and_refuses_discovery_failure(tmp_path):
     )
     assert failed.returncode == 50
     assert "F5_DOCKER_ROOT_INVALID" in failed.stdout
+    for invalid_root in ("", "relative-root", str(tmp_path / "missing-root")):
+        invalid = subprocess.run(
+            ["bash", "-c", wrapper, "disk", str(tmp_path), str(tmp_path)],
+            env={**env, "DOCKER_ROOT": invalid_root, "DOCKER_EMPTY": "1" if invalid_root == "" else "0"},
+            capture_output=True, text=True,
+        )
+        assert invalid.returncode == 50
+        assert "F5_DOCKER_ROOT_INVALID" in invalid.stdout
+    for df_env, expected_error in (({"DF_FAIL": "1"}, ""), ({"DF_BAD": "1"}, "F5_DISK_SPACE_INVALID")):
+        invalid_df = subprocess.run(
+            ["bash", "-c", wrapper, "disk", str(tmp_path), str(tmp_path)],
+            env={**env, **df_env}, capture_output=True, text=True,
+        )
+        assert invalid_df.returncode != 0
+        if expected_error:
+            assert expected_error in invalid_df.stderr
 
 
 def test_F6_created_image_identity_is_checked_before_starting_any_service():
