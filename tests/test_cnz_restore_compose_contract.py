@@ -66,6 +66,7 @@ def valid_config(release_project: Path) -> dict:
     services["app"]["environment"] = {
         "DISABLE_REGISTRATION": "true",
         "OIDC_AUTH_ENABLE": "false",
+        "OIDC_AUTH_PKCE_ENABLED": "true",
         "WEKNORA_FEATURE_PROFILE": CNZ_PROFILE,
         "DB_HOST": "postgres",
         "REDIS_ADDR": "redis:6379",
@@ -181,6 +182,8 @@ def test_F4_rejects_symlinked_release_config_outside_release(tmp_path, release_p
 @pytest.mark.parametrize(("key", "value"), [
     ("DISABLE_REGISTRATION", "false"),
     ("OIDC_AUTH_ENABLE", "true"),
+    ("OIDC_AUTH_PKCE_ENABLED", "false"),
+    ("OIDC_AUTH_PKCE_ENABLED", None),
     ("WEKNORA_FEATURE_PROFILE", ""),
     ("DB_HOST", "production-db.internal"),
     ("REDIS_ADDR", "production-redis.internal:6379"),

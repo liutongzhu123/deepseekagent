@@ -66,13 +66,16 @@ def test_frontend_compose_contract_rejects_driver_opts_to_host_data(tmp_path):
         "ports":[],
         "volumes":[{"type":"volume","source":"ollama-data","target":"/root/.ollama"}],
     })
-    services["app"].update({"environment":{"DISABLE_REGISTRATION":"true","OIDC_AUTH_ENABLE":"false"},"ports":[{"host_ip":"127.0.0.1","target":8080,"published":"39301"}]})
+    services["app"].update({"environment":{"DISABLE_REGISTRATION":"true","OIDC_AUTH_ENABLE":"false","OIDC_AUTH_PKCE_ENABLED":"true"},"ports":[{"host_ip":"127.0.0.1","target":8080,"published":"39301"}]})
     services["frontend"]["ports"]=[{"host_ip":"127.0.0.1","target":80,"published":"18082"}]
     volumes={key:{"driver":"local"} for key in ("data-files","docreader-tmp","postgres-data","redis-data","ollama-data")}
     config={"services":services,"volumes":volumes}
     def validate(value):
-        return subprocess.run([sys.executable,"-c",validator],input=json.dumps(value).encode(),capture_output=True)
+        return subprocess.run([sys.executable,"-c",validator,"true"],input=json.dumps(value).encode(),capture_output=True)
     assert validate(config).returncode == 0
+    pkce_disabled=json.loads(json.dumps(config))
+    pkce_disabled["services"]["app"]["environment"]["OIDC_AUTH_PKCE_ENABLED"]="false"
+    assert validate(pkce_disabled).returncode != 0
     malicious=json.loads(json.dumps(config))
     malicious["volumes"]["data-files"]["driver_opts"]={"type":"none","o":"bind","device":"/srv/yunan-persist/data-files"}
     assert validate(malicious).returncode != 0

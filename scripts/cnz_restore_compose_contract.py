@@ -157,6 +157,7 @@ def isolate_config(raw: dict, project: str, release_project: Path, verified_imag
     if (
         str(app_env.get("DISABLE_REGISTRATION", "")).lower() != "true"
         or str(app_env.get("OIDC_AUTH_ENABLE", "")).lower() != "false"
+        or app_env.get("OIDC_AUTH_PKCE_ENABLED") != "true"
         or app_env.get("WEKNORA_FEATURE_PROFILE") != CNZ_PROFILE
         or any(app_env.get(key) != value for key, value in APP_SERVICE_ENDPOINTS.items())
     ):

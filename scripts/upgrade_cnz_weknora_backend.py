@@ -259,7 +259,7 @@ compose_new() { docker compose -p cnz-weknora --project-directory "$new_project"
 compose_old() { docker compose -p cnz-weknora --project-directory "$old_project" --env-file "$old_project/.env" -f "$old_project/docker-compose.yml" -f "$active_release/docker-compose.testkb.override.yml" "$@"; }
 compose_bootstrap_new() { docker compose -p cnz-weknora --project-directory "$new_project" --env-file "$new_project/.env" -f "$new_project/docker-compose.yml" -f "$new_release/docker-compose.testkb.override.yml" -f "$new_release/docker-compose.testkb.bootstrap.override.yml" "$@"; }
 check_compose() {
- project_config="$1"; expected_profile="$2"; shift 2
+ project_config="$1"; expected_profile="$2"; expected_pkce="$3"; shift 3
  "$@" config --format json | python3 -c '
 import json, os, sys
 c=json.load(sys.stdin); s=c["services"]
@@ -287,10 +287,12 @@ expected={("volume","data-files","/data/files",False),("volume","docreader-tmp",
 assert app_mounts==expected,(app_mounts,expected)
 assert s["app"]["environment"]["DISABLE_REGISTRATION"]=="true"
 assert s["app"]["environment"]["OIDC_AUTH_ENABLE"]=="false"
+if sys.argv[3] != "any":
+    assert s["app"]["environment"].get("OIDC_AUTH_PKCE_ENABLED")==sys.argv[3]
 assert s["app"]["environment"].get("WEKNORA_FEATURE_PROFILE","")==sys.argv[2]
 assert any(p.get("host_ip")=="127.0.0.1" and p.get("target")==80 and p.get("published")=="18082" for p in s["frontend"].get("ports",[]))
 assert any(p.get("host_ip")=="127.0.0.1" and p.get("target")==8080 and p.get("published")=="39301" for p in s["app"].get("ports",[]))
- ' "$project_config" "$expected_profile"
+ ' "$project_config" "$expected_profile" "$expected_pkce"
 }
 wait_app() {
  expected="$1"; expected_profile="$2"; ready=0
@@ -317,8 +319,8 @@ schema_before="$(docker exec cnz-weknora-postgres sh -c 'PGPASSWORD="$POSTGRES_P
 test "$schema_before" = 138\|f && grep -Fxq "database_schema=$schema_before" "$backup/METADATA.txt"
 test "$(fingerprint_source "$new_project")" = "$fingerprint"
 test "$(sha256sum "$new_release/docker-compose.testkb.bootstrap.override.yml" | cut -d' ' -f1)" = "$(cat "$new_release/BOOTSTRAP_OVERRIDE_SHA256")"
-check_compose "$new_project/config/config.yaml" cnz-knowledge-admin compose_new
-check_compose "$old_project/config/config.yaml" "$runtime_profile" compose_old
+check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true compose_new
+check_compose "$old_project/config/config.yaml" "$runtime_profile" any compose_old
 
 if docker image inspect "$rollback_tag" >/dev/null 2>&1; then
  test "$(docker image inspect -f '{{.Id}}' "$rollback_tag")" = "$old_image"
@@ -348,7 +350,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap rollback EXIT
-check_compose "$new_project/config/config.yaml" cnz-knowledge-admin compose_new
+check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true compose_new
 if [[ "$workspace_state" = bootstrap_required || "$workspace_state" = bootstrap_resume_required ]]; then
  compose_bootstrap_new config --format json | python3 -c 'import json,sys; c=json.load(sys.stdin); s=c["services"]["bootstrap-app"]; e=s["environment"]; assert s.get("container_name") is None and s["restart"]=="no" and s.get("ports",[])==[]; assert e["DISABLE_REGISTRATION"]=="true" and e["OIDC_AUTH_ENABLE"]=="false"; assert e["WEKNORA_TENANT_SELF_SERVICE_CREATION_ENABLED"]=="false" and e["WEKNORA_TENANT_ENABLE_CROSS_TENANT_ACCESS"]=="false" and e["WEKNORA_AUTH_DEFAULT_TENANT_MODE"]=="tenantless"; assert e.get("WEKNORA_FEATURE_PROFILE","")==""; assert set(s.get("networks",{}))=={"WeKnora-network"}'
  compose_bootstrap_new config --format json | python3 -c 'import json,sys; s=json.load(sys.stdin)["services"]["bootstrap-app"]; assert s["environment"]["OLLAMA_BASE_URL"]=="http://ollama:11434"'

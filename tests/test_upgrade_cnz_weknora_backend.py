@@ -198,8 +198,8 @@ def test_old_app_compose_uses_active_overlay_for_current_ollama_service():
     assert '"$old_project/docker-compose.yml"' in compose_old
     assert '"$active_release/docker-compose.testkb.override.yml"' in compose_old
     assert '"$old_release/docker-compose.testkb.override.yml"' not in compose_old
-    assert 'check_compose "$old_project/config/config.yaml" "$runtime_profile" compose_old' in script
-    assert 'check_compose "$new_project/config/config.yaml" cnz-knowledge-admin compose_new' in script
+    assert 'check_compose "$old_project/config/config.yaml" "$runtime_profile" any compose_old' in script
+    assert 'check_compose "$new_project/config/config.yaml" cnz-knowledge-admin true compose_new' in script
     assert 'assert s["app"]["environment"].get("WEKNORA_FEATURE_PROFILE","")==sys.argv[2]' in script
     assert 'BACKEND_RUNTIME_PROFILE_UNKNOWN' in script
 
@@ -256,7 +256,7 @@ def test_compose_contract_rejects_extra_mounts_and_networks(tmp_path):
         "volumes":[{"type":"volume","source":"ollama-data","target":"/root/.ollama"}],
     })
     services["app"].update({
-        "environment":{"DISABLE_REGISTRATION":"true","OIDC_AUTH_ENABLE":"false","WEKNORA_FEATURE_PROFILE":"cnz-knowledge-admin"},
+        "environment":{"DISABLE_REGISTRATION":"true","OIDC_AUTH_ENABLE":"false","OIDC_AUTH_PKCE_ENABLED":"true","WEKNORA_FEATURE_PROFILE":"cnz-knowledge-admin"},
         "ports":[{"host_ip":"127.0.0.1","target":8080,"published":"39301"}],
         "volumes":[
             {"type":"volume","source":"data-files","target":"/data/files"},
@@ -267,8 +267,11 @@ def test_compose_contract_rejects_extra_mounts_and_networks(tmp_path):
     services["frontend"]["ports"]=[{"host_ip":"127.0.0.1","target":80,"published":"18082"}]
     valid={"services":services,"volumes":{"data-files":{"driver":"local"},"docreader-tmp":{"driver":"local"},"postgres-data":{"driver":"local"},"redis-data":{"driver":"local"},"ollama-data":{"driver":"local"}},"networks":{"WeKnora-network":{"driver":"bridge"}}}
     def validate(config):
-        return subprocess.run([sys.executable,"-c",validator,str(config_file),"cnz-knowledge-admin"],input=json.dumps(config).encode(),capture_output=True)
+        return subprocess.run([sys.executable,"-c",validator,str(config_file),"cnz-knowledge-admin","true"],input=json.dumps(config).encode(),capture_output=True)
     assert validate(valid).returncode == 0
+    pkce_disabled=json.loads(json.dumps(valid))
+    pkce_disabled["services"]["app"]["environment"]["OIDC_AUTH_PKCE_ENABLED"]="false"
+    assert validate(pkce_disabled).returncode != 0
     private_host_port=json.loads(json.dumps(valid))
     private_host_port["services"]["ollama"]["ports"]=[{"host_ip":"0.0.0.0","target":11434,"published":"11434"}]
     assert validate(private_host_port).returncode != 0
