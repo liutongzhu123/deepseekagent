@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import os
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from scripts import restore_cnz_weknora_testkb as restore
+from scripts import cnz_volume_archive
 
 
 BACKUP = "/var/backups/cnz-weknora/snapshot"
@@ -111,13 +113,58 @@ def test_success_requires_verified_and_cleaned_terminal_markers(monkeypatch, cap
 
     def remote(target, script, backup, timeout):
         calls.append((target, backup, timeout, script))
-        return completed("DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED project=cnz-restore-x\nCNZ_RESTORE_CLEANED_OK\n")
+        return completed("DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_VOLUME_OK volume=data-files entries=5\nCNZ_RESTORE_VOLUME_OK volume=docreader-tmp entries=2\nCNZ_RESTORE_VOLUME_OK volume=redis-data entries=1\nCNZ_RESTORE_VOLUME_ARCHIVES_OK=3\nCNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED project=cnz-restore-x\nCNZ_RESTORE_CLEANED_OK\n")
 
     monkeypatch.setattr(restore.base, "remote", remote)
     assert restore.restore("yunan-101", BACKUP, **REQUEST) == 0
     assert calls[0][:3] == ("yunan-101", BACKUP, 7200)
     assert "a-valid-synthetic-test-key" not in calls[0][3]
-    assert "CNZ_RESTORE_CLEANED_OK services=6 database_tables=3 synthetic_retrieval=1" in capsys.readouterr().out
+    assert "CNZ_RESTORE_CLEANED_OK services=6 database_tables=3 volume_archives=3 volume_entries=data-files:5,docreader-tmp:2,redis-data:1 synthetic_retrieval=1" in capsys.readouterr().out
+
+
+def test_F10_restore_summary_requires_volume_content_marker(monkeypatch):
+    monkeypatch.setenv("P0_WEKNORA_API_KEY", "a-valid-synthetic-test-key")
+    monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
+    monkeypatch.setattr(
+        restore.base,
+        "remote",
+        lambda *a, **k: completed("DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED\nCNZ_RESTORE_CLEANED_OK\n"),
+    )
+    with pytest.raises(RuntimeError, match="F10.*volume content checks"):
+        restore.restore("yunan-101", BACKUP, **REQUEST)
+
+
+def test_F10_restore_summary_requires_each_volume_manifest(monkeypatch):
+    monkeypatch.setenv("P0_WEKNORA_API_KEY", "a-valid-synthetic-test-key")
+    monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
+    monkeypatch.setattr(
+        restore.base,
+        "remote",
+        lambda *a, **k: completed(
+            "DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_VOLUME_OK volume=data-files entries=5\n"
+            "CNZ_RESTORE_VOLUME_OK volume=redis-data entries=1\nCNZ_RESTORE_VOLUME_ARCHIVES_OK=3\n"
+            "CNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED\nCNZ_RESTORE_CLEANED_OK\n"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="F10.*per-volume content evidence"):
+        restore.restore("yunan-101", BACKUP, **REQUEST)
+
+
+def test_F10_restore_summary_rejects_duplicate_volume_evidence(monkeypatch):
+    monkeypatch.setenv("P0_WEKNORA_API_KEY", "a-valid-synthetic-test-key")
+    monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
+    monkeypatch.setattr(
+        restore.base,
+        "remote",
+        lambda *a, **k: completed(
+            "DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_VOLUME_OK volume=data-files entries=5\n"
+            "CNZ_RESTORE_VOLUME_OK volume=data-files entries=5\n"
+            "CNZ_RESTORE_VOLUME_OK volume=redis-data entries=1\nCNZ_RESTORE_VOLUME_ARCHIVES_OK=3\n"
+            "CNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED\nCNZ_RESTORE_CLEANED_OK\n"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="F10.*per-volume content evidence"):
+        restore.restore("yunan-101", BACKUP, **REQUEST)
 
 
 def test_F2_F3_preflight_lock_snapshot_and_persistence_gates_precede_creation():
@@ -298,6 +345,86 @@ def test_F7_database_and_single_knowledge_retrieval_gates_are_required():
     assert 'http://app:8080/health' not in script
 
 
+def _volume_tar(members: dict[str, bytes], *, unsafe: bool = False) -> bytes:
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        root = tarfile.TarInfo("./")
+        root.type = tarfile.DIRTYPE
+        archive.addfile(root)
+        for name, content in members.items():
+            member = tarfile.TarInfo("../outside" if unsafe else name)
+            member.size = len(content)
+            archive.addfile(member, io.BytesIO(content))
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize(("expected", "restored", "result", "marker"), [
+    ({"a.txt": b"synthetic"}, {"a.txt": b"synthetic"}, 0, "CNZ_VOLUME_CONTENTS_OK entries=2"),
+    ({"a.txt": b"synthetic"}, {"a.txt": b"changed"}, 1, "changed=1"),
+    ({"a.txt": b"synthetic"}, {"extra.txt": b"synthetic"}, 1, "missing=1 extra=1"),
+    ({"a.txt": b"synthetic"}, {}, 1, "missing=1 extra=0"),
+    ({}, {"extra.txt": b"synthetic"}, 1, "missing=0 extra=1"),
+])
+def test_F10_volume_archive_manifest_detects_changed_missing_and_extra_files(
+    tmp_path, capsys, expected, restored, result, marker
+):
+    source = tmp_path / "source.tar.gz"
+    source.write_bytes(_volume_tar(expected))
+    actual = io.BytesIO(_volume_tar(restored))
+    assert cnz_volume_archive.verify(str(source), actual) == result
+    output = capsys.readouterr()
+    assert marker in (output.out if result == 0 else output.err)
+
+
+@pytest.mark.parametrize("archive", [b"not-a-tar", _volume_tar({"x": b"bad"}, unsafe=True), _volume_tar({"x": b"truncated"})[:-24]])
+def test_F10_invalid_or_unsafe_volume_archive_fails_closed(tmp_path, capsys, archive):
+    source = tmp_path / "source.tar.gz"
+    source.write_bytes(archive)
+    assert cnz_volume_archive.verify(str(source), io.BytesIO(archive)) == 1
+    assert "CNZ_VOLUME_CONTENTS_INVALID" in capsys.readouterr().err
+
+
+def test_F10_duplicate_volume_archive_paths_fail_closed(tmp_path, capsys):
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+        for payload in (b"one", b"two"):
+            member = tarfile.TarInfo("same.txt")
+            member.size = len(payload)
+            tar.addfile(member, io.BytesIO(payload))
+    source = tmp_path / "duplicate.tar.gz"
+    source.write_bytes(archive.getvalue())
+    assert cnz_volume_archive.verify(str(source), io.BytesIO(archive.getvalue())) == 1
+    assert "duplicate path" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("member_type", "name", "linkname"), [
+    (tarfile.SYMTYPE, "link", "target"),
+    (tarfile.LNKTYPE, "hardlink", "target"),
+    (tarfile.FIFOTYPE, "pipe", ""),
+    (tarfile.REGTYPE, "/absolute/path", ""),
+])
+def test_F10_special_or_absolute_volume_members_fail_closed(tmp_path, capsys, member_type, name, linkname):
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+        member = tarfile.TarInfo(name)
+        member.type = member_type
+        member.linkname = linkname
+        tar.addfile(member)
+    source = tmp_path / "unsafe.tar.gz"
+    source.write_bytes(archive.getvalue())
+    assert cnz_volume_archive.verify(str(source), io.BytesIO(archive.getvalue())) == 1
+    assert "CNZ_VOLUME_CONTENTS_INVALID" in capsys.readouterr().err
+
+
+def test_F10_volume_verification_precedes_database_and_service_start():
+    script = restore.REMOTE_RESTORE
+    assert "F10 restored file/Redis/Ollama volume content differs" in restore.__doc__
+    assert "__VOLUME_VERIFIER_B64__" in script
+    assert script.count("verify_restored_volume ") == 4
+    assert script.index("verify_restored_volume app data-files") < script.index("docker start \"$restore_project-postgres\"")
+    assert script.index("verify_restored_volume redis redis-data") < script.index("docker start \"$restore_project-postgres\"")
+
+
 @pytest.mark.parametrize(("response", "expected_code"), [
     ({"data": [{"knowledge_id": "kn-synthetic", "content": "合成内容"}]}, 0),
     ({"data": [{"knowledge_id": "other", "content": "错误知识"}]}, 1),
@@ -451,6 +578,7 @@ def test_remote_script_parses_and_contains_no_literal_secret(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "fake-secret-123456" not in script
     assert "__CONTRACT_SOURCE_B64__" not in script
+    assert "__VOLUME_VERIFIER_B64__" not in script
     assert "__API_KEY_B64__" not in script
     assert "__RETRIEVAL_REQUEST_B64__" not in script
 

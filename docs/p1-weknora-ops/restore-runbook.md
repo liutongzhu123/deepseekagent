@@ -42,15 +42,17 @@ uv run --python 3.12 python scripts/restore_cnz_weknora_testkb.py \
 成功必须同时满足以下输出门槛：
 
 - `DATABASE_TABLE_COUNTS_OK=<N>`：备份与恢复后的 public 表名、行数完全一致；
+- 启动服务前每个归档均输出 `CNZ_RESTORE_VOLUME_OK volume=<name> entries=<N>`，最终摘要列出 `volume_archives=3`（无 Ollama 卷）或 `=4`（有 Ollama 卷）及每卷条目数；比较覆盖路径、类型、大小和文件 SHA-256；
 - `CNZ_RESTORE_RETRIEVAL_OK=1`：回答中包含指定合成 knowledge ID，且内容非空；
 - `CNZ_RESTORE_VERIFIED` 和最终 `CNZ_RESTORE_CLEANED_OK`；
-- 最终摘要包含 `services=6`、表数量和 `yunan_persist=unchanged`。
+- 最终摘要包含 `services=6`、表数量、卷归档数量和 `yunan_persist=unchanged`。
 
 只有最终清理标记返回后，才可记录本次隔离恢复成功。单独的 HTTP 200、容器健康或中间 `VERIFIED` 标记都不代表完整验收。
 
 ## 失败和中断
 
 - 返回非零时记录失败阶段和原始脱敏输出，不得手工运行 `docker compose down -v`、`docker system prune` 或清理其他 Compose 项目。
+- `CNZ_VOLUME_CONTENTS_MISMATCH` 或 `CNZ_VOLUME_CONTENTS_INVALID` 表示快照归档和还原卷不同/不可安全读取；服务不会启动，恢复只清理本次带标签资源。
 - `F8_CLEANUP_INCOMPLETE` 表示清理/枚举/清理后读回失败；按本次 `cnz.restore.project` 标签只读盘点，保留现场并先复核，不要扩大清理范围。
 - `F9_PERSISTENCE_DRIFT` 或 `F9_SOURCE_STACK_DRIFT` 表示原栈指纹发生变化或无法核实；停止所有后续写操作并复核目标环境。
 - `SIGKILL`、主机掉电等不可捕获中断不会运行 shell trap。此时不能声称已清理；先只读盘点本次唯一 restore 标签和受限临时目录，再恢复执行前必须确认残留归属。

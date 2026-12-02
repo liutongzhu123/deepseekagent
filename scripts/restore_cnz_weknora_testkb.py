@@ -11,6 +11,7 @@ F6 post-create image ID mismatch: do not start services; remove only tagged reso
 F7 import/count/health/synthetic-query failure: remove only tagged resources.
 F8 cleanup failure: return failure and report only resources with this run's label.
 F9 yunan-persist identity or health drift: stop the run and report protection failure.
+F10 restored file/Redis/Ollama volume content differs from its snapshot: do not start services.
 
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
@@ -281,6 +282,9 @@ YAML
 contract_source="$(mktemp "$temp_dir/contract.XXXXXX")"
 printf '%s' '__CONTRACT_SOURCE_B64__' | base64 -d > "$contract_source"
 chmod 0600 "$contract_source"
+volume_verifier="$temp_dir/cnz_volume_archive.py"
+printf '%s' '__VOLUME_VERIFIER_B64__' | base64 -d > "$volume_verifier"
+chmod 0600 "$volume_verifier"
 printf '%s' '__API_KEY_B64__' | base64 -d > "$temp_dir/api-key"
 printf '%s' '__RETRIEVAL_REQUEST_B64__' | base64 -d > "$temp_dir/retrieval-request.json"
 chmod 0600 "$temp_dir/api-key" "$temp_dir/retrieval-request.json"
@@ -311,10 +315,31 @@ restore_archive() {
     --mount "type=bind,source=$backup/$archive,target=/archive.tgz,readonly" --entrypoint "$entry" "$image" \
     -xzf /archive.tgz -C /restore
 }
+verify_restored_volume() {
+  local service="$1" logical_volume="$2" archive="$3" entry image check
+  image="$(docker inspect -f '{{.Image}}' "$restore_project-$service")"
+  case "$service" in app) entry=/usr/bin/tar ;; *) entry=/bin/tar ;; esac
+  check="$(docker run --rm --name "$restore_project-verify-$service-$logical_volume" \
+    --label "cnz.restore.project=$restore_project" --label cnz.restore.managed=true --network none \
+    --mount "type=volume,source=$restore_project-$logical_volume,target=/restore,readonly" \
+    --entrypoint "$entry" "$image" -czf - -C /restore . \
+    | python3 "$volume_verifier" "$backup/$archive")"
+  [[ "$check" =~ ^CNZ_VOLUME_CONTENTS_OK\ entries=[0-9]+$ ]] || { echo F10_VOLUME_CHECK; return 1; }
+  echo "CNZ_RESTORE_VOLUME_OK volume=$logical_volume ${check#CNZ_VOLUME_CONTENTS_OK }"
+}
 restore_archive app data-files files.tar.gz /usr/bin/tar
+verify_restored_volume app data-files files.tar.gz
 restore_archive app docreader-tmp docreader-tmp.tar.gz /usr/bin/tar
+verify_restored_volume app docreader-tmp docreader-tmp.tar.gz
 restore_archive redis redis-data redis-volume.tar.gz /bin/tar
-if [ -f "$backup/ollama-data.tar.gz" ]; then restore_archive ollama ollama-data ollama-data.tar.gz /bin/tar; fi
+verify_restored_volume redis redis-data redis-volume.tar.gz
+volume_archive_count=3
+if [ -f "$backup/ollama-data.tar.gz" ]; then
+  restore_archive ollama ollama-data ollama-data.tar.gz /bin/tar
+  verify_restored_volume ollama ollama-data ollama-data.tar.gz
+  volume_archive_count=4
+fi
+echo "CNZ_RESTORE_VOLUME_ARCHIVES_OK=$volume_archive_count"
 
 phase=restore_database
 docker start "$restore_project-postgres" >/dev/null
@@ -398,8 +423,11 @@ def build_remote_script(api_key: str, request: dict, contract_source: bytes) -> 
         raise ValueError("F7: WeKnora API key has an invalid shape")
     if set(request) != {"kb_id", "knowledge_id", "query"}:
         raise ValueError("F7: synthetic retrieval request is incomplete")
+    volume_verifier = (ROOT / "scripts/cnz_volume_archive.py").read_bytes()
     script = REMOTE_RESTORE.replace(
         "__CONTRACT_SOURCE_B64__", base64.b64encode(contract_source).decode("ascii")
+    ).replace(
+        "__VOLUME_VERIFIER_B64__", base64.b64encode(volume_verifier).decode("ascii")
     ).replace("__API_KEY_B64__", base64.b64encode(api_key.encode("utf-8")).decode("ascii"))
     return script.replace(
         "__RETRIEVAL_REQUEST_B64__",
@@ -438,10 +466,25 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
         raise RuntimeError("F7: cleanup succeeded but the restore verification marker is missing")
     if b"CNZ_RESTORE_RETRIEVAL_OK=1" not in result.stdout:
         raise RuntimeError("F7: cleanup succeeded but synthetic retrieval was not confirmed")
+    volume_match = re.search(rb"CNZ_RESTORE_VOLUME_ARCHIVES_OK=([34])", result.stdout)
+    if not volume_match:
+        raise RuntimeError("F10: cleanup succeeded but restored volume content checks were not confirmed")
+    volume_results = re.findall(rb"CNZ_RESTORE_VOLUME_OK volume=(data-files|docreader-tmp|redis-data|ollama-data) entries=([0-9]+)", result.stdout)
+    expected_volumes = {b"data-files", b"docreader-tmp", b"redis-data"}
+    if volume_match.group(1) == b"4":
+        expected_volumes.add(b"ollama-data")
+    if len(volume_results) != len(expected_volumes) or {name for name, _ in volume_results} != expected_volumes:
+        raise RuntimeError("F10: cleanup succeeded but per-volume content evidence is incomplete")
+    entries_by_volume = dict(volume_results)
+    volume_summary = ",".join(
+        f"{name.decode('ascii')}:{entries_by_volume[name].decode('ascii')}"
+        for name in (b"data-files", b"docreader-tmp", b"redis-data", b"ollama-data")
+        if name in entries_by_volume
+    )
     count_match = re.search(rb"DATABASE_TABLE_COUNTS_OK=([0-9]+)", result.stdout)
     if not count_match:
         raise RuntimeError("F7: cleanup succeeded but database row-count verification was not confirmed")
-    print(f"CNZ_RESTORE_CLEANED_OK services=6 database_tables={count_match.group(1).decode('ascii')} synthetic_retrieval=1 yunan_persist=unchanged")
+    print(f"CNZ_RESTORE_CLEANED_OK services=6 database_tables={count_match.group(1).decode('ascii')} volume_archives={volume_match.group(1).decode('ascii')} volume_entries={volume_summary} synthetic_retrieval=1 yunan_persist=unchanged")
     return 0
 
 
