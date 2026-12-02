@@ -301,14 +301,15 @@ def test_F8_F9_cleanup_is_label_scoped_and_checks_both_stacks_afterward():
     assert 'down -v' not in script
 
 
-@pytest.mark.parametrize(("kind", "resource_label", "fail_query", "expected_code", "expected_removal"), [
-    (kind, "restore-x", "", 0, {"container": "container1", "volume": "volume1", "network": "network1"}[kind])
+@pytest.mark.parametrize(("kind", "resource_label", "fail_query", "partial", "expected_code", "expected_removal"), [
+    (kind, "restore-x", "", "no", 0, {"container": "container1", "volume": "volume1", "network": "network1"}[kind])
     for kind in ("container", "volume", "network")
-] + [(kind, "other-project", "", 1, "") for kind in ("container", "volume", "network")]
-  + [("none", "restore-x", query, 1, "") for query in ("ps", "volume", "network")]
-  + [("volume", "restore-x", "ps", 1, "volume1")])
+] + [(kind, "other-project", "", "no", 1, "") for kind in ("container", "volume", "network")]
+  + [("none", "restore-x", query, "no", 1, "") for query in ("ps", "volume", "network")]
+  + [("volume", "restore-x", "ps", "no", 1, "volume1")]
+  + [("container", "restore-x", "ps", "yes", 1, "container1")])
 def test_F8_cleanup_removes_only_resources_with_this_restore_label(
-    tmp_path, kind, resource_label, fail_query, expected_code, expected_removal
+    tmp_path, kind, resource_label, fail_query, partial, expected_code, expected_removal
 ):
     script = restore.REMOTE_RESTORE
     start = script.index("cleanup_restore_resources() {")
@@ -320,18 +321,28 @@ restore_project=restore-x
 REMOVED={str(removed)!r}
 KIND={kind!r}
 FAIL_QUERY={fail_query!r}
+PARTIAL={partial!r}
 docker() {{
   case "$*" in
     *"ps -aq --filter label=cnz.restore.project=restore-x"*)
-      [ "$FAIL_QUERY" != ps ] || return 2
+      if [ "$FAIL_QUERY" = ps ]; then
+        if [ "$PARTIAL" = yes ] && [ "$KIND" = container ]; then printf 'container1\\n'; fi
+        return 2
+      fi
       [ "$KIND" != container ] || printf 'container1\\n'
       return 0 ;;
     *"volume ls -q --filter label=cnz.restore.project=restore-x"*)
-      [ "$FAIL_QUERY" != volume ] || return 2
+      if [ "$FAIL_QUERY" = volume ]; then
+        if [ "$PARTIAL" = yes ] && [ "$KIND" = volume ]; then printf 'volume1\\n'; fi
+        return 2
+      fi
       [ "$KIND" != volume ] || printf 'volume1\\n'
       return 0 ;;
     *"network ls -q --filter label=cnz.restore.project=restore-x"*)
-      [ "$FAIL_QUERY" != network ] || return 2
+      if [ "$FAIL_QUERY" = network ]; then
+        if [ "$PARTIAL" = yes ] && [ "$KIND" = network ]; then printf 'network1\\n'; fi
+        return 2
+      fi
       [ "$KIND" != network ] || printf 'network1\\n'
       return 0 ;;
     *"volume inspect"*"volume1"*) printf '%s\\n' "{resource_label}" ;;
