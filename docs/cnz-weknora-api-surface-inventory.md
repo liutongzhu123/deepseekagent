@@ -89,4 +89,8 @@ PR #263 的服务端 allowlist 和 PR #265 的升级并发保护均已进入 `ma
 
 ### 2026-12-03 CNZ 助手入口验收
 
-已登录的合成验收账号打开 WeKnora 助手并提交合成问题时，浏览器捕获到 `POST /api/v1/sessions` 返回 HTTP 404；没有创建会话，也没有进入知识检索。CNZ 服务端 allowlist 有意不开放通用会话/Agent 路由，因此问题位于前端：WeKnora v0.9.1 仍显示全局助手按钮、悬浮入口和对应新手引导。项目精简评估 F38 已要求隐藏通用助手并避免第二聊天入口。新补丁 `0011-cnz-disable-blocked-global-assistant.patch` 收起这些入口及其布局组件，并让新手引导仅覆盖 CNZ 可见页面；基础知识库和模型管理页面保持不变。补丁尚未合并或部署，严格 22 项 REST 检索、引用和隔离恢复仍待专用合成 API key。
+已登录的合成验收账号打开 WeKnora 助手并提交合成问题时，浏览器捕获到 `POST /api/v1/sessions` 返回 HTTP 404；没有创建会话，也没有进入知识检索。CNZ 服务端 allowlist 有意不开放通用会话/Agent 路由，因此问题位于前端：WeKnora v0.9.1 仍显示全局助手按钮、悬浮入口和对应新手引导。项目精简评估 F38 已要求隐藏通用助手并避免第二聊天入口。补丁 `0011-cnz-disable-blocked-global-assistant.patch` 隐藏这些入口与布局组件，并让新手引导仅覆盖 CNZ 可见页面；基础知识库和模型管理页面保持不变。
+
+PR #292 已于 2026-12-03 合并至 `main`，合并提交为 `460b9b61f01765f33b18515a7d71e4de989cd764`，并以该 main SHA 部署到 testkb。升级器保留旧 release 和前端回滚镜像；部署后回读确认 active release 与 `DEPLOYED_FROM_MAIN` 均为该 SHA，6 个 CNZ 容器运行，UI/API 均为 HTTP 200，5 个 CNZ 数据卷未变，`yunan-persist` 5/5 healthy。Chrome 刷新后仍处于合成知识库详情，登录页未出现，WeKnora 助手按钮和面板均不存在。前端回归为 17/17 通过，生产构建成功（6,983 个模块转换）。
+
+严格 22 项 REST 检索/引用评测和隔离恢复演练仍未完成；当前执行环境中的 `P0_WEKNORA_BASE_URL`、`P0_WEKNORA_KB_ID`、`P0_WEKNORA_API_KEY`、`P0_WEKNORA_EVAL_KNOWLEDGE_ID` 均未设置，须在私密运行环境配置后再执行。
