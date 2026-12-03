@@ -1,0 +1,252 @@
+diff --git a/frontend/src/components/NewUserGuide.test.ts b/frontend/src/components/NewUserGuide.test.ts
+index c7759fa..f2322aa 100644
+--- a/frontend/src/components/NewUserGuide.test.ts
++++ b/frontend/src/components/NewUserGuide.test.ts
+@@ -10,6 +10,7 @@ function setup(t: TestContext, options: {
+   visible?: boolean
+   entry?: 'sidebar' | 'launcher' | 'palette'
+   settings?: boolean
++  cnzAssistant?: boolean
+ } = {}) {
+   const saved = new Map<string, string>()
+   const f = fixture(t, {
+@@ -29,6 +30,12 @@ function setup(t: TestContext, options: {
+   })
+   const dependencies = {
+     '@/config/contextualGuides': guides,
++    '@/config/cnzFeatureProfile': {
++      isCnzGlobalAssistantEnabled: () => options.cnzAssistant ?? true,
++      isCnzFeatureMenuPathEnabled: (path: string) => options.cnzAssistant === false
++        ? ['knowledge-bases', 'settings', 'logout'].includes(path)
++        : true,
++    },
+     '@/stores/assistant': { useAssistantStore: () => assistant },
+     '@/stores/ui': { useUIStore: () => ui },
+   }
+@@ -145,3 +152,22 @@ test('manual replay cancels the scheduled upgrade prompt and unmount cancels pen
+   assert.equal(pending.vm.active, false)
+   assert.equal(f.saved.has(f.guides.ASSISTANT_ENTRY_GUIDE_KEY), false)
+ })
++
++test('CNZ onboarding omits the blocked assistant and hidden agent/chat routes', async t => {
++  const f = setup(t, { newUser: true, cnzAssistant: false })
++  const { vm } = f.mount()
++  t.mock.timers.tick(700)
++  await flush()
++  assert.equal(vm.active, true)
++  assert.deepEqual(Array.from(vm.steps, (step: any) => step.key), ['welcome', 'knowledge', 'settings', 'models', 'done'])
++})
++
++test('CNZ upgrade skips the assistant-only tour and marks that entry complete', async t => {
++  const f = setup(t, { cnzAssistant: false })
++  const { vm } = f.mount()
++  t.mock.timers.tick(700)
++  await flush()
++  assert.equal(vm.active, false)
++  assert.equal(f.saved.get(f.guides.ASSISTANT_ENTRY_GUIDE_KEY), '1')
++  assert.equal(f.guides.isGlobalUserGuideDone(), true)
++})
+diff --git a/frontend/src/components/NewUserGuide.vue b/frontend/src/components/NewUserGuide.vue
+index 6142515..848078f 100644
+--- a/frontend/src/components/NewUserGuide.vue
++++ b/frontend/src/components/NewUserGuide.vue
+@@ -15,6 +15,7 @@ import {
+ } from '@/config/contextualGuides'
+ import { useAssistantStore } from '@/stores/assistant'
+ import { useUIStore } from '@/stores/ui'
++import { isCnzFeatureMenuPathEnabled, isCnzGlobalAssistantEnabled } from '@/config/cnzFeatureProfile'
+ import type { SpotlightGuideStep } from '@/types/spotlightGuide'
+ 
+ const uiStore = useUIStore()
+@@ -32,45 +33,38 @@ const assistantStep = computed<SpotlightGuideStep>(() => ({
+   optional: !assistantOnly.value,
+ }))
+ 
+-const steps = computed<SpotlightGuideStep[]>(() => assistantOnly.value ? [assistantStep.value] : [
+-  { key: 'welcome' },
+-  ...(assistant.entry !== 'palette' ? [assistantStep.value] : []),
+-  {
+-    key: 'knowledge',
+-    target: '[data-guide="nav-knowledge-bases"]',
+-    placement: 'right',
+-    before: () => uiStore.expandSidebar(),
+-  },
+-  {
+-    key: 'agents',
+-    target: '[data-guide="nav-agents"]',
+-    placement: 'right',
+-    optional: true,
+-    before: () => uiStore.expandSidebar(),
+-  },
+-  {
+-    key: 'chat',
+-    target: '[data-guide="nav-creatChat"]',
+-    placement: 'right',
+-    before: () => uiStore.expandSidebar(),
+-  },
+-  {
+-    key: 'settings',
+-    target: '[data-guide="user-menu"]',
+-    placement: 'right',
+-    before: () => uiStore.expandSidebar(),
+-  },
+-  {
+-    key: 'models',
+-    target: '[data-guide="settings-add-model"], [data-guide="settings-models"]',
+-    placement: 'left',
+-    before: () => {
+-      uiStore.openSettings('models')
+-      settingsOpenedByGuide = true
+-    },
+-  },
+-  { key: 'done' },
+-])
++const steps = computed<SpotlightGuideStep[]>(() => {
++  if (assistantOnly.value) {
++    return isCnzGlobalAssistantEnabled() ? [assistantStep.value] : []
++  }
++  return [
++    { key: 'welcome' },
++    ...(isCnzGlobalAssistantEnabled() && assistant.entry !== 'palette' ? [assistantStep.value] : []),
++    ...(isCnzFeatureMenuPathEnabled('knowledge-bases') ? [{
++      key: 'knowledge', target: '[data-guide="nav-knowledge-bases"]', placement: 'right',
++      before: () => uiStore.expandSidebar(),
++    } as SpotlightGuideStep] : []),
++    ...(isCnzFeatureMenuPathEnabled('agents') ? [{
++      key: 'agents', target: '[data-guide="nav-agents"]', placement: 'right', optional: true,
++      before: () => uiStore.expandSidebar(),
++    } as SpotlightGuideStep] : []),
++    ...(isCnzFeatureMenuPathEnabled('creatChat') ? [{
++      key: 'chat', target: '[data-guide="nav-creatChat"]', placement: 'right',
++      before: () => uiStore.expandSidebar(),
++    } as SpotlightGuideStep] : []),
++    ...(isCnzFeatureMenuPathEnabled('settings') ? [{
++      key: 'settings', target: '[data-guide="user-menu"]', placement: 'right',
++      before: () => uiStore.expandSidebar(),
++    } as SpotlightGuideStep, {
++      key: 'models', target: '[data-guide="settings-add-model"], [data-guide="settings-models"]', placement: 'left',
++      before: () => {
++        uiStore.openSettings('models')
++        settingsOpenedByGuide = true
++      },
++    } as SpotlightGuideStep] : []),
++    { key: 'done' },
++  ]
++})
+ 
+ const closeGuideSettings = () => {
+   if (settingsOpenedByGuide) {
+@@ -104,6 +98,10 @@ const scheduleAutoGuide = () => {
+   if (active.value || isGlobalUserGuideDone()) return
+ 
+   const upgrading = localStorage.getItem(GLOBAL_USER_GUIDE_KEY) === '1'
++  if (upgrading && !isCnzGlobalAssistantEnabled()) {
++    localStorage.setItem(ASSISTANT_ENTRY_GUIDE_KEY, '1')
++    return
++  }
+   if (upgrading && (assistant.visible || assistant.entry === 'palette')) {
+     // The user has already opened the assistant, or chose to hide its entry.
+     localStorage.setItem(ASSISTANT_ENTRY_GUIDE_KEY, '1')
+diff --git a/frontend/src/components/menu.vue b/frontend/src/components/menu.vue
+index 145949a..1d6acf9 100644
+--- a/frontend/src/components/menu.vue
++++ b/frontend/src/components/menu.vue
+@@ -7,7 +7,7 @@
+                 <sup v-if="isLiteEdition" class="lite-badge">Lite</sup>
+             </div>
+             <div class="logo_actions">
+-                <t-tooltip v-if="assistantStore.entry === 'sidebar'" :content="assistantName" placement="bottom">
++                <t-tooltip v-if="isCnzGlobalAssistantEnabled() && assistantStore.entry === 'sidebar'" :content="assistantName" placement="bottom">
+                     <AssistantButton data-guide="assistant-entry" icon-only :icon-size="18" :label="assistantName"
+                         :active="assistantStore.visible" @click="assistantStore.toggle()" />
+                 </t-tooltip>
+@@ -81,7 +81,7 @@
+                         </div>
+                     </div>
+                 </t-tooltip>
+-                <t-tooltip v-if="assistantStore.entry === 'sidebar'" :content="assistantName" placement="right">
++                <t-tooltip v-if="isCnzGlobalAssistantEnabled() && assistantStore.entry === 'sidebar'" :content="assistantName" placement="right">
+                     <AssistantButton data-guide="assistant-entry" class="assistant-sidebar-entry" icon-only :icon-size="18"
+                         :label="assistantName" :active="assistantStore.visible" @click="assistantStore.toggle()" />
+                 </t-tooltip>
+@@ -285,6 +285,7 @@ import { useUIStore } from '@/stores/ui';
+ import { useCommandPaletteStore } from '@/stores/commandPalette';
+ import { useAssistantStore } from '@/stores/assistant';
+ import AssistantButton from '@/components/assistant/AssistantButton.vue';
++import { isCnzGlobalAssistantEnabled } from '@/config/cnzFeatureProfile';
+ import { MessagePlugin, DialogPlugin, Icon as TIcon } from "tdesign-vue-next";
+ import UserMenu from '@/components/UserMenu.vue';
+ import TenantSelector from '@/components/TenantSelector.vue';
+diff --git a/frontend/src/config/cnzFeatureProfile.test.ts b/frontend/src/config/cnzFeatureProfile.test.ts
+index 800719e..49ec97b 100644
+--- a/frontend/src/config/cnzFeatureProfile.test.ts
++++ b/frontend/src/config/cnzFeatureProfile.test.ts
+@@ -1,9 +1,11 @@
+ import assert from 'node:assert/strict'
++import { readFileSync } from 'node:fs'
+ import test from 'node:test'
+ import {
+   isCnzFeatureMenuPathEnabled,
+   isCnzFeatureRouteEnabled,
+   isCnzFeatureSettingSectionEnabled,
++  isCnzGlobalAssistantEnabled,
+ } from './cnzFeatureProfile'
+ import { INTEGRATION_TAB_CAPABILITY, INTEGRATION_TAB_MIN_ROLE } from './integrations'
+ 
+@@ -54,3 +56,13 @@ test('CNZ settings hide unrelated extensions and reject direct links', () => {
+     assert.equal(isCnzFeatureSettingSectionEnabled(section), false, section)
+   }
+ })
++
++test('CNZ hides the global assistant wherever its blocked session API could be reached', () => {
++  assert.equal(isCnzGlobalAssistantEnabled(), false)
++  const menu = readFileSync(new URL('../components/menu.vue', import.meta.url), 'utf8')
++  const platform = readFileSync(new URL('../views/platform/index.vue', import.meta.url), 'utf8')
++  assert.equal((menu.match(/v-if="isCnzGlobalAssistantEnabled\(\) && assistantStore\.entry === 'sidebar'"/g) ?? []).length, 2)
++  for (const component of ['AssistantPanel', 'AssistantLauncher', 'AssistantPageBridge']) {
++    assert.match(platform, new RegExp(`<${component} v-if="isCnzGlobalAssistantEnabled\\(\\)" \/>`))
++  }
++})
+diff --git a/frontend/src/config/cnzFeatureProfile.ts b/frontend/src/config/cnzFeatureProfile.ts
+index b1392dc..aba3bef 100644
+--- a/frontend/src/config/cnzFeatureProfile.ts
++++ b/frontend/src/config/cnzFeatureProfile.ts
+@@ -42,3 +42,13 @@ export function isCnzFeatureRouteEnabled(routeName: unknown): boolean {
+ export function isCnzFeatureSettingSectionEnabled(section: string): boolean {
+   return CNZ_ALLOWED_SETTING_SECTIONS.has(section)
+ }
++
++/**
++ * Failure cases covered by the CNZ frontend profile:
++ * F1: the CNZ server denies generic assistant session creation with 404.
++ * F2: a persisted open assistant must not render or issue another blocked request.
++ * F3: the onboarding tour must not point users to hidden assistant/agent/chat UI.
++ */
++export function isCnzGlobalAssistantEnabled(): boolean {
++  return false
++}
+diff --git a/frontend/src/views/platform/index.vue b/frontend/src/views/platform/index.vue
+index cb857f4..4a1f0d4 100644
+--- a/frontend/src/views/platform/index.vue
++++ b/frontend/src/views/platform/index.vue
+@@ -6,9 +6,9 @@
+         </div>
+         <!-- WeKnora 助手：停靠时作为布局右栏挤压页面，悬浮时浮在页面上；都不加遮罩，
+              跨页面保留会话，从侧栏、右侧边缘按钮或命令面板唤出（设置里可选） -->
+-        <AssistantPanel />
+-        <AssistantLauncher />
+-        <AssistantPageBridge />
++        <AssistantPanel v-if="isCnzGlobalAssistantEnabled()" />
++        <AssistantLauncher v-if="isCnzGlobalAssistantEnabled()" />
++        <AssistantPageBridge v-if="isCnzGlobalAssistantEnabled()" />
+         <div class="upload-mask" v-show="ismask">
+             <UploadMask></UploadMask>
+         </div>
+@@ -32,6 +32,7 @@ import GlobalCommandPalette from '@/components/GlobalCommandPalette.vue'
+ import AssistantPanel from '@/components/assistant/AssistantPanel.vue'
+ import AssistantLauncher from '@/components/assistant/AssistantLauncher.vue'
+ import AssistantPageBridge from '@/components/assistant/AssistantPageBridge.vue'
++import { isCnzGlobalAssistantEnabled } from '@/config/cnzFeatureProfile'
+ import UploadTasksPanel from '@/components/upload-tasks/UploadTasksPanel.vue'
+ import NewUserGuide from '@/components/NewUserGuide.vue'
+ import { useCommandPaletteStore } from '@/stores/commandPalette'

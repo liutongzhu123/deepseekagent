@@ -85,3 +85,8 @@ PR #263 的服务端 allowlist 和 PR #265 的升级并发保护均已进入 `ma
 通过 SSH 对 app loopback 端口 `39301` 只读探测，当前 active release 为 `a763d735c68f9e4224c33ca78ee59dafd2ea4099`，容器环境变量 `WEKNORA_FEATURE_PROFILE` 未设置。未携带 Authorization 的 `GET /api/v1/system/admin/users` 返回 401，符合路由开放后由认证中间件拒绝匿名访问；同样未携带凭据的 `GET /api/v1/system/admin/api-keys` 与空 JSON `POST /api/v1/agent-chat/cnz-probe` 也返回 401。后两条在 `cnz-knowledge-admin` profile 下应由全局 allowlist 在认证前返回 404，因此本次运行态结果确认该 profile 尚未启用。POST 请求在认证中间件处终止，没有创建会话或触发业务处理；未修改配置、账号、数据库或资料。
 
 该探测只确认 profile 开关与路由 guard 的线上状态，不验证有效用户、管理员/Owner 角色、租户隔离或知识库权限。工作区创建并完成成员归属、重新备份、部署带 allowlist 的版本后，仍须使用有效测试账号复测 404/401 区分及四角色权限矩阵。
+
+
+### 2026-12-03 CNZ 助手入口验收
+
+已登录的合成验收账号打开 WeKnora 助手并提交合成问题时，浏览器捕获到 `POST /api/v1/sessions` 返回 HTTP 404；没有创建会话，也没有进入知识检索。CNZ 服务端 allowlist 有意不开放通用会话/Agent 路由，因此问题位于前端：WeKnora v0.9.1 仍显示全局助手按钮、悬浮入口和对应新手引导。项目精简评估 F38 已要求隐藏通用助手并避免第二聊天入口。新补丁 `0011-cnz-disable-blocked-global-assistant.patch` 收起这些入口及其布局组件，并让新手引导仅覆盖 CNZ 可见页面；基础知识库和模型管理页面保持不变。补丁尚未合并或部署，严格 22 项 REST 检索、引用和隔离恢复仍待专用合成 API key。
