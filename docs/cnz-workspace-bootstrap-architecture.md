@@ -98,7 +98,9 @@ WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切�
 
 2026-12-03 追加只读核验：CNZ app、docreader、PostgreSQL、Redis、Ollama 均 healthy；frontend 正常运行，内部 API 与页面分别返回 HTTP 200；`yunan-persist` 为 5/5 healthy。活动版本的 `OIDC_AUTH_ENABLE=false`，WeKnora issuer、client、discovery、token、JWKS 与 UserInfo 配置均未设置，所以线上尚未启用 WeKnora OIDC，也未完成双 RP 登录。后续 CNZ Compose 部署/升级现已将 PKCE 固定启用并校验；OIDC 登录仍保持关闭，等待可信 IdP 配置和逐账号身份绑定验收。
 
-同日以官方 v0.9.1 锁定归档加 main 上 10 个补丁重建源码，并与活动 release 比较路径、权限位和文件哈希：两边均为 6,924 项，无缺失或新增，仅 `frontend/src/config/cnzFeatureProfile.ts` 与对应测试文件不同。2026-12-04 复核纠正此前结论：main 上的补丁把能力 ID `integrations.api` 当成页面分区 ID；实际路由分区是 `integration-api`，所以 CNZ 白名单仍会隐藏 API 设置。账户已有 Owner 权限，缺失原因是白名单键值错误，不是账号角色。修复已在本地分支，完整重放 11 个补丁通过；尚未创建 PR、合并或部署，线上入口仍不可见。用户已允许前端升级；升级器此前只读远端预检通过，正式部署需在修复进入 main 后按既定升级/回滚流程执行。
+同日以官方 v0.9.1 锁定归档加 main 上的既有补丁重建源码，并与活动 release 比较路径、权限位和文件哈希：两边均为 6,924 项，无缺失或新增，仅 `frontend/src/config/cnzFeatureProfile.ts` 与对应测试文件不同。2026-12-04 复核纠正此前结论：main 上的补丁把能力 ID `integrations.api` 当成页面分区 ID；实际路由分区是 `integration-api`，所以 CNZ 白名单仍会隐藏 API 设置。账户已有 Owner 权限，缺失原因是白名单键值错误，不是账号角色。
+
+2026-12-04，本地分支提交 `6d32f8b` 补上 CNZ API 页面/权限补丁，并把整合设计明确为服务端到服务端：P0 key 限于 CNZ KB 的 `retrieve + ingest`，评测 key 只限合成 KB 的 `retrieve`；浏览器和小程序不持有 WeKnora key。CNZ 下拒绝旧 full-access、平台、无 KB 范围和多余能力的密钥；关闭与项目无关的 API 主体设置、Agent/Playground 初始化请求；`/files` 原始租户路径拒绝 API key，同时保留 JWT 下载。P0 清理新增严格读取本地发布引用、每条删除前复核本地引用及 WeKnora 最新标题、解析状态和 KB ID；未知/缺失状态、`pending/processing/finalizing/deleting`、引用变化或读取错误均不执行删除，并要求维护窗口暂停 P0 发布及 WeKnora 手工重解析。锁定的 v0.9.1 归档（6,441 个文件）完整重放 12 个补丁通过；独立复核和本地定向测试通过。该提交为 1,425 行新增、157 行删除，超过 300 行审批阈值；尚未推送、创建/更新 PR、合并或部署。`gh auth status` 当前报告 token 无效；本机无 Go，因此 Go 验证待 CI。用户批准前不推送。
 
 2026-12-03 本地四角色及项目范围专项回归 `100 passed, 1 warning`：覆盖角色权限矩阵、旧角色 fail-closed、逐账号审核例外、标准/报价/CRM/客服项目范围。遗留身份样例由测试夹具明确投影到四角色，生产代码仍只接受 `customer`、`business_manager`、`admin`、`technical`。数据均为本地合成夹具；这不等于 testkb 登录验收。
 
@@ -107,7 +109,7 @@ WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切�
 
 首空间初始化已部署并经上面的只读数据库关系核验。备份器、隔离恢复执行器与 Compose 合同已合并到 `main`；这些工具从干净的本地 `main` 经 SSH 操作目标机，不需要把工具代码部署进 testkb。兼容快照已生成；实际知识检索、双 RP 浏览器流程和隔离冷恢复尚未现场验收。后续顺序为：
 
-1. 将本地 API 设置白名单修复通过 PR 合并至 main，再按已批准的前端升级流程部署并确认“全部设置”中出现 `integration-api`；
+1. 重新建立 GitHub CLI 授权并取得用户对大于 300 行改动的明确批准，再将 `6d32f8b` 推送到对应 PR，通过 CI、合并到 main；按已批准的前端升级流程部署并确认“全部设置”中出现 `integration-api`；
 2. 在私密执行环境配置仅限合成 KB 检索的评测 key，运行严格 WeKnora API 检索/引用评测；该 key 不作为生产 P0/P1 凭据；
 3. 使用已验证快照完成隔离恢复、合成检索与清理后读回；恢复脚本仍会比较数据库逐表计数、文件/Redis/Ollama 卷内容并验证 yunan-persist 不变；
 4. 完成四角色与跨项目拒绝验证，并验收 P0/P1 与 WeKnora 同浏览器双 RP 登录、管理员跳转及退出边界；
