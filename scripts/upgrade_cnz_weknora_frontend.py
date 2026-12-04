@@ -170,7 +170,7 @@ compose_new build frontend
 new_image="$(docker image inspect -f '{{.Id}}' cnz-weknora-ui:dev)"
 test -n "$new_image" && test "$new_image" != "$old_image"
 phase=frontend_replace; frontend_switch_started=1
-compose_new up -d --no-deps frontend
+compose_new up -d --no-deps --force-recreate frontend
 phase=frontend_health
 wait_frontend "$new_image"
 for i in "${!other_containers[@]}"; do

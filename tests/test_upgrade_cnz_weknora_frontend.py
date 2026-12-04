@@ -44,9 +44,9 @@ def test_frontend_update_rebuilds_only_ui_and_rolls_back_on_failure():
     assert 'not v.get("driver_opts")' in script
     assert 'v.get("name") in (None,"cnz-weknora_"+k)' in script
     assert "compose_new build frontend" in script
-    assert "compose_new up -d --no-deps frontend" in script
+    assert "compose_new up -d --no-deps --force-recreate frontend" in script
     assert "compose_old up -d --no-deps frontend" in script
-    assert script.index("compose_new build frontend") < script.index("frontend_switch_started=1") < script.index("compose_new up -d --no-deps frontend")
+    assert script.index("compose_new build frontend") < script.index("frontend_switch_started=1") < script.index("compose_new up -d --no-deps --force-recreate frontend")
     assert "cnz-weknora-ui:rollback-$old_sha" in script
     assert "FRONTEND_ROLLBACK_OK_APP_AND_VOLUMES_UNTOUCHED" in script
     assert "down -v" not in script and "--volumes" not in script
