@@ -1,45 +1,50 @@
-diff --git a/frontend/src/config/cnzFeatureProfile.ts b/frontend/src/config/cnzFeatureProfile.ts
---- a/frontend/src/config/cnzFeatureProfile.ts
-+++ b/frontend/src/config/cnzFeatureProfile.ts
-@@ -27,5 +27,6 @@
-   'system-audit-log',
-   'userprofile',
-   'tenant',
-   'members',
-+  'integrations.api',
- ])
 diff --git a/frontend/src/config/cnzFeatureProfile.test.ts b/frontend/src/config/cnzFeatureProfile.test.ts
+index 90e80a4..2005c6b 100644
 --- a/frontend/src/config/cnzFeatureProfile.test.ts
 +++ b/frontend/src/config/cnzFeatureProfile.test.ts
-@@ -3,6 +3,22 @@
-   isCnzFeatureMenuPathEnabled,
+@@ -5,6 +5,24 @@ import {
    isCnzFeatureRouteEnabled,
    isCnzFeatureSettingSectionEnabled,
  } from './cnzFeatureProfile'
 +import { INTEGRATION_TAB_CAPABILITY, INTEGRATION_TAB_MIN_ROLE } from './integrations'
- 
-+test('CNZ API integration settings stay tenant-owner only', () => {
++import { normalizeSettingsSection } from './settingsRoute'
++
++// Failure cases: F1 canonical API tab hidden; F2 capability ID confused with nav section; F3 platform keys leak; F4 other integrations leak; F5 deep link fails to normalize.
++test('CNZ exposes only owner-scoped tenant API integration settings', () => {
 +  assert.equal(INTEGRATION_TAB_MIN_ROLE.api, 'owner')
 +  assert.equal(INTEGRATION_TAB_CAPABILITY.api, 'integrations.api')
-+})
-+
-+// Failure cases: F1 tenant API key setup is hidden; F2 platform-wide keys are
-+// exposed; F3 unrelated integrations are reopened. Each is asserted below.
-+test('CNZ exposes only tenant-scoped API integration settings', () => {
-+  assert.equal(isCnzFeatureSettingSectionEnabled('integrations.api'), true)
++  assert.equal(isCnzFeatureSettingSectionEnabled('integration-api'), true)
++  assert.equal(isCnzFeatureSettingSectionEnabled('integrations.api'), false)
 +  assert.equal(isCnzFeatureSettingSectionEnabled('platform-api-keys'), false)
-+  for (const section of ['integrations.im', 'integrations.embed', 'integrations.mcpserver', 'integrations.cli', 'integrations.chrome', 'integrations.claw']) {
++  for (const section of ['integration-im', 'integration-embed', 'integration-mcpserver', 'integration-cli', 'integration-chrome', 'integration-claw']) {
 +    assert.equal(isCnzFeatureSettingSectionEnabled(section), false, section)
 +  }
 +})
 +
++test('CNZ API integration accepts the documented legacy deep-link alias', () => {
++  assert.equal(normalizeSettingsSection('api'), 'integration-api')
++})
+ 
  test('CNZ navigation keeps knowledge administration and account settings', () => {
-@@ -34,7 +50,7 @@
+   assert.equal(isCnzFeatureMenuPathEnabled('knowledge-bases'), true)
+@@ -34,7 +52,7 @@ test('CNZ settings keep model, parser, workspace and system operations', () => {
  })
  
  test('CNZ settings hide unrelated extensions and reject direct links', () => {
 -  for (const section of ['ollama', 'weknoracloud', 'websearch', 'chathistory', 'defaults', 'memory', 'vectorstore', 'storage', 'sandbox', 'platform-api-keys', 'assistant', 'envvars', 'credentialvault', 'integrations.api', 'unknown']) {
-+  for (const section of ['ollama', 'weknoracloud', 'websearch', 'chathistory', 'defaults', 'memory', 'vectorstore', 'storage', 'sandbox', 'platform-api-keys', 'assistant', 'envvars', 'credentialvault', 'integrations.im', 'integrations.embed', 'integrations.mcpserver', 'unknown']) {
++  for (const section of ['ollama', 'weknoracloud', 'websearch', 'chathistory', 'defaults', 'memory', 'vectorstore', 'storage', 'sandbox', 'platform-api-keys', 'assistant', 'envvars', 'credentialvault', 'integrations.api', 'integration-im', 'integration-embed', 'integration-mcpserver', 'integration-cli', 'integration-chrome', 'integration-claw', 'unknown']) {
      assert.equal(isCnzFeatureSettingSectionEnabled(section), false, section)
    }
  })
+diff --git a/frontend/src/config/cnzFeatureProfile.ts b/frontend/src/config/cnzFeatureProfile.ts
+index 394017b..474029f 100644
+--- a/frontend/src/config/cnzFeatureProfile.ts
++++ b/frontend/src/config/cnzFeatureProfile.ts
+@@ -28,6 +28,7 @@ export const CNZ_ALLOWED_SETTING_SECTIONS = new Set([
+   'userprofile',
+   'tenant',
+   'members',
++  'integration-api',
+ ])
+ 
+ export function isCnzFeatureMenuPathEnabled(path: string): boolean {
