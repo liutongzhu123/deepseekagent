@@ -1,6 +1,6 @@
 # P1-3 WeKnora 运营与评测
 
-> 状态（2026-12-03）：发布幂等/元数据对齐、运营脚本、22 条问答评测集与本地基线已完成。testkb 只读聚合为 1 个知识库、1 条知识、1 个资源和 7 个分块；本次未读资料正文，知识来源是否合成尚未确认。服务器上的知识清理、摘要模型配置和 WeKnora 实时评测仍未执行；在线评测专用 API key 当前未配置，运营清理还需要受限的 manage 权限凭据（见 §7）。
+> 状态（2026-12-04）：发布幂等/元数据对齐、收窄后的 status/cleanup 脚本、22 条问答评测集与本地基线已完成。testkb 只读聚合为 1 个知识库、1 条知识、1 个资源和 7 个分块；本次未读资料正文，知识来源是否合成尚未确认。服务器上的知识清理、摘要模型配置和 WeKnora 实时评测仍未执行；合成评测 key 尚未配置。P0 在线 key 只需 KB 限定 `retrieve + ingest`；模型目录和 KB 模型设置由 WeKnora Owner UI 管理。
 
 > 历史记录：2026-11-29 testkb 门禁检查曾记录 1 个管理员、0 个工作区、0 个知识库。该状态未经本轮复查，不代表当前线上状态。部署或评测前须重新只读检查实际工作区、知识库和成员权限。
 
@@ -11,7 +11,7 @@
 WeKnora 是 P0 的唯一知识底座。本轮处理计划中的四件事：
 
 1. **发布幂等**：同一 `standard_id + revision` 重复发布只更新同一条 knowledge，不新增重复文档；
-2. **知识库运营**：可重复地检查重复/解析失败/卡住记录，按显式 `--apply` 清理，核对摘要模型；
+2. **知识库运营**：检查重复/解析失败/卡住记录；经人工核对后按显式 `--apply` 清理 P0 标准记录。摘要模型由 WeKnora Owner 管理界面维护；P0 key 不获得模型或 KB 管理能力；
 3. **引用一致性**：发布正文的 `〔标准号 | 条款 | 页码 | 类型 | 项目〕` 头、`custom_metadata` 和 P0 本地记录互相对齐；
 4. **评测基线**：20–30 条问答（库内命中、同义改写、库外拒答），记录命中率/拒答率/引用准确率/延迟。
 
@@ -43,7 +43,7 @@ WeKnora 是 P0 的唯一知识底座。本轮处理计划中的四件事：
 脚本：`scripts/weknora_ops.py`。默认只读；`--apply` 才删除/修改。
 
 ```bash
-# 只读体检：KB 配置、摘要模型、解析状态分布、重复组、失败/卡住文档
+# 只读体检：KB 标识/模型设置 ID、解析状态分布、重复组、失败/卡住文档
 .venv/bin/python scripts/weknora_ops.py status
 
 # 输出 JSON / 留档
@@ -54,27 +54,21 @@ WeKnora 是 P0 的唯一知识底座。本轮处理计划中的四件事：
 .venv/bin/python scripts/weknora_ops.py cleanup --delete-failed
 .venv/bin/python scripts/weknora_ops.py cleanup --delete-failed --apply
 
-# 查看模型
-.venv/bin/python scripts/weknora_ops.py models
-
-# 配置摘要模型（先 dry-run，确认后 --apply）
-.venv/bin/python scripts/weknora_ops.py summary --model-id <model-id>
-.venv/bin/python scripts/weknora_ops.py summary --model-id <model-id> --apply
 ```
+
+`status` 使用 P0 服务 key 的 `retrieve` 能力，不读取模型目录；`cleanup` 还需 `ingest` 才能删除 P0 标准记录。模型目录与 KB 摘要模型通过 WeKnora Owner 管理界面维护，不通过 P0 的 API key 管理脚本。
 
 清理规则：
 
 - 只处理标题以 `P0 |` 开头的重复组，避免误删其他知识库内容；
-- 每组保留 `parse_status=completed` 优先、`updated_at` 最新的一条；
-- `--delete-failed` 删除 `parse_status=failed` 的文档；`pending/processing` 只在 `status` 中列出，不自动删；
+- 每组按 `parse_status=completed` 优先、`updated_at` 最新选择建议保留项；清理计划生成时，仍被 P0 已发布标准引用的 WeKnora knowledge ID 会受保护，不进入删除计划。若它不是建议保留项，脚本仍跳过删除，需先由业务流程解除或更新引用并人工复核；
+- `--delete-failed` 只删除标题以 `P0 |` 开头且 `parse_status=failed` 的文档；其他失败资料只报告、不删除；`pending/processing/finalizing/deleting` 只在 `status` 中列出，不自动删；状态未知或字段不全的重复组整组跳过；
+- 如果无法读取 P0 已发布知识引用，清理会直接失败，不生成删除计划；
 - 删除是 WeKnora 异步任务，脚本报告每个 ID 的结果；失败会以非零退出并列出错误。
 
-摘要模型：
+`--apply` 每次删除前都会重新读取 P0 引用及 WeKnora 当前标题/解析状态；如果任一读取失败则停止后续删除，若 ID 新增引用、标题变化或状态变化则跳过。由于 P0 发布、WeKnora 手工编辑/重解析与独立清理命令不共享跨进程锁，执行实际清理前必须暂停这些写入并等待解析任务结束，并确保脚本使用与目标 P0 实例相同的数据源配置；预览计划不能替代维护窗口。
 
-- `status` 检查 `summary_model_id` 是否存在、是否在 `GET /api/v1/models` 中；
-- 缺失时提示“摘要/自动标签/AI 描述会缺失”；
-- `summary --apply` 通过 `PATCH /api/v1/knowledge-bases/{kb}` 写入 `summary_model_id`；
-  需要 KB manage 权限，且模型必须已在当前空间创建。
+摘要模型由 WeKnora Owner 在 KB 设置界面选择。P0 的 status 报告 KB 中已有的 `summary_model_id`，若未配置则告警；不调用 `GET /models` 或 `PATCH /knowledge-bases/{kb}`，因此 P0 服务 key 无需 `manage_models` 或 `manage_kbs`。
 
 ## 4. 权限与审计口径
 
@@ -89,8 +83,7 @@ P0 是 WeKnora 业务知识库的唯一写入方；权限映射：
 
 - P0 侧发布/问答/审计事件写 `audit_events`（或 JSONL）：`standard_published`、
   `standard_asked`、`task_failed` 等；WeKnora 直接访问只给运维/管理员。
-- 生产建议给 ops 脚本单独 API key（需要清理时临时启用 `ingest/manage_kbs`），
-  P0 服务 key 只保留发布与检索所需权限。
+- P0 服务 key 只保留 KB 限定的 `retrieve + ingest`；status 不调用模型管理 API，清理仅处理 P0 前缀记录。WeKnora 的模型和 KB 设置只由 Owner UI 管理，不向 P0 或 ops 脚本发放 `manage_models` / `manage_kbs` API key。
 - 历史 `admin/reviewer/sales/viewer` 是旧 P0 权限名，不是中汽角色。历史 reviewer 的报告审核/标准复核授权逐账号确认，确认前不迁移、不自动映射；该项审核授权不等同于 WeKnora 知识管理权限。新账号只使用上述四个角色，数据范围另行授权。
 - 新业务经理/技术账号默认启用显式项目范围；空授权列表不会从 WeKnora 检索任何项目知识，`*` 才是明确的全项目授权。P0 在发送检索请求前按账号项目过滤已发布知识；旧账号在迁移标记前保留原兼容行为。
 - 知识库权限映射先以本文为准；后续若开放客户直接访问，再按 WeKnora 空间/租户权限实现。
@@ -133,12 +126,12 @@ P0 是 WeKnora 业务知识库的唯一写入方；权限映射：
 
 ## 7. 未完成 / 限制
 
-- **未连接真实 WeKnora**：本工单没有服务器/WeKnora 管理凭据，`status/cleanup/summary`
+- **未连接真实 WeKnora**：本工单没有服务器/WeKnora 运行密钥，`status/cleanup`
   未在共享知识库执行；不知道当前是否已有重复/失败记录。上线前请先跑只读 `status` 并留档；
 - 生产评测（`--from-store --mode weknora`）需要已发布 KB、API key 与真实问答集；当前只有
   合成 demo 数据集与关键词基线；
-- 摘要模型需要在 WeKnora 空间内已创建；`summary --apply` 只改 KB 绑定，不负责创建模型；
+- 摘要模型需由 WeKnora Owner 在 KB 设置界面选择，P0 的最小权限 API key 不做该管理操作；
 - 发布幂等依赖标题稳定；若人工改过 WeKnora 标题，仍需用 `custom_metadata` 或 ops 脚本处理；
 - 清理 `failed` 文档会用 WeKnora 异步删除任务，脚本只确认任务已提交，最终删除结果需再跑
   `status` 复核；
-- P0 服务与 ops 脚本共用 API key 的方式只适用于内部运维；对外多租户需单独的 WeKnora 权限方案。
+- `models` 与 `summary` API 管理子命令已移除；Owner 通过 WeKnora KB 设置管理模型。P0 key 不包含 `manage_models` / `manage_kbs`。线上状态、清理和评测仍未执行；执行前须确认使用合成资料，并按本节明确的最小密钥能力配置。

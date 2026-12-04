@@ -139,7 +139,6 @@ def test_ops_cleanup_plan_and_apply(monkeypatch):
 
     status = {
         "kb": {"id": "kb-1", "name": "KB", "summary_model_id": "", "embedding_model_id": ""},
-        "models": [],
         "knowledge": {
             "total": 3,
             "by_parse_status": {"completed": 2, "failed": 1},
@@ -147,20 +146,297 @@ def test_ops_cleanup_plan_and_apply(monkeypatch):
                 "P0 | Q/TEST | 测试标准": [
                     {"id": "kn-new", "parse_status": "completed", "updated_at": "2026-01-02"},
                     {"id": "kn-old", "parse_status": "completed", "updated_at": "2026-01-01"},
-                ]
+                ],
+                "P0 | Q/TEST | 索引中标准": [
+                    {"id": "active-completed", "parse_status": "completed", "updated_at": "2026-01-02"},
+                    {"id": "active-processing", "parse_status": "processing", "updated_at": "2026-01-03"},
+                    {"id": "active-finalizing", "parse_status": "finalizing", "updated_at": "2026-01-04"},
+                    {"id": "active-deleting", "parse_status": "deleting", "updated_at": "2026-01-05"},
+                    {"id": "unknown-status", "updated_at": "2026-01-06"},
+                    {"id": "failed-in-invalid-group", "parse_status": "failed", "updated_at": "2026-01-07"},
+                ],
+                "P0 | Q/TEST | 全部失败且当前引用": [
+                    {"id": "failed-old", "parse_status": "failed", "updated_at": "2026-01-02"},
+                    {"id": "failed-current", "parse_status": "failed", "updated_at": "2026-01-03"},
+                ],
+                "其他资料": [
+                    {"id": "unrelated-new", "parse_status": "completed", "updated_at": "2026-01-02"},
+                    {"id": "unrelated-old", "parse_status": "completed", "updated_at": "2026-01-01"},
+                ],
             },
-            "failed": [{"id": "kn-failed", "title": "P0 | broken", "parse_status": "failed"}],
+            "failed": [
+                {"id": "kn-failed", "title": "P0 | broken", "parse_status": "failed"},
+                {"id": "failed-in-invalid-group", "title": "P0 | Q/TEST | 索引中标准", "parse_status": "failed"},
+                {"id": "kn-unrelated", "title": "其他资料", "parse_status": "failed"},
+            ],
             "pending": [],
         },
         "warnings": [],
     }
-    monkeypatch.setattr(weknora_ops, "collect_status", lambda: status)
-    monkeypatch.setattr(weknora_ops.weknora, "delete_knowledge", lambda knowledge_id: {"ok": True})
-    plan = weknora_ops.cleanup(apply=False, delete_failed=True)
-    assert {item["id"] for item in plan["plan"]} == {"kn-old", "kn-failed"}
+    cfg = weknora.WeKnoraConfig("http://weknora.test", "runtime-key", "kb-1")
+    deleted = []
+    monkeypatch.setattr(weknora_ops, "collect_status", lambda _cfg=None: status)
+    protected_reads = iter([
+        ["kn-old", "failed-current"],
+        ["kn-old", "failed-current"],
+        ["kn-old", "failed-current"],
+        ["kn-old", "failed-current"],
+        ["kn-old", "failed-current"],
+    ])
+    monkeypatch.setattr(
+        weknora_ops.standard_store,
+        "published_knowledge_ids_strict",
+        lambda: next(protected_reads),
+    )
+    monkeypatch.setattr(
+        weknora_ops.weknora,
+        "delete_knowledge",
+        lambda knowledge_id, actual_cfg=None: deleted.append((knowledge_id, actual_cfg)) or {"ok": True},
+    )
+    remote_records = {
+        "kn-failed": {"id": "kn-failed", "title": "P0 | broken", "parse_status": "failed", "knowledge_base_id": "kb-1"},
+        "failed-old": {"id": "failed-old", "title": "P0 | Q/TEST | 全部失败且当前引用", "parse_status": "failed", "knowledge_base_id": "kb-1"},
+    }
+    monkeypatch.setattr(weknora_ops.weknora, "get_knowledge", lambda knowledge_id, _cfg=None: remote_records[knowledge_id])
+    plan = weknora_ops.cleanup(apply=False, delete_failed=True, cfg=cfg)
+    assert {item["id"] for item in plan["plan"]} == {"kn-failed", "failed-old"}
+    assert not {item["id"] for item in plan["plan"]} & {
+        "kn-unrelated", "unrelated-new", "unrelated-old", "active-processing",
+        "active-finalizing", "active-deleting", "unknown-status", "failed-current",
+        "failed-in-invalid-group",
+    }
+    assert {item.get("title") for item in plan["skipped"]} == {"P0 | Q/TEST | 索引中标准"}
     assert plan["deleted"] == []
-    applied = weknora_ops.cleanup(apply=True, delete_failed=True)
-    assert {item["id"] for item in applied["deleted"]} == {"kn-old", "kn-failed"}
+    applied = weknora_ops.cleanup(apply=True, delete_failed=True, cfg=cfg)
+    assert {item["id"] for item in applied["deleted"]} == {"kn-failed", "failed-old"}
+    assert {actual_cfg.api_key for _, actual_cfg in deleted} == {"runtime-key"}
+
+
+def test_cleanup_rechecks_references_before_delete(monkeypatch):
+    from scripts import weknora_ops
+
+    cfg = weknora.WeKnoraConfig("http://weknora.test", "runtime-key", "kb-1")
+    status = {
+        "knowledge": {
+            "duplicates": {},
+            "failed": [{"id": "became-current", "title": "P0 | broken", "parse_status": "failed"}],
+        }
+    }
+    protection_reads = iter([[], ["became-current"]])
+    deleted = []
+    monkeypatch.setattr(weknora_ops, "collect_status", lambda _cfg=None: status)
+    monkeypatch.setattr(weknora_ops.standard_store, "published_knowledge_ids_strict", lambda: next(protection_reads))
+    monkeypatch.setattr(weknora_ops.weknora, "get_knowledge", lambda knowledge_id, _cfg=None: {
+        "id": knowledge_id, "title": "P0 | broken", "parse_status": "failed", "knowledge_base_id": "kb-1"
+    })
+    monkeypatch.setattr(weknora_ops.weknora, "delete_knowledge", lambda *a, **k: deleted.append(a))
+
+    result = weknora_ops.cleanup(apply=True, delete_failed=True, cfg=cfg)
+    assert result["deleted"] == []
+    assert result["skipped"] == [{"id": "became-current", "reason": "currently referenced by a published P0 standard"}]
+    assert deleted == []
+
+
+def test_cleanup_stops_if_reference_reread_fails(monkeypatch):
+    from scripts import weknora_ops
+
+    cfg = weknora.WeKnoraConfig("http://weknora.test", "runtime-key", "kb-1")
+    status = {
+        "knowledge": {
+            "duplicates": {},
+            "failed": [{"id": "kn-1", "title": "P0 | broken", "parse_status": "failed"}],
+        }
+    }
+    reads = iter([[], OSError("store unavailable")])
+    deleted = []
+
+    def read_refs():
+        value = next(reads)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    monkeypatch.setattr(weknora_ops, "collect_status", lambda _cfg=None: status)
+    monkeypatch.setattr(weknora_ops.standard_store, "published_knowledge_ids_strict", read_refs)
+    monkeypatch.setattr(weknora_ops.weknora, "get_knowledge", lambda *_args, **_kwargs: pytest.fail("must stop before remote read"))
+    monkeypatch.setattr(weknora_ops.weknora, "delete_knowledge", lambda *a, **k: deleted.append(a))
+
+    result = weknora_ops.cleanup(apply=True, delete_failed=True, cfg=cfg)
+    assert result["deleted"] == []
+    assert result["errors"] == [{"id": "kn-1", "error": "无法重新读取 P0 引用，已停止清理"}]
+    assert deleted == []
+
+
+@pytest.mark.parametrize(
+    ("live_title", "live_status"),
+    [
+        ("P0 | broken", "processing"),
+        ("P0 | broken", "completed"),
+        ("renamed outside P0", "failed"),
+    ],
+)
+def test_cleanup_skips_changed_remote_record(monkeypatch, live_title, live_status):
+    from scripts import weknora_ops
+
+    cfg = weknora.WeKnoraConfig("http://weknora.test", "runtime-key", "kb-1")
+    status = {
+        "knowledge": {
+            "duplicates": {},
+            "failed": [{"id": "kn-1", "title": "P0 | broken", "parse_status": "failed"}],
+        }
+    }
+    deleted = []
+    monkeypatch.setattr(weknora_ops, "collect_status", lambda _cfg=None: status)
+    monkeypatch.setattr(weknora_ops.standard_store, "published_knowledge_ids_strict", lambda: [])
+    monkeypatch.setattr(
+        weknora_ops.weknora,
+        "get_knowledge",
+        lambda _knowledge_id, _cfg=None: {"id": "kn-1", "title": live_title, "parse_status": live_status, "knowledge_base_id": "kb-1"},
+    )
+    monkeypatch.setattr(weknora_ops.weknora, "delete_knowledge", lambda *a, **k: deleted.append(a))
+
+    result = weknora_ops.cleanup(apply=True, delete_failed=True, cfg=cfg)
+    assert result["deleted"] == []
+    assert result["skipped"] == [{"id": "kn-1", "reason": "remote title or parse status changed after planning"}]
+    assert deleted == []
+
+
+def test_cleanup_stops_if_remote_state_cannot_be_read(monkeypatch):
+    from scripts import weknora_ops
+
+    cfg = weknora.WeKnoraConfig("http://weknora.test", "runtime-key", "kb-1")
+    status = {
+        "knowledge": {
+            "duplicates": {},
+            "failed": [{"id": "kn-1", "title": "P0 | broken", "parse_status": "failed"}],
+        }
+    }
+    deleted = []
+    monkeypatch.setattr(weknora_ops, "collect_status", lambda _cfg=None: status)
+    monkeypatch.setattr(weknora_ops.standard_store, "published_knowledge_ids_strict", lambda: [])
+    monkeypatch.setattr(
+        weknora_ops.weknora,
+        "get_knowledge",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(weknora.WeKnoraUnavailable("read failed")),
+    )
+    monkeypatch.setattr(weknora_ops.weknora, "delete_knowledge", lambda *a, **k: deleted.append(a))
+
+    result = weknora_ops.cleanup(apply=True, delete_failed=True, cfg=cfg)
+    assert result["deleted"] == []
+    assert result["errors"][0]["id"] == "kn-1"
+    assert "停止清理" in result["errors"][0]["error"]
+    assert deleted == []
+
+
+def test_cli_returns_nonzero_when_cleanup_reports_errors(monkeypatch, capsys):
+    from scripts import weknora_ops
+
+    cfg = weknora.WeKnoraConfig("http://weknora.test", "runtime-key", "kb-1")
+    monkeypatch.setattr(weknora_ops.weknora, "config_from_env", lambda: cfg)
+    monkeypatch.setattr(
+        weknora_ops,
+        "cleanup",
+        lambda *_args, **_kwargs: {"errors": [{"id": "kn-1", "error": "delete failed"}]},
+    )
+    assert weknora_ops.main(["cleanup", "--apply"]) == 1
+    assert "delete failed" in capsys.readouterr().out
+
+
+def test_cleanup_fails_closed_when_published_reference_file_is_corrupt(monkeypatch, tmp_path):
+    from scripts import weknora_ops
+
+    cfg = weknora.WeKnoraConfig("http://weknora.test", "runtime-key", "kb-1")
+    status = {
+        "knowledge": {
+            "duplicates": {"P0 | Q/TEST | 测试标准": [
+                {"id": "kn-new", "parse_status": "completed", "updated_at": "2026-01-02"},
+                {"id": "kn-old", "parse_status": "completed", "updated_at": "2026-01-01"},
+            ]},
+            "failed": [],
+        }
+    }
+    deleted = []
+    monkeypatch.setattr(weknora_ops, "collect_status", lambda _cfg=None: status)
+    monkeypatch.setattr(weknora_ops.standard_store.store.config, "postgres_enabled", lambda: False)
+    monkeypatch.setattr(weknora_ops.standard_store, "DATA_DIR", tmp_path)
+    standard_dir = tmp_path / "std_20260101000000_abcdef"
+    standard_dir.mkdir()
+    (standard_dir / "kb.json").write_text("{ damaged", encoding="utf-8")
+    monkeypatch.setattr(weknora_ops.weknora, "delete_knowledge", lambda *a, **k: deleted.append(a))
+
+    with pytest.raises(weknora.WeKnoraError, match="拒绝规划清理"):
+        weknora_ops.cleanup(apply=True, delete_failed=True, cfg=cfg)
+    assert deleted == []
+
+
+def test_status_does_not_use_model_management_routes(monkeypatch):
+    from scripts import weknora_ops
+
+    cfg = weknora.WeKnoraConfig("http://weknora.test", "runtime-key", "kb-1")
+    monkeypatch.setattr(
+        weknora_ops.weknora,
+        "get_knowledge_base",
+        lambda actual_cfg=None: {"id": "kb-1", "summary_model_id": "summary-1"},
+    )
+    monkeypatch.setattr(weknora_ops.weknora, "iter_knowledge", lambda **kwargs: [])
+    monkeypatch.setattr(
+        weknora_ops.weknora,
+        "list_models",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("runtime must not call GET /models")),
+        raising=False,
+    )
+
+    result = weknora_ops.collect_status(cfg)
+    assert result["kb"]["summary_model_id"] == "summary-1"
+    assert "models" not in result
+
+
+def test_status_groups_all_active_parse_states(monkeypatch):
+    from scripts import weknora_ops
+
+    cfg = weknora.WeKnoraConfig("http://weknora.test", "runtime-key", "kb-1")
+    monkeypatch.setattr(
+        weknora_ops.weknora,
+        "get_knowledge_base",
+        lambda actual_cfg=None: {"id": "kb-1", "summary_model_id": "summary-1"},
+    )
+    monkeypatch.setattr(
+        weknora_ops.weknora,
+        "iter_knowledge",
+        lambda **kwargs: [
+            {"id": f"kn-{state}", "title": f"P0 | {state}", "parse_status": state}
+            for state in ("pending", "processing", "finalizing", "deleting", "completed")
+        ],
+    )
+    result = weknora_ops.collect_status(cfg)
+    assert {item["id"] for item in result["knowledge"]["pending"]} == {
+        "kn-pending", "kn-processing", "kn-finalizing", "kn-deleting"
+    }
+
+
+def test_status_fails_closed_without_runtime_key_before_http(monkeypatch, capsys):
+    from scripts import weknora_ops
+
+    monkeypatch.setattr(weknora_ops.weknora, "config_from_env", lambda: None)
+    monkeypatch.setattr(
+        weknora_ops.weknora,
+        "_client",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("must fail before HTTP")),
+    )
+
+    assert weknora_ops.main(["status"]) == 1
+    assert "P0_WEKNORA_API_KEY" in capsys.readouterr().err
+
+
+def test_cli_rejects_removed_model_management_commands():
+    from scripts import weknora_ops
+
+    with pytest.raises(SystemExit) as exc:
+        weknora_ops.main(["models"])
+    assert exc.value.code == 2
+    with pytest.raises(SystemExit) as exc:
+        weknora_ops.main(["summary", "--model-id", "summary-1"])
+    assert exc.value.code == 2
 
 
 def test_demo_eval_reproduces_refusal_and_hit_metrics():

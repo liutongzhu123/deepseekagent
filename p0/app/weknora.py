@@ -38,6 +38,10 @@ INDEX_WAIT_SECONDS = float(os.getenv("P0_WEKNORA_INDEX_WAIT", "30"))
 # while still giving the model a wider pool than the caller's final count.
 DEFAULT_RERANK_TOP_K = 15
 DEFAULT_RERANK_CANDIDATES = 30
+KNOWLEDGE_PARSE_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+KNOWLEDGE_PARSE_STATUSES = KNOWLEDGE_PARSE_TERMINAL_STATUSES | frozenset(
+    {"pending", "processing", "finalizing", "deleting"}
+)
 
 
 def _positive_int(value: str | None, default: int) -> int:
@@ -171,19 +175,6 @@ def get_knowledge_base(cfg: WeKnoraConfig | None = None) -> dict:
     return payload.get("data") or {}
 
 
-def list_models(cfg: WeKnoraConfig | None = None) -> list[dict]:
-    cfg = cfg or config_from_env()
-    if cfg is None:
-        raise WeKnoraUnavailable("未配置 WeKnora")
-    try:
-        with _client(cfg) as client:
-            payload = _check(client.get("/api/v1/models"))
-    except httpx.HTTPError as exc:
-        raise WeKnoraUnavailable(f"无法连接 WeKnora：{exc}") from exc
-    data = payload.get("data") or []
-    return [item for item in data if isinstance(item, dict)]
-
-
 def list_knowledge_page(
     *,
     page: int = 1,
@@ -239,6 +230,36 @@ def iter_knowledge(
     return items
 
 
+def get_knowledge(knowledge_id: str, cfg: WeKnoraConfig | None = None) -> dict:
+    """Read one knowledge record so destructive maintenance can recheck live state."""
+    cfg = cfg or config_from_env()
+    if cfg is None:
+        raise WeKnoraUnavailable("未配置 WeKnora")
+    try:
+        with _client(cfg) as client:
+            payload = _check(client.get(f"/api/v1/knowledge/{knowledge_id}"))
+    except httpx.HTTPError as exc:
+        raise WeKnoraUnavailable(f"无法连接 WeKnora：{exc}") from exc
+    if not isinstance(payload, dict):
+        raise WeKnoraError("WeKnora 单条知识响应必须是 JSON 对象")
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise WeKnoraError("WeKnora 单条知识响应缺少 data 对象")
+    returned_id = str(data.get("id") or "").strip()
+    title = str(data.get("title") or "").strip()
+    status = str(data.get("parse_status") or "").strip()
+    kb_id = str(data.get("knowledge_base_id") or "").strip()
+    if returned_id != str(knowledge_id).strip():
+        raise WeKnoraError("WeKnora 单条知识响应 ID 与请求不一致")
+    if not title or not status or not kb_id:
+        raise WeKnoraError("WeKnora 单条知识响应缺少标题、解析状态或知识库 ID")
+    if status not in KNOWLEDGE_PARSE_STATUSES:
+        raise WeKnoraError("WeKnora 单条知识响应解析状态未知")
+    if kb_id != str(cfg.kb_id):
+        raise WeKnoraError("WeKnora 知识不属于当前配置的知识库")
+    return data
+
+
 def delete_knowledge(knowledge_id: str, cfg: WeKnoraConfig | None = None) -> dict:
     cfg = cfg or config_from_env()
     if cfg is None:
@@ -265,39 +286,6 @@ def update_custom_metadata(
                     f"/api/v1/knowledge/{knowledge_id}",
                     json={"custom_metadata": metadata},
                 )
-            )
-    except httpx.HTTPError as exc:
-        raise WeKnoraUnavailable(f"无法连接 WeKnora：{exc}") from exc
-    return payload.get("data") or {}
-
-
-def update_summary_model(model_id: str, cfg: WeKnoraConfig | None = None) -> dict:
-    cfg = cfg or config_from_env()
-    if cfg is None:
-        raise WeKnoraUnavailable("未配置 WeKnora")
-    if not (model_id or "").strip():
-        raise WeKnoraError("缺少摘要模型 ID")
-    try:
-        with _client(cfg) as client:
-            payload = _check(
-                client.patch(
-                    f"/api/v1/knowledge-bases/{cfg.kb_id}",
-                    json={"summary_model_id": model_id},
-                )
-            )
-    except httpx.HTTPError as exc:
-        raise WeKnoraUnavailable(f"无法连接 WeKnora：{exc}") from exc
-    return payload.get("data") or {}
-
-
-def regenerate_summary(knowledge_id: str, cfg: WeKnoraConfig | None = None) -> dict:
-    cfg = cfg or config_from_env()
-    if cfg is None:
-        raise WeKnoraUnavailable("未配置 WeKnora")
-    try:
-        with _client(cfg) as client:
-            payload = _check(
-                client.post(f"/api/v1/knowledge/{knowledge_id}/regenerate-summary")
             )
     except httpx.HTTPError as exc:
         raise WeKnoraUnavailable(f"无法连接 WeKnora：{exc}") from exc

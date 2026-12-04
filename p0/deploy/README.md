@@ -184,9 +184,7 @@ cd /opt/cq-ai-p0
 # 清理重复 + 解析失败（先看计划，确认后再 --apply）
 .venv/bin/python scripts/weknora_ops.py cleanup --delete-failed
 .venv/bin/python scripts/weknora_ops.py cleanup --delete-failed --apply
-# 摘要模型：先看了模型列表，再 dry-run / apply
-.venv/bin/python scripts/weknora_ops.py models
-.venv/bin/python scripts/weknora_ops.py summary --model-id <model-id> --apply
+# 模型目录和摘要模型在 WeKnora Owner 的知识库设置中维护，不走 P0 API key
 # 评测（--from-store 使用已发布 KB；--mode weknora 需要服务端配置）
 .venv/bin/python scripts/run_weknora_eval.py \
   --dataset eval/weknora_qa.demo.json --from-store --mode weknora \
@@ -195,7 +193,7 @@ cd /opt/cq-ai-p0
 
 在线评测在发出检索前要求每个本地 KB 都带 WeKnora knowledge ID，且总数不超过 20；缺 ID 或超限会拒绝运行。固定合成资料验收可用 `--knowledge-id <synthetic-knowledge-id>` 限定为一条资源。
 
-清理默认只处理 `P0 |` 开头的重复组，保留 `completed`/最新的一条；详见
+清理只处理 `P0 |` 开头的重复组与解析失败记录；仍被 P0 已发布标准引用的 knowledge ID 永不进入删除计划，无法读取这些引用时清理会失败关闭。详见
 `docs/p1-weknora-ops/README.md`。
 
 工作台 UAT（本地/测试环境，不上生产）：

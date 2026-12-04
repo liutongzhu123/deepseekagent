@@ -1,6 +1,7 @@
 import json
 
 import httpx
+import pytest
 
 from app import standard_qa, weknora
 
@@ -53,6 +54,82 @@ def test_render_markdown_keeps_citation_header():
         "kind_label": "技术要求",
         "item_name": "外观检查",
     }
+
+
+def test_get_knowledge_reads_current_remote_title_and_parse_status(monkeypatch):
+    cfg = weknora.WeKnoraConfig(base_url="http://weknora.test", api_key="sk-test", kb_id="kb-1")
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, request.url.path))
+        return httpx.Response(
+            200,
+            json={"success": True, "data": {
+                "id": "kn-1",
+                "title": "P0 | failed",
+                "parse_status": "processing",
+                "knowledge_base_id": "kb-1",
+            }},
+        )
+
+    monkeypatch.setattr(
+        weknora,
+        "_client",
+        lambda _cfg: httpx.Client(
+            base_url=cfg.base_url,
+            transport=httpx.MockTransport(handler),
+            headers={"X-API-Key": cfg.api_key},
+        ),
+    )
+    assert weknora.get_knowledge("kn-1", cfg) == {
+        "id": "kn-1", "title": "P0 | failed", "parse_status": "processing", "knowledge_base_id": "kb-1"
+    }
+    assert calls == [("GET", "/api/v1/knowledge/kn-1")]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        {"id": "wrong-id", "title": "P0 | failed", "parse_status": "failed", "knowledge_base_id": "kb-1"},
+        {"id": "kn-1", "title": "", "parse_status": "failed", "knowledge_base_id": "kb-1"},
+        {"id": "kn-1", "title": "P0 | failed", "knowledge_base_id": "kb-1"},
+        {"id": "kn-1", "title": "P0 | failed", "parse_status": "failed"},
+        {"id": "kn-1", "title": "P0 | failed", "parse_status": "future-state", "knowledge_base_id": "kb-1"},
+        {"id": "kn-1", "title": "P0 | failed", "parse_status": "failed", "knowledge_base_id": "kb-other"},
+    ],
+)
+def test_get_knowledge_fails_closed_on_incomplete_or_mismatched_record(monkeypatch, data):
+    cfg = weknora.WeKnoraConfig(base_url="http://weknora.test", api_key="sk-test", kb_id="kb-1")
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"success": True, "data": data})
+
+    monkeypatch.setattr(
+        weknora,
+        "_client",
+        lambda _cfg: httpx.Client(base_url=cfg.base_url, transport=httpx.MockTransport(handler)),
+    )
+    try:
+        weknora.get_knowledge("kn-1", cfg)
+    except weknora.WeKnoraError:
+        pass
+    else:
+        raise AssertionError("malformed or cross-KB record must fail closed")
+
+
+def test_get_knowledge_fails_closed_on_nonobject_json(monkeypatch):
+    cfg = weknora.WeKnoraConfig(base_url="http://weknora.test", api_key="sk-test", kb_id="kb-1")
+    monkeypatch.setattr(
+        weknora,
+        "_client",
+        lambda _cfg: httpx.Client(
+            base_url=cfg.base_url,
+            transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=[])),
+        ),
+    )
+    with pytest.raises(weknora.WeKnoraError, match="必须是 JSON 对象"):
+        weknora.get_knowledge("kn-1", cfg)
 
 
 def test_weknora_search_maps_citations(monkeypatch):

@@ -36,9 +36,21 @@
 
 ### API 集成入口的用途
 
-WeKnora 的“API 集成”设置是工作空间 Owner 管理服务端集成凭据的入口。中汽 P0/P1 确实需要 WeKnora REST API：业务后端发布、更新经审核的知识资料，并执行混合检索/知识检索以生成带来源引用的答复；调用由 P0/P1 服务端发起。小程序和员工浏览器只调用 P0/P1，不持有 WeKnora API key，也不直接连接 WeKnora。
+中汽业务需要 WeKnora REST API，调用属于服务端到服务端：小程序和员工浏览器只调用 P0/P1，不持有 WeKnora API key，也不直接连接 WeKnora。现有 P0 用 API 检索知识、发布/更新标准资料、写来源元数据及撤销标准资料。API 设置页只用于 Owner 管理受限服务凭据，不是客户业务页面，也不是每次评测都要操作的入口。
 
-开发评测 key 应只授予 `retrieve`，并限制在唯一合成验收知识库；它只用于检索与引用验收，不代表生产业务凭据已配置或端到端集成已验收。生产服务凭据应放在 P0/P1 服务端私密配置中，按实际发布与检索操作授权，并限制到中汽业务知识库；不需要平台级 API key。WeKnora 页面解决管理员创建/维护凭据的问题，客户的报价、委托和客服流程仍在 P0/P1 工作台。当前 P0 默认使用 KB 路径的 `hybrid-search`，知识库范围 key 可用于此路径；可选 rerank 改走通用 `/knowledge-search`，WeKnora v0.9.1 会拒绝 KB 范围 key 携带的 `knowledge_ids`，因此在实现并验证知识 ID 与 KB 绑定前，不能为此 key 打开 rerank。
+按当前 P0 调用点与 WeKnora v0.9.1 路由门禁，凭据能力如下：
+
+| 用途 | 路由/操作 | 所需能力 | 密钥边界 |
+|---|---|---|---|
+| 合成评测 | `POST /knowledge-bases/{kb}/hybrid-search` | `retrieve` | 仅合成 KB；不能代表生产端到端验收 |
+| P0 在线检索 | `POST /knowledge-bases/{kb}/hybrid-search`；可选 `POST /knowledge-search` | `retrieve` | 服务端私密配置；限定中汽 KB |
+| P0 发布/更新/撤销标准 | `POST /knowledge-bases/{kb}/knowledge/manual`、`PUT /knowledge/manual/{id}`、`PUT /knowledge/{id}`、`DELETE /knowledge/{id}` | `ingest` | 与检索共用 P0 服务端 key；限定中汽 KB |
+| 发布去重、索引状态 | `GET /knowledge-bases/{kb}/knowledge`、`GET /knowledge/{id}` | `retrieve` | 同一 P0 服务端 key |
+| 模型目录和 KB 模型配置 | WeKnora Owner 管理界面 | 不经 P0 API key | 仅由授权管理员在 WeKnora 内操作 |
+
+因此中汽 P0 服务 key 仅需 `retrieve + ingest` 且必须限制到中汽知识库；评测 key 仅需 `retrieve` 且只限合成知识库。平台 key、全租户范围、`full_access`、`manage_kbs` 和 `manage_models` 都不进入 P0 服务配置。运营脚本 `weknora_ops.py` 只保留 status 与显式清理；状态检查仅读 KB/知识记录，摘要模型由 Owner UI 检查和配置。
+
+WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切换、HMAC、桌面端网络绑定、API 文档、Playground 和 full-access 选项。CNZ 只开放 Owner 的租户 API key 管理，隐藏其他面板，并在后端拒绝平台 key、full-access、无 KB 范围及其他 API 能力。当前 P0 默认走 KB 路径 `hybrid-search`；可选 rerank 改用 `/knowledge-search`。WeKnora v0.9.1 会拒绝 KB 范围 key 携带 `knowledge_ids`，因此在另行实现并验证知识 ID 与 KB 绑定前，不启用 P0 rerank。
 
 ## 首次部署与日常运行边界
 

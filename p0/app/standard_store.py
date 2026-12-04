@@ -448,6 +448,32 @@ def published_knowledge_ids(standard_id: str | None = None) -> list[str]:
     return ids
 
 
+def published_knowledge_ids_strict() -> list[str]:
+    """Read current WeKnora references without swallowing storage errors.
+
+    Destructive maintenance uses this variant so a missing store or damaged
+    JSON mirror cannot be mistaken for an empty set of live references.
+    """
+    if store.config.postgres_enabled():
+        records = store.standards.published_kbs()
+    else:
+        if not DATA_DIR.is_dir():
+            raise OSError(f"P0 标准数据目录不存在或不可读: {DATA_DIR}")
+        records = []
+        for directory in sorted(DATA_DIR.iterdir(), reverse=True):
+            if not directory.is_dir():
+                continue
+            path = directory / "kb.json"
+            if path.exists():
+                records.append(json.loads(path.read_text(encoding="utf-8")))
+    ids: list[str] = []
+    for kb in records:
+        knowledge_id = (kb.get("weknora") or {}).get("knowledge_id")
+        if knowledge_id:
+            ids.append(str(knowledge_id))
+    return ids
+
+
 
 def published_kbs(standard_id: str | None = None) -> list[dict]:
     if store.config.postgres_enabled():

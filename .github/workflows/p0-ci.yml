@@ -113,6 +113,13 @@ jobs:
         working-directory: ${{ runner.temp }}/cnz-weknora/WeKnora-0.9.1
         run: go test ./cmd/server -run TestBootstrapCNZWorkspace -count=1
 
+      - name: Run CNZ API key policy and file-route tests
+        working-directory: ${{ runner.temp }}/cnz-weknora/WeKnora-0.9.1
+        run: >-
+          go test ./internal/config ./internal/types ./internal/middleware ./internal/router ./internal/handler
+          -run 'TestIsCNZKnowledgeAdminProfile|TestCNZKnowledgeAdminAPIKeyPolicy|TestCNZGateRejectsUnsafeTenantAPIKeyScopes|TestCNZProfileDoesNotRegisterAPIPrincipalRoutes|TestServeFilesRejectsAPIKeysInCNZProfile|TestValidateCNZTenantAPIKeyScope'
+          -count=1
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -121,7 +128,7 @@ jobs:
         working-directory: ${{ runner.temp }}/cnz-weknora/WeKnora-0.9.1/frontend
         run: |
           npm ci
-          npm test -- src/config/cnzFeatureProfile.test.ts src/config/cnzLoginProfile.test.ts src/components/NewUserGuide.test.ts
+          npm test -- src/config/cnzFeatureProfile.test.ts src/config/cnzLoginProfile.test.ts src/views/integrations/cnzApiIntegrationSurface.test.ts src/components/NewUserGuide.test.ts
           npm run build
 
       - name: Run identity-binding and OIDC verification tests
