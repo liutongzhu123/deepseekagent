@@ -90,8 +90,8 @@ P0_STORE=json
   默认并发 1。任务接口与前端进度、取消/重试见 `docs/p1-async-tasks/README.md`。
 - 首次启动若没有 `P0_ADMIN_PASSWORD`，会在 `data/auth/initial_admin_password.txt`
   生成一次性密码（0600）；设置环境变量后该文件会被删除。
-- `P0_WEKNORA_RERANK=1` 会改用带重排的 `/knowledge-search`，精度更高但明显更慢；
-  默认走 `/knowledge-bases/{kb}/hybrid-search`（向量+关键词，约 0.3 秒）。
+- 中汽 P0 必须按每个候选标准的 `knowledge_ids` 限定 hybrid-search；`P0_WEKNORA_RERANK`
+  必须保持 `0`，因为当前 WeKnora 不支持 KB 限定 key 与 document-scoped rerank 组合，启用会 fail closed。
 - 生产不要设置 `P0_AUTH_DISABLED`；该变量仅供 pytest 使用。
 
 ## OCR 系统依赖
@@ -184,18 +184,16 @@ cd /opt/cq-ai-p0
 # 清理重复 + 解析失败（先看计划，确认后再 --apply）
 .venv/bin/python scripts/weknora_ops.py cleanup --delete-failed
 .venv/bin/python scripts/weknora_ops.py cleanup --delete-failed --apply
-# 摘要模型：先看了模型列表，再 dry-run / apply
-.venv/bin/python scripts/weknora_ops.py models
-.venv/bin/python scripts/weknora_ops.py summary --model-id <model-id> --apply
+# 模型目录和摘要模型在 WeKnora Owner 的知识库设置中维护，不走 P0 API key
 # 评测（--from-store 使用已发布 KB；--mode weknora 需要服务端配置）
 .venv/bin/python scripts/run_weknora_eval.py \
   --dataset eval/weknora_qa.demo.json --from-store --mode weknora \
   --report /var/backups/cq-ai-p0/eval-weknora.json
 ```
 
-在线评测在发出检索前要求每个本地 KB 都带 WeKnora knowledge ID，且总数不超过 20；缺 ID 或超限会拒绝运行。固定合成资料验收可用 `--knowledge-id <synthetic-knowledge-id>` 限定为一条资源。
+在线评测在发出检索前要求每个本地 KB 都带 WeKnora knowledge ID，且总数不超过 20；缺 ID 或超限会拒绝运行。独立合成资料的 dataset 须声明 `synthetic_only: true`、仅含一个稳定 `standard_id`，并可用 `--knowledge-id <synthetic-knowledge-id>` 限定为一条资源。该显式 CLI 作用域只绕过 P0 已发布引用快照；它仍使用 WeKnora 侧 KB 限定密钥和单个 knowledge ID，不能用于 `--from-store` 或业务 HTTP 请求。
 
-清理默认只处理 `P0 |` 开头的重复组，保留 `completed`/最新的一条；详见
+清理只处理 `P0 |` 开头的重复组与解析失败记录；仍被 P0 已发布标准引用的 knowledge ID 永不进入删除计划，无法读取这些引用时清理会失败关闭。详见
 `docs/p1-weknora-ops/README.md`。
 
 工作台 UAT（本地/测试环境，不上生产）：

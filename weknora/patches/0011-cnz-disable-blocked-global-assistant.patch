@@ -181,7 +181,7 @@ diff --git a/frontend/src/config/cnzFeatureProfile.test.ts b/frontend/src/config
 index 800719e..49ec97b 100644
 --- a/frontend/src/config/cnzFeatureProfile.test.ts
 +++ b/frontend/src/config/cnzFeatureProfile.test.ts
-@@ -1,9 +1,11 @@
+@@ -1,10 +1,12 @@
  import assert from 'node:assert/strict'
 +import { readFileSync } from 'node:fs'
  import test from 'node:test'
@@ -192,6 +192,7 @@ index 800719e..49ec97b 100644
 +  isCnzGlobalAssistantEnabled,
  } from './cnzFeatureProfile'
  import { INTEGRATION_TAB_CAPABILITY, INTEGRATION_TAB_MIN_ROLE } from './integrations'
+ import { normalizeSettingsSection } from './settingsRoute'
  
 @@ -54,3 +56,13 @@ test('CNZ settings hide unrelated extensions and reject direct links', () => {
      assert.equal(isCnzFeatureSettingSectionEnabled(section), false, section)

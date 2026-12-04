@@ -44,9 +44,9 @@ Prometheus 示例在 `deploy/monitoring/prometheus.yml`，告警规则在
 | 证书 | `P0CertificateExpiring` | 到期 < 21 天（blackbox exporter） |
 | 黑盒 | `P0BlackboxCheckFailed` | `p0_monitor_up=0` |
 
-模型**调用健康**（非仅配置）目前没有独立指标：WeKnora/摘要模型的可用性由
-`scripts/weknora_ops.py status` 与评测脚本覆盖；后续接 Prometheus blackbox 或
-WeKnora 自己的 `/health` 再补一个 `p0_weknora_up`。
+模型**调用健康**（非仅配置）目前没有独立指标：`scripts/weknora_ops.py status`
+只检查 WeKnora KB/知识记录配置，不调用模型目录或模型服务；现有合成问答评测只覆盖检索、拒答、引用和延迟，不能证明摘要模型实际可用。后续接 Prometheus blackbox 或 WeKnora 自己的 `/health` 再补一个
+`p0_weknora_up`。
 
 ### 黑盒巡检
 

@@ -409,7 +409,16 @@ def publish(standard_id: str) -> dict:
         weknora_result = None
         if weknora.configured():
             try:
-                weknora_result = weknora.publish_standard(record, chunks)
+                weknora_result = weknora.publish_standard(
+                    record,
+                    chunks,
+                    validate_reuse=lambda knowledge_id: _assert_knowledge_id_unique(
+                        standard_id, knowledge_id
+                    ),
+                    validate_created=lambda knowledge_id: _assert_knowledge_id_unique(
+                        standard_id, knowledge_id, allow_replacement=True
+                    ),
+                )
             except weknora.WeKnoraError as exc:
                 if weknora.required():
                     raise weknora.WeKnoraError(f"发布到 WeKnora 失败：{exc}") from exc
@@ -446,6 +455,88 @@ def published_knowledge_ids(standard_id: str | None = None) -> list[str]:
         if knowledge_id:
             ids.append(knowledge_id)
     return ids
+
+
+def published_knowledge_ids_strict() -> list[str]:
+    """Read current WeKnora references without swallowing storage errors.
+
+    Destructive maintenance uses this variant so a missing store or damaged
+    JSON mirror cannot be mistaken for an empty set of live references.
+    """
+    if store.config.postgres_enabled():
+        records = store.standards.published_kbs()
+    else:
+        if not DATA_DIR.is_dir():
+            raise OSError(f"P0 标准数据目录不存在或不可读: {DATA_DIR}")
+        records = []
+        for directory in sorted(DATA_DIR.iterdir(), reverse=True):
+            if not directory.is_dir():
+                continue
+            path = directory / "kb.json"
+            if path.exists():
+                records.append(json.loads(path.read_text(encoding="utf-8")))
+    ids: list[str] = []
+    for kb in records:
+        knowledge_id = (kb.get("weknora") or {}).get("knowledge_id")
+        if knowledge_id:
+            ids.append(str(knowledge_id))
+    return ids
+
+
+def published_knowledge_bindings_strict() -> list[tuple[str, str]]:
+    """Return every published ``(standard_id, knowledge_id)`` without hiding read errors.
+
+    Retrieval uses this complete map to reject a remote knowledge ID shared by
+    multiple local standards, including standards outside the caller's visible
+    project list. F1 unreadable/corrupt snapshots raise; F2 missing identity is
+    retained as an empty owner and conflicts with any matching knowledge ID. A
+    partial snapshot would make that authorization check unsafe.
+    """
+    if store.config.postgres_enabled():
+        records = store.standards.published_kbs()
+    else:
+        if not DATA_DIR.is_dir():
+            raise OSError(f"P0 标准数据目录不存在或不可读: {DATA_DIR}")
+        records = []
+        for directory in sorted(DATA_DIR.iterdir(), reverse=True):
+            if not directory.is_dir():
+                continue
+            path = directory / "kb.json"
+            if path.exists():
+                records.append(json.loads(path.read_text(encoding="utf-8")))
+    bindings: list[tuple[str, str]] = []
+    for kb in records:
+        standard_id = str(kb.get("standard_id") or "").strip()
+        binding = kb.get("weknora")
+        knowledge_id = binding.get("knowledge_id") if isinstance(binding, dict) else None
+        bindings.append((standard_id, str(knowledge_id or "").strip()))
+    return bindings
+
+
+def _assert_knowledge_id_unique(
+    standard_id: str,
+    knowledge_id: str,
+    *,
+    require_self: bool = False,
+    allow_replacement: bool = False,
+) -> None:
+    """F1 read failure, F2 shared ID, and F3 unknown delete ownership fail closed."""
+    try:
+        prior_bindings = published_knowledge_bindings_strict()
+    except Exception as exc:
+        raise weknora.WeKnoraUnavailable(
+            "无法完整核验已发布标准的知识范围，已停止发布"
+        ) from exc
+    owners = {owner_id for owner_id, existing_id in prior_bindings if existing_id == knowledge_id}
+    current_ids = {existing_id for owner_id, existing_id in prior_bindings if owner_id == standard_id and existing_id}
+    if (
+        owners - {standard_id}
+        or (require_self and owners != {standard_id})
+        or (not allow_replacement and current_ids and current_ids != {knowledge_id})
+    ):
+        raise weknora.WeKnoraError(
+            "该 WeKnora 知识 ID 的所有权不唯一或未知，已停止操作"
+        )
 
 
 
@@ -690,7 +781,16 @@ def _knowledge_ids(standard_id: str) -> list[str]:
 
 def _detach_knowledge(standard_id: str) -> tuple[list[str], str]:
     """Delete the standard's WeKnora entries, honouring required/optional mode."""
-    knowledge_ids = _knowledge_ids(standard_id)
+    try:
+        bindings = published_knowledge_bindings_strict()
+    except Exception as exc:
+        raise weknora.WeKnoraUnavailable(
+            "无法完整核验已发布标准的知识范围，已停止下架"
+        ) from exc
+    knowledge_ids = list(dict.fromkeys(
+        knowledge_id for owner_id, knowledge_id in bindings
+        if owner_id == standard_id and knowledge_id
+    ))
     removed: list[str] = []
     weknora_error = ""
     if not knowledge_ids:
@@ -702,6 +802,11 @@ def _detach_knowledge(standard_id: str) -> tuple[list[str], str]:
             )
         return removed, "WeKnora 未配置，远端知识条目未删除"
     for knowledge_id in knowledge_ids:
+        # F1: shared or unknown ownership must not delete a remote document;
+        # F2: a failed full-snapshot read stops before any remote delete.
+        _assert_knowledge_id_unique(standard_id, knowledge_id, require_self=True)
+        if not weknora.assert_knowledge_owner(knowledge_id, standard_id):
+            raise weknora.WeKnoraError("WeKnora 知识不存在，或远端归属未知；已停止下架")
         try:
             weknora.delete_knowledge(knowledge_id)
         except weknora.WeKnoraError as exc:

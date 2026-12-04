@@ -12,6 +12,7 @@ def test_demo_hit_cases_pin_complete_citation_metadata():
     hits = [case for case in dataset["cases"] if case["expect"] == "hit"]
 
     assert len(hits) == 14
+    assert dataset.get("synthetic_only") is True
     assert all(
         case.get("expected_kind") in {"requirement", "method"}
         and case.get("expected_item_name")
@@ -25,7 +26,10 @@ def test_demo_hit_cases_pin_complete_citation_metadata():
 def _dataset():
     return {
         "name": "synthetic eval-mode test",
-        "kbs": [{"weknora": {"knowledge_id": "synthetic-remote-kid"}, "chunks": [{"id": "c1"}]}],
+        "synthetic_only": True,
+        "weknora_title": "Q-DEMO-001-2026.md",
+        "kbs": [{"standard_id": "std_demo", "weknora": {"knowledge_id": "synthetic-remote-kid"},
+                 "chunks": [{"id": "c1", "standard_id": "std_demo"}]}],
         "cases": [
             {
                 "id": "q1",
@@ -232,24 +236,18 @@ def test_from_store_scope_gate_rejects_unmapped_published_kb(monkeypatch):
         evaluator.evaluate(_dataset(), mode="weknora", from_store=True)
 
 
-def test_from_store_can_be_scoped_to_one_explicit_synthetic_item(monkeypatch):
+def test_from_store_rejects_synthetic_override(monkeypatch):
     from app import standard_store
 
     monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
-    monkeypatch.setattr(standard_store, "published_kbs", lambda: [{"chunks": [{"id": "c1"}]}])
-    captured = {}
-
-    def answer(question, kbs, **kwargs):
-        captured["ids"] = [kb["weknora"]["knowledge_id"] for kb in kbs]
-        return _answer("weknora")
-
-    monkeypatch.setattr(evaluator.standard_qa, "answer", answer)
-    report = evaluator.evaluate(
-        _dataset(), mode="weknora", from_store=True, knowledge_id="synthetic-only"
-    )
-
-    assert captured["ids"] == ["synthetic-only"]
-    assert report["results"][0]["mode"] == "weknora"
+    store_reads = []
+    monkeypatch.setattr(standard_store, "published_kbs", lambda: store_reads.append(True) or [])
+    monkeypatch.setattr(evaluator.standard_qa, "answer", lambda *_a, **_kw: pytest.fail("must reject before evaluation"))
+    with pytest.raises(ValueError, match="not --from-store"):
+        evaluator.evaluate(
+            _dataset(), mode="weknora", from_store=True, knowledge_id="synthetic-only"
+        )
+    assert store_reads == []
 
 
 def test_from_store_scope_gate_rejects_more_than_twenty_records(monkeypatch):
@@ -280,21 +278,51 @@ def test_cli_knowledge_id_scopes_synthetic_dataset(monkeypatch, tmp_path, capsys
     dataset_path.write_text(json.dumps(_dataset()), encoding="utf-8")
     captured = {}
 
-    def answer(question, kbs, **kwargs):
+    def answer_weknora(question, kbs, **kwargs):
         captured["ids"] = [kb["weknora"]["knowledge_id"] for kb in kbs]
+        captured["trusted_binding"] = kwargs["trusted_eval_binding"]
         return _answer("weknora")
 
-    monkeypatch.setattr(evaluator.standard_qa, "answer", answer)
+    monkeypatch.setattr(evaluator.standard_qa, "answer_weknora", answer_weknora)
     result = evaluator.main(
         ["--dataset", str(dataset_path), "--mode", "weknora", "--knowledge-id", "synthetic-only"]
     )
 
     assert result == 0
     assert captured["ids"] == ["synthetic-only"]
+    assert captured["trusted_binding"] == ("std_demo", "synthetic-only", "Q-DEMO-001-2026.md")
     assert json.loads(dataset_path.read_text(encoding="utf-8"))["kbs"][0].get("weknora") == {
         "knowledge_id": "synthetic-remote-kid"
     }
     assert "实际模式：`weknora`" in capsys.readouterr().out
+
+
+def test_full_marked_demo_eval_keeps_all_online_searches_on_one_synthetic_id(monkeypatch):
+    from app import standard_store
+
+    dataset_path = Path(__file__).resolve().parents[1] / "eval" / "weknora_qa.demo.json"
+    dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    monkeypatch.setattr(evaluator.weknora, "config_from_env",
+                        lambda: evaluator.weknora.WeKnoraConfig("http://x", "k", "kb"))
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict",
+                        lambda: pytest.fail("synthetic eval must not read business publication snapshot"))
+    monkeypatch.setattr(evaluator.weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
+    scopes = []
+
+    def fake_search(_question, chunks, *, knowledge_ids, **_kwargs):
+        scopes.append(list(knowledge_ids))
+        chunk = chunks[0]
+        return {"citations": [{**chunk, "quote": chunk["text"],
+                               "weknora_knowledge_id": "synthetic-wk-1", "score": 0.8}],
+                "top_score": 0.8, "meta": {}, "kb_id": "kb"}
+
+    monkeypatch.setattr(evaluator.weknora, "search", fake_search)
+    report = evaluator.evaluate(dataset, mode="weknora", knowledge_id="synthetic-wk-1")
+
+    assert report["total"] == 22
+    assert len(scopes) == 14
+    assert scopes == [["synthetic-wk-1"]] * 14
 
 
 def test_cli_returns_configuration_error_for_explicit_weknora_mode(monkeypatch, tmp_path, capsys):

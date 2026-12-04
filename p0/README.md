@@ -63,7 +63,7 @@ P1 WeKnora 运营与评测增量（0.7.3，P1-3）：
 
 - **发布幂等**——本地 `knowledge_id` 失效或缺失时，按确定性标题查找已有知识并更新；多个同名保留 completed/最新的一条；
 - **元数据对齐**——发布后写 `custom_metadata`（P0 标准 ID、标准号、名称、修订、项目），供去重与引用核对；
-- **运营脚本**——`scripts/weknora_ops.py` 只读体检摘要模型/解析状态/重复/失败，`--apply` 才清理；支持配置摘要模型；
+- **运营脚本**——`scripts/weknora_ops.py` 用 P0 限定 key 检查解析状态/重复/失败；`--apply` 才清理 P0 标准记录。模型目录与摘要模型由 WeKnora Owner UI 管理，不赋予 P0 key 模型/KB 管理权限；
 - **评测基线**——`scripts/run_weknora_eval.py` + 22 条 demo 问答集，输出命中率/拒答率/引用准确率/延迟；
 - 运行手册与限制见 [`docs/p1-weknora-ops/README.md`](../docs/p1-weknora-ops/README.md)。
 
@@ -327,11 +327,7 @@ API 返回 `sales_quote_skipped_reason`。这保证报价金额不会由模型�
 （T405 实测，见 `docs/eval-p1-rerank-budget.md`）。
 `P0_EMBEDDING_BATCH` 默认由 32 调大到 64，提升建索引/批量 embedding 吞吐（不改变单次问答结果）。
 
-**问答链路走 knowledge-search（T404）**：`standards/ask` 的 WeKnora 路径**默认走裸 hybrid-search**
-（T405 评估结论：10/15 候选的 rerank 仍远高于 2 s）。显式设 `P0_WEKNORA_RERANK=1`
-才走 `/knowledge-search`（带 rerank）；`standard_qa.answer(..., rerank=False)` 可按单次调用回退。若服务端没有可用
-rerank 模型，WeKnora 按检索顺序返回，不阻断问答；返回的 `retrieval.rerank` 标记本次是否走了 rerank。
-命中质量对比脚本：`p0/scripts/compare_retrieval.py`（同一查询集跑 hybrid vs rerank，输出命中率/引用准确率/P95）。
+**问答检索范围**：`standards/ask` 以候选内容中的稳定 P0 `standard_id` 解析 `knowledge_ids`，并检查全部已发布绑定与 WeKnora 远端 `custom_metadata.p0_standard_id` 一对一匹配；仅保留带精确授权 ID 的引用。缺失/冲突绑定、远端归属不符或无法读取完整绑定快照时，在改写问题或发请求前拒答。同一标准编号可存在于多个项目，不能作为知识绑定主键。发布前复核最终远端 ID，下架前同时校验唯一本地引用和远端归属；归属未知时不覆盖、不删除。CNZ WeKnora v0.9.1 不支持同时使用 KB 限定 key 与 document-scoped rerank，因此 `P0_WEKNORA_RERANK` 必须保持关闭；若显式开启，限定检索会 fail closed。独立合成评测可使用 `p0/scripts/bench_weknora_retrieval.py` 直接比较 WeKnora 检索原语；旧 `compare_retrieval.py` 会进入 P0 问答链路，不应用来开启或验收 rerank。
 
 
 ## 标准解析 Schema（v0.1 + P1 OCR 字段）

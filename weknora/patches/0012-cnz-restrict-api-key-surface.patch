@@ -1,0 +1,811 @@
+diff --git a/frontend/src/config/cnzFeatureProfile.test.ts b/frontend/src/config/cnzFeatureProfile.test.ts
+index 46fb3d3..6138008 100644
+--- a/frontend/src/config/cnzFeatureProfile.test.ts
++++ b/frontend/src/config/cnzFeatureProfile.test.ts
+@@ -9,6 +9,7 @@ import {
+ } from './cnzFeatureProfile'
+ import { INTEGRATION_TAB_CAPABILITY, INTEGRATION_TAB_MIN_ROLE } from './integrations'
+ import { normalizeSettingsSection } from './settingsRoute'
++import { isCnzApiSettingsSurfaceEnabled, isCnzTenantAPIKeyCapabilityAllowed } from './cnzFeatureProfile'
+ 
+ // Failure cases: F1 canonical API tab hidden; F2 capability ID confused with nav section; F3 platform keys leak; F4 other integrations leak; F5 deep link fails to normalize.
+ test('CNZ exposes only owner-scoped tenant API integration settings', () => {
+@@ -22,6 +23,18 @@ test('CNZ exposes only owner-scoped tenant API integration settings', () => {
+   }
+ })
+ 
++test('CNZ API settings expose only scoped tenant key management', () => {
++  assert.equal(isCnzApiSettingsSurfaceEnabled('tenant-api-keys'), true)
++  for (const surface of ['desktop-network', 'api-docs', 'principal-mode', 'playground', 'full-access']) {
++    assert.equal(isCnzApiSettingsSurfaceEnabled(surface), false, surface)
++  }
++  assert.equal(isCnzTenantAPIKeyCapabilityAllowed('retrieve'), true)
++  assert.equal(isCnzTenantAPIKeyCapabilityAllowed('ingest'), true)
++  for (const capability of ['chat', 'read_agents', 'manage_kbs', 'manage_members', 'manage_models']) {
++    assert.equal(isCnzTenantAPIKeyCapabilityAllowed(capability), false, capability)
++  }
++})
++
+ test('CNZ API integration accepts the documented legacy deep-link alias', () => {
+   assert.equal(normalizeSettingsSection('api'), 'integration-api')
+ })
+diff --git a/frontend/src/config/cnzFeatureProfile.ts b/frontend/src/config/cnzFeatureProfile.ts
+index 9d90a5e..fac8662 100644
+--- a/frontend/src/config/cnzFeatureProfile.ts
++++ b/frontend/src/config/cnzFeatureProfile.ts
+@@ -43,6 +43,19 @@ export function isCnzFeatureSettingSectionEnabled(section: string): boolean {
+   return CNZ_ALLOWED_SETTING_SECTIONS.has(section)
+ }
+ 
++// F1-F5 keep CNZ's API panel to tenant key management; upstream principal,
++// desktop-network, docs, playground, and full-access controls stay unavailable.
++const CNZ_ALLOWED_API_SETTINGS_SURFACES = new Set(['tenant-api-keys'])
++const CNZ_ALLOWED_TENANT_API_KEY_CAPABILITIES = new Set(['retrieve', 'ingest'])
++
++export function isCnzApiSettingsSurfaceEnabled(surface: string): boolean {
++  return CNZ_ALLOWED_API_SETTINGS_SURFACES.has(surface)
++}
++
++export function isCnzTenantAPIKeyCapabilityAllowed(capability: string): boolean {
++  return CNZ_ALLOWED_TENANT_API_KEY_CAPABILITIES.has(capability)
++}
++
+ /**
+  * Failure cases covered by the CNZ frontend profile:
+  * F1: the CNZ server denies generic assistant session creation with 404.
+diff --git a/frontend/src/i18n/locales/en-US/datasource.ts b/frontend/src/i18n/locales/en-US/datasource.ts
+index 32df485..983542c 100644
+--- a/frontend/src/i18n/locales/en-US/datasource.ts
++++ b/frontend/src/i18n/locales/en-US/datasource.ts
+@@ -819,6 +819,7 @@ export default {
+       baseUrlDesc: 'Use this base URL with REST API paths.',
+       apiKeys: 'API Keys',
+       apiKeysDesc: 'Create separate keys per integration and restrict operation permissions plus knowledge-base access.',
++      cnzServerToServerNotice: 'CNZ keys are for server-to-server integration. Never put a key in a browser or mini program. Evaluation keys should only retrieve synthetic data; the P0 service key should be stored in server secrets and limited to the CNZ knowledge base.',
+       createApiKey: 'Create API Key',
+       createApiKeyDialogDesc: 'Choose capabilities and the knowledge-base scope this key may use.',
+       noApiKeys: 'No API keys',
+@@ -878,6 +879,8 @@ export default {
+       capabilityManageTenantSettingsHint: 'Read and update workspace-level integration settings such as API end-user identity mode, request header configuration, and workspace KV settings. Does not include API key management, member management, workspace deletion, or ownership transfer.',
+       apiKeyKnowledgeScope: 'Knowledge bases',
+       apiKeyKnowledgeScopePlaceholder: 'Leave empty to allow all knowledge bases',
++      apiKeyScopeRequired: 'Select at least one knowledge base; unscoped keys are disabled.',
++      cnzFullAccessBlocked: 'Full-access keys are blocked by CNZ policy',
+       allKnowledgeBases: 'All knowledge bases',
+       editApiKeyScope: 'Edit API key',
+       editApiKeyScopeDesc: 'Change the name and authorization scope of API key "{name}".',
+diff --git a/frontend/src/i18n/locales/ja-JP/datasource.ts b/frontend/src/i18n/locales/ja-JP/datasource.ts
+index 0454fad..a7ffa2a 100644
+--- a/frontend/src/i18n/locales/ja-JP/datasource.ts
++++ b/frontend/src/i18n/locales/ja-JP/datasource.ts
+@@ -819,6 +819,7 @@ export default {
+       baseUrlDesc: 'このベースURLとREST APIのパスを組み合わせて使用します。',
+       apiKeys: 'APIキー',
+       apiKeysDesc: '連携ごとに個別のキーを作成し、操作権限とナレッジベースへのアクセス範囲を制限できます。',
++      cnzServerToServerNotice: 'CNZ のキーはサーバー間連携専用です。ブラウザーやミニプログラムに埋め込まないでください。評価用キーは合成データの検索のみにし、P0 サービスキーはサーバーのシークレットに保存して CNZ ナレッジベースに限定してください。',
+       createApiKey: 'APIキーを作成',
+       createApiKeyDialogDesc: 'このキーに付与する権限とナレッジベースの範囲を選択します。',
+       noApiKeys: 'APIキーがありません',
+diff --git a/frontend/src/i18n/locales/ko-KR/datasource.ts b/frontend/src/i18n/locales/ko-KR/datasource.ts
+index 44cc59e..db581fd 100644
+--- a/frontend/src/i18n/locales/ko-KR/datasource.ts
++++ b/frontend/src/i18n/locales/ko-KR/datasource.ts
+@@ -325,6 +325,7 @@ export default {
+       baseUrlDesc: 'REST API 경로와 함께 사용하세요.',
+       apiKeys: 'API Keys',
+       apiKeysDesc: '통합마다 별도 Key를 만들고 작업 권한 및 접근 가능한 지식베이스 범위를 제한합니다.',
++      cnzServerToServerNotice: 'CNZ 키는 서버 간 연동 전용입니다. 브라우저나 미니 프로그램에 키를 넣지 마세요. 평가 키는 합성 데이터 검색만 허용하고, P0 서비스 키는 서버 비밀 저장소에 보관하며 CNZ 지식베이스로 제한하세요.',
+       createApiKey: 'API Key 생성',
+       createApiKeyDialogDesc: '이 API Key가 사용할 기능과 지식베이스 범위를 선택하세요.',
+       noApiKeys: 'API Key 없음',
+diff --git a/frontend/src/i18n/locales/ru-RU/datasource.ts b/frontend/src/i18n/locales/ru-RU/datasource.ts
+index b0e7eb9..2c76944 100644
+--- a/frontend/src/i18n/locales/ru-RU/datasource.ts
++++ b/frontend/src/i18n/locales/ru-RU/datasource.ts
+@@ -325,6 +325,7 @@ export default {
+       baseUrlDesc: 'Используйте с путями REST API.',
+       apiKeys: 'API Keys',
+       apiKeysDesc: 'Создавайте отдельные ключи для интеграций и ограничивайте права операций и доступ к базам знаний.',
++      cnzServerToServerNotice: 'Ключи CNZ предназначены только для взаимодействия между серверами. Не помещайте ключ в браузер или мини-приложение. Ключ оценки должен только искать синтетические данные; ключ P0 храните в серверном хранилище секретов и ограничьте базой знаний CNZ.',
+       createApiKey: 'Создать API Key',
+       createApiKeyDialogDesc: 'Выберите возможности ключа и доступный диапазон баз знаний.',
+       noApiKeys: 'Нет API keys',
+diff --git a/frontend/src/i18n/locales/zh-CN/datasource.ts b/frontend/src/i18n/locales/zh-CN/datasource.ts
+index 377afa9..7f5ee75 100644
+--- a/frontend/src/i18n/locales/zh-CN/datasource.ts
++++ b/frontend/src/i18n/locales/zh-CN/datasource.ts
+@@ -325,6 +325,7 @@ export default {
+       baseUrlDesc: '与 REST API 路径拼接使用。',
+       apiKeys: 'API Keys',
+       apiKeysDesc: '为不同集成创建独立 Key，并限制操作权限与可访问知识库范围。',
++      cnzServerToServerNotice: '中汽 Key 仅用于服务器间集成，请勿放入浏览器或小程序。评测 Key 只检索合成资料；P0 服务 Key 应存入服务器密钥配置，并限制在中汽知识库。',
+       createApiKey: '创建 API Key',
+       createApiKeyDialogDesc: '选择该 API Key 可用的能力和知识库范围。',
+       noApiKeys: '暂无 API Key',
+@@ -384,6 +385,8 @@ export default {
+       capabilityManageTenantSettingsHint: '允许读取和更新空间级集成设置，例如 API 终端用户身份模式、请求头配置、空间 KV 配置等；不包含 API Key 管理、成员管理、空间删除或所有权转移。',
+       apiKeyKnowledgeScope: '知识库范围',
+       apiKeyKnowledgeScopePlaceholder: '留空表示允许访问全部知识库',
++      apiKeyScopeRequired: '至少选择一个知识库；中汽环境禁止不受限的密钥。',
++      cnzFullAccessBlocked: '该全权限密钥已被中汽策略禁用',
+       allKnowledgeBases: '全部知识库',
+       editApiKeyScope: '编辑 API Key',
+       editApiKeyScopeDesc: '修改 API Key「{name}」的名称和授权范围。',
+diff --git a/frontend/src/i18n/locales/zh-TW/datasource.ts b/frontend/src/i18n/locales/zh-TW/datasource.ts
+index 26e1921..32f1572 100644
+--- a/frontend/src/i18n/locales/zh-TW/datasource.ts
++++ b/frontend/src/i18n/locales/zh-TW/datasource.ts
+@@ -325,6 +325,7 @@ export default {
+       baseUrlDesc: '與 REST API 路徑串接使用。',
+       apiKeys: 'API Keys',
+       apiKeysDesc: '為不同集成建立獨立 Key，並限制操作權限與可存取知識庫範圍。',
++      cnzServerToServerNotice: '中汽 Key 僅供伺服器對伺服器整合使用，請勿放入瀏覽器或小程式。評測 Key 僅用於檢索合成資料；P0 服務 Key 應存放於伺服器密鑰設定，並限制於中汽知識庫。',
+       createApiKey: '建立 API Key',
+       createApiKeyDialogDesc: '選擇該 API Key 可用的能力和知識庫範圍。',
+       noApiKeys: '暫無 API Key',
+diff --git a/frontend/src/views/integrations/ApiIntegrationSettings.vue b/frontend/src/views/integrations/ApiIntegrationSettings.vue
+index dac3fbd..0181971 100644
+--- a/frontend/src/views/integrations/ApiIntegrationSettings.vue
++++ b/frontend/src/views/integrations/ApiIntegrationSettings.vue
+@@ -13,7 +13,7 @@
+ 
+     <div v-else class="api-settings">
+       <section class="settings-band">
+-        <div class="row">
++        <div v-if="isCnzApiSettingsSurfaceEnabled('tenant-api-keys')" class="row">
+           <div class="row-info">
+             <label>{{ $t('integrations.api.baseUrl') }}</label>
+             <p>{{ $t('integrations.api.baseUrlDesc') }}</p>
+@@ -26,7 +26,7 @@
+           </div>
+         </div>
+ 
+-        <template v-if="showDesktopPortSetting || showDesktopBindPublicSetting">
++        <template v-if="isCnzApiSettingsSurfaceEnabled('desktop-network') && (showDesktopPortSetting || showDesktopBindPublicSetting)">
+           <div v-if="showDesktopPortSetting" class="row">
+             <div class="row-info">
+               <label>{{ $t('tenant.api.desktopPortLabel') }}</label>
+@@ -75,7 +75,7 @@
+           </div>
+         </template>
+ 
+-        <div class="row row--doc">
++        <div v-if="isCnzApiSettingsSurfaceEnabled('api-docs')" class="row row--doc">
+           <div class="row-info">
+             <label>{{ $t('tenant.api.docLabel') }}</label>
+             <p>
+@@ -99,6 +99,11 @@
+               {{ $t('integrations.api.createApiKey') }}
+             </t-button>
+           </div>
++          <t-alert
++            v-if="isCnzApiSettingsSurfaceEnabled('tenant-api-keys')"
++            theme="info"
++            :message="$t('integrations.api.cnzServerToServerNotice')"
++          />
+           <div class="api-key-section__body">
+             <div class="api-key-list" :class="{ 'api-key-list--loading': apiKeysLoading }">
+               <div v-if="apiKeysLoading" class="api-key-list__empty">
+@@ -134,7 +139,7 @@
+                             v-if="key.full_access"
+                             class="api-key-access-mode api-key-access-mode--full"
+                           >
+-                            {{ formatApiKeyAccessModeLabel(key) }}
++                            {{ $t('integrations.api.cnzFullAccessBlocked') }}
+                           </span>
+                           <div v-if="!key.full_access" class="api-key-capability-chips">
+                             <span
+@@ -158,6 +163,7 @@
+                       <td>
+                         <div class="api-key-table__actions">
+                           <t-button
++                            v-if="!key.full_access"
+                             shape="square"
+                             variant="text"
+                             :title="$t('integrations.api.editApiKeyScope')"
+@@ -166,6 +172,7 @@
+                             <t-icon name="edit-1" />
+                           </t-button>
+                           <t-button
++                            v-if="!key.full_access"
+                             shape="square"
+                             variant="text"
+                             :title="$t('integrations.api.copy')"
+@@ -193,7 +200,7 @@
+         </div>
+       </section>
+ 
+-      <section class="settings-band principal-section">
++      <section v-if="isCnzApiSettingsSurfaceEnabled('principal-mode')" class="settings-band principal-section">
+         <div class="principal-section__header">
+           <label>{{ $t('integrations.api.principalMode') }}</label>
+           <p>{{ $t('integrations.api.principalModeDesc') }}</p>
+@@ -323,7 +330,7 @@
+           </div>
+         </div>
+ 
+-        <div class="playground-entry">
++        <div v-if="isCnzApiSettingsSurfaceEnabled('playground')" class="playground-entry">
+           <div class="playground-entry__info">
+             <label>{{ $t('integrations.api.playgroundTitle') }}</label>
+             <p>{{ $t('integrations.api.playgroundDesc') }}</p>
+@@ -337,6 +344,7 @@
+     </div>
+ 
+     <SettingDrawer
++      v-if="isCnzApiSettingsSurfaceEnabled('playground')"
+       v-model:visible="playgroundDrawerVisible"
+       class="api-playground-drawer"
+       :title="$t('integrations.api.playgroundTitle')"
+@@ -492,7 +500,7 @@
+           </div>
+           <t-radio-group v-model="apiKeyAccessMode" class="mode-radio api-key-access-type-radio">
+             <t-radio-button value="scoped">{{ $t('integrations.api.apiKeyScopedAccess') }}</t-radio-button>
+-            <t-radio-button value="full">{{ $t('integrations.api.capabilityTenantFull') }}</t-radio-button>
++            <t-radio-button v-if="isCnzApiSettingsSurfaceEnabled('full-access')" value="full">{{ $t('integrations.api.capabilityTenantFull') }}</t-radio-button>
+           </t-radio-group>
+           <p class="scope-hint">
+             {{
+@@ -557,7 +565,7 @@
+             clearable
+             :loading="knowledgeBasesLoading"
+             :options="knowledgeBaseOptions"
+-            :placeholder="$t('integrations.api.apiKeyKnowledgeScopePlaceholder')"
++            :placeholder="$t('integrations.api.apiKeyScopeRequired')"
+           />
+         </div>
+       </div>
+@@ -595,7 +603,7 @@
+           </div>
+           <t-radio-group v-model="editingAPIKeyAccessMode" class="mode-radio api-key-access-type-radio">
+             <t-radio-button value="scoped">{{ $t('integrations.api.apiKeyScopedAccess') }}</t-radio-button>
+-            <t-radio-button value="full">{{ $t('integrations.api.capabilityTenantFull') }}</t-radio-button>
++            <t-radio-button v-if="isCnzApiSettingsSurfaceEnabled('full-access')" value="full">{{ $t('integrations.api.capabilityTenantFull') }}</t-radio-button>
+           </t-radio-group>
+           <p class="scope-hint">
+             {{
+@@ -660,7 +668,7 @@
+             clearable
+             :loading="knowledgeBasesLoading"
+             :options="knowledgeBaseOptions"
+-            :placeholder="$t('integrations.api.apiKeyKnowledgeScopePlaceholder')"
++            :placeholder="$t('integrations.api.apiKeyScopeRequired')"
+           />
+           <p class="scope-hint">{{ $t('integrations.api.editApiKeyScopeHint') }}</p>
+         </div>
+@@ -701,6 +709,7 @@ import {
+   type ApiKeyCapabilityGroup,
+ } from '@/config/apiKeyCapabilities'
+ import { normalizeAPIKeyKnowledgeBaseIDs } from './apiKeyScope'
++import { isCnzApiSettingsSurfaceEnabled, isCnzTenantAPIKeyCapabilityAllowed } from '@/config/cnzFeatureProfile'
+ import { consumeApiPlaygroundSSE } from './apiPlaygroundSSE'
+ import { docsUrl } from '@/utils/docsUrl'
+ 
+@@ -755,6 +764,8 @@ const API_KEY_CAPABILITIES = TENANT_API_KEY_CAPABILITIES
+ const DEFAULT_API_KEY_CAPABILITIES = DEFAULT_TENANT_API_KEY_CAPABILITIES
+ const KB_SCOPED_CAPABILITIES = KB_SCOPED_API_KEY_CAPABILITIES
+ const apiKeyCapabilityGroups = TENANT_API_KEY_CAPABILITY_GROUPS
++  .map((group) => ({ ...group, capabilities: group.capabilities.filter((item) => isCnzTenantAPIKeyCapabilityAllowed(item.value)) }))
++  .filter((group) => group.capabilities.length > 0)
+ 
+ const capabilitySelections = reactive<Record<TenantAPIKeyCapability, boolean>>(
+   API_KEY_CAPABILITIES.reduce((acc, capability) => {
+@@ -1134,7 +1145,9 @@ async function load() {
+   try {
+     // 当前生效空间就是每个请求 X-Tenant-ID 指向的空间，auth store 里已有，
+     // 不必再为拿一个 id 打一次 /auth/me。
+-    await loadAgents()
++    if (isCnzApiSettingsSurfaceEnabled('playground')) {
++      await loadAgents()
++    }
+     const activeTenantId = authStore.effectiveTenantId
+     if (!activeTenantId) {
+       throw new Error(t('integrations.api.loadFailed'))
+@@ -1145,20 +1158,22 @@ async function load() {
+       loadKnowledgeBaseOptions(),
+     ])
+ 
+-    const cfgResp = await getAPIPrincipalConfig(tenantId.value)
+-    if (!cfgResp.success || !cfgResp.data) {
+-      throw new Error(cfgResp.message || t('integrations.api.loadFailed'))
++    if (isCnzApiSettingsSurfaceEnabled('principal-mode')) {
++      const cfgResp = await getAPIPrincipalConfig(tenantId.value)
++      if (!cfgResp.success || !cfgResp.data) {
++        throw new Error(cfgResp.message || t('integrations.api.loadFailed'))
++      }
++      config.value = cfgResp.data
++      form.mode = cfgResp.data.mode || 'tenant'
++      form.direct_header_name = DEFAULT_DIRECT_HEADER_NAME
++      form.signed_token_header_name = DEFAULT_TOKEN_HEADER_NAME
++      form.require_direct_header = cfgResp.data.require_direct_header === true
++      // The plaintext secret is never returned; start with an empty input and
++      // rely on config.has_hmac_secret to reflect whether one is configured.
++      secretInput.value = ''
++      lastSavedSecretInput.value = ''
+     }
+-    config.value = cfgResp.data
+-    form.mode = cfgResp.data.mode || 'tenant'
+-    form.direct_header_name = DEFAULT_DIRECT_HEADER_NAME
+-    form.signed_token_header_name = DEFAULT_TOKEN_HEADER_NAME
+-    form.require_direct_header = cfgResp.data.require_direct_header === true
+-    // The plaintext secret is never returned; start with an empty input and
+-    // rely on config.has_hmac_secret to reflect whether one is configured.
+-    secretInput.value = ''
+-    lastSavedSecretInput.value = ''
+-    ensurePlaygroundAgent()
++    if (isCnzApiSettingsSurfaceEnabled('playground')) ensurePlaygroundAgent()
+   } catch (err: any) {
+     error.value = err?.message || t('integrations.api.loadFailed')
+   } finally {
+@@ -1440,7 +1455,8 @@ function openCreateAPIKeyDialog() {
+   apiKeyForm.knowledge_base_ids = []
+   apiKeyForm.tenant_full_enabled = false
+   API_KEY_CAPABILITIES.forEach((capability) => {
+-    capabilitySelections[capability] = DEFAULT_API_KEY_CAPABILITIES.has(capability)
++    capabilitySelections[capability] = isCnzTenantAPIKeyCapabilityAllowed(capability)
++      && DEFAULT_API_KEY_CAPABILITIES.has(capability)
+   })
+   apiKeyDialogVisible.value = true
+   void loadKnowledgeBaseOptions()
+@@ -1455,6 +1471,10 @@ async function createScopedAPIKey() {
+     MessagePlugin.error(t('integrations.api.apiKeyCapabilitiesRequired'))
+     return
+   }
++  if (apiKeyForm.knowledge_base_ids.length === 0) {
++    MessagePlugin.error(t('integrations.api.apiKeyScopeRequired'))
++    return
++  }
+   apiKeyCreating.value = true
+   try {
+     const resp = await createTenantAPIKey(tenantId.value, {
+@@ -1491,7 +1511,8 @@ function openEditAPIKeyScope(key: TenantAPIKey) {
+     : Math.floor(expiresAt / 1000)
+   const currentCapabilities = new Set(key.capabilities || [])
+   API_KEY_CAPABILITIES.forEach((capability) => {
+-    editingCapabilitySelections[capability] = currentCapabilities.has(capability)
++    editingCapabilitySelections[capability] = isCnzTenantAPIKeyCapabilityAllowed(capability)
++      && currentCapabilities.has(capability)
+   })
+   apiKeyScopeDialogVisible.value = true
+   void loadKnowledgeBaseOptions()
+@@ -1509,6 +1530,10 @@ async function saveAPIKeyConfiguration() {
+     MessagePlugin.error(t('integrations.api.apiKeyCapabilitiesRequired'))
+     return
+   }
++  if (editingAPIKeyForm.knowledge_base_ids.length === 0) {
++    MessagePlugin.error(t('integrations.api.apiKeyScopeRequired'))
++    return
++  }
+   apiKeyScopeSaving.value = true
+   try {
+     const resp = await updateTenantAPIKey(tenantId.value, key.id, {
+diff --git a/frontend/src/views/integrations/cnzApiIntegrationSurface.test.ts b/frontend/src/views/integrations/cnzApiIntegrationSurface.test.ts
+new file mode 100644
+index 0000000..1b66e73
+--- /dev/null
++++ b/frontend/src/views/integrations/cnzApiIntegrationSurface.test.ts
+@@ -0,0 +1,31 @@
++import assert from 'node:assert/strict'
++import test from 'node:test'
++import { readFileSync } from 'node:fs'
++
++const source = readFileSync(new URL('./ApiIntegrationSettings.vue', import.meta.url), 'utf8')
++
++test('CNZ API page gates every non-key-management surface', () => {
++  for (const surface of ['desktop-network', 'api-docs', 'principal-mode', 'playground', 'full-access']) {
++    assert.ok(source.includes(`isCnzApiSettingsSurfaceEnabled('${surface}')`), `missing ${surface} gate`)
++  }
++  assert.ok(source.includes('v-if="!key.full_access"'), 'full-access keys must not be copied or edited in the CNZ UI')
++})
++
++test('CNZ page initialization does not request hidden agent or principal settings', () => {
++  assert.ok(source.includes("if (isCnzApiSettingsSurfaceEnabled('playground')) {\n      await loadAgents()"))
++  assert.ok(source.includes("if (isCnzApiSettingsSurfaceEnabled('principal-mode')) {\n      const cfgResp = await getAPIPrincipalConfig"))
++})
++
++test('CNZ key management requires an explicit knowledge-base scope', () => {
++  assert.equal((source.match(/apiKeyScopeRequired/g) || []).length >= 3, true)
++  assert.ok(source.includes('isCnzTenantAPIKeyCapabilityAllowed(item.value)'))
++})
++
++test('CNZ explains that keys stay on servers and are not evaluation credentials', () => {
++  assert.ok(source.includes("isCnzApiSettingsSurfaceEnabled('tenant-api-keys')"))
++  assert.ok(source.includes('cnzServerToServerNotice'))
++  for (const locale of ['en-US', 'ja-JP', 'ru-RU', 'ko-KR', 'zh-TW', 'zh-CN']) {
++    const messages = readFileSync(new URL(`../../i18n/locales/${locale}/datasource.ts`, import.meta.url), 'utf8')
++    assert.ok(messages.includes('cnzServerToServerNotice'), `missing CNZ key notice for ${locale}`)
++  }
++})
+diff --git a/internal/config/cnz_feature_profile.go b/internal/config/cnz_feature_profile.go
+new file mode 100644
+index 0000000..693faff
+--- /dev/null
++++ b/internal/config/cnz_feature_profile.go
+@@ -0,0 +1,15 @@
++package config
++
++import (
++	"os"
++	"strings"
++)
++
++const (
++	CNZFeatureProfileEnv      = "WEKNORA_FEATURE_PROFILE"
++	CNZKnowledgeAdminProfile = "cnz-knowledge-admin"
++)
++
++func IsCNZKnowledgeAdminProfile() bool {
++	return strings.TrimSpace(os.Getenv(CNZFeatureProfileEnv)) == CNZKnowledgeAdminProfile
++}
+diff --git a/internal/config/cnz_feature_profile_test.go b/internal/config/cnz_feature_profile_test.go
+new file mode 100644
+index 0000000..c021f42
+--- /dev/null
++++ b/internal/config/cnz_feature_profile_test.go
+@@ -0,0 +1,14 @@
++package config
++
++import "testing"
++
++func TestIsCNZKnowledgeAdminProfile(t *testing.T) {
++	t.Setenv(CNZFeatureProfileEnv, CNZKnowledgeAdminProfile)
++	if !IsCNZKnowledgeAdminProfile() {
++		t.Fatal("CNZ profile should be active")
++	}
++	t.Setenv(CNZFeatureProfileEnv, "other")
++	if IsCNZKnowledgeAdminProfile() {
++		t.Fatal("unknown profile must not enable CNZ policy")
++	}
++}
+diff --git a/internal/handler/tenant.go b/internal/handler/tenant.go
+index e249d95..a947c73 100644
+--- a/internal/handler/tenant.go
++++ b/internal/handler/tenant.go
+@@ -774,6 +774,25 @@ func tenantAPIKeyForResponse(key *types.TenantAPIKey) tenantAPIKeyResponse {
+ 	}
+ }
+ 
++// validateCNZTenantAPIKeyScope failure cases: F1 full access, F2 missing KB
++// allow-list, F3 empty grants, and F4 capabilities beyond retrieve/ingest.
++func validateCNZTenantAPIKeyScope(req tenantAPIKeyCreateRequest) *errors.AppError {
++	if req.FullAccess {
++		return errors.NewValidationError("CNZ does not allow full-access API keys")
++	}
++	scope := types.TenantAPIKeyScope{
++		KnowledgeBaseIDs: types.StringArray(req.KnowledgeBaseIDs),
++		Capabilities: types.StringArray(req.Capabilities),
++	}
++	if len(scope.KnowledgeBaseIDs) == 0 {
++		return errors.NewValidationError("CNZ API keys require an explicit knowledge-base scope")
++	}
++	if !scope.IsCNZKnowledgeAdminAllowed() {
++		return errors.NewValidationError("CNZ API keys may only use retrieve/ingest capabilities and explicit knowledge-base scope")
++	}
++	return nil
++}
++
+ func validateTenantAPIKeyRequest(
+ 	ctx context.Context,
+ 	kbService interfaces.KnowledgeBaseService,
+@@ -783,6 +802,11 @@ func validateTenantAPIKeyRequest(
+ 	if strings.TrimSpace(req.Name) == "" {
+ 		return errors.NewValidationError("name is required")
+ 	}
++	if config.IsCNZKnowledgeAdminProfile() {
++		if appErr := validateCNZTenantAPIKeyScope(req); appErr != nil {
++			return appErr
++		}
++	}
+ 	if req.FullAccess {
+ 		return nil
+ 	}
+diff --git a/internal/handler/tenant_api_key_validation_test.go b/internal/handler/tenant_api_key_validation_test.go
+index 020cfd7..42d8be7 100644
+--- a/internal/handler/tenant_api_key_validation_test.go
++++ b/internal/handler/tenant_api_key_validation_test.go
+@@ -4,6 +4,7 @@ import (
+ 	"context"
+ 	"testing"
+ 
++	"github.com/Tencent/WeKnora/internal/config"
+ 	"github.com/Tencent/WeKnora/internal/types"
+ )
+ 
+@@ -38,6 +39,29 @@ func TestValidateTenantAPIKeyRequestAcceptsScopedKeyWithCapability(t *testing.T)
+ 
+ // TestValidateTenantAPIKeyKnowledgeBaseOwnership 验证知识库白名单的租户边界。
+ // 输入同租户、其他租户和不存在的知识库 ID；仅同租户 ID 应通过。
++// F1-F4 are the CNZ management API failure cases for creating or editing keys.
++func TestValidateCNZTenantAPIKeyScope(t *testing.T) {
++	cases := []struct {
++		name string
++		req tenantAPIKeyCreateRequest
++		wantErr bool
++	}{
++		{name: "F1 full access", req: tenantAPIKeyCreateRequest{FullAccess: true, KnowledgeBaseIDs: []string{"kb-cn"}, Capabilities: []string{"retrieve"}}, wantErr: true},
++		{name: "F2 missing KB scope", req: tenantAPIKeyCreateRequest{Capabilities: []string{"retrieve"}}, wantErr: true},
++		{name: "F3 missing capability", req: tenantAPIKeyCreateRequest{KnowledgeBaseIDs: []string{"kb-cn"}}, wantErr: true},
++		{name: "F4 chat capability", req: tenantAPIKeyCreateRequest{KnowledgeBaseIDs: []string{"kb-cn"}, Capabilities: []string{"chat"}}, wantErr: true},
++		{name: "retrieve evaluation key", req: tenantAPIKeyCreateRequest{KnowledgeBaseIDs: []string{"kb-synthetic"}, Capabilities: []string{"retrieve"}}},
++		{name: "retrieve and ingest service key", req: tenantAPIKeyCreateRequest{KnowledgeBaseIDs: []string{"kb-cn"}, Capabilities: []string{"retrieve", "ingest"}}},
++	}
++	t.Setenv(config.CNZFeatureProfileEnv, config.CNZKnowledgeAdminProfile)
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			err := validateCNZTenantAPIKeyScope(tc.req)
++			if (err != nil) != tc.wantErr { t.Fatalf("error = %v, wantErr %v", err, tc.wantErr) }
++		})
++	}
++}
++
+ func TestValidateTenantAPIKeyKnowledgeBaseOwnership(t *testing.T) {
+ 	lookup := func(_ context.Context, id string) (*types.KnowledgeBase, error) {
+ 		switch id {
+diff --git a/internal/middleware/api_key_gate.go b/internal/middleware/api_key_gate.go
+index 3963e80..cf476f6 100644
+--- a/internal/middleware/api_key_gate.go
++++ b/internal/middleware/api_key_gate.go
+@@ -5,6 +5,7 @@ import (
+ 	"net/http"
+ 	"strings"
+ 
++	"github.com/Tencent/WeKnora/internal/config"
+ 	"github.com/Tencent/WeKnora/internal/types"
+ 	"github.com/gin-gonic/gin"
+ )
+@@ -115,6 +116,12 @@ func (a *APIKeyRouteAuthorizer) Middleware() gin.HandlerFunc {
+ 			c.Next()
+ 			return
+ 		}
++		if config.IsCNZKnowledgeAdminProfile() && !scope.IsCNZKnowledgeAdminAllowed() {
++			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
++				"error": "Forbidden: CNZ API keys must be scoped to knowledge bases and limited to retrieve/ingest",
++			})
++			return
++		}
+ 		if err := a.authorize(scope, c.Request.Method, c.FullPath()); err != nil {
+ 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+ 				"error": "Forbidden: API key scope does not allow this operation",
+@@ -190,6 +197,15 @@ func AllowFileServeAPIKey() gin.HandlerFunc {
+ 			c.Next()
+ 			return
+ 		}
++		// CNZ keys are always scoped to one knowledge base, while this legacy
++		// storage-path endpoint cannot prove that a file belongs to that scope.
++		// Keep JWT-backed UI downloads working, but fail closed for every API key.
++		if config.IsCNZKnowledgeAdminProfile() {
++			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
++				"error": "Forbidden: CNZ API keys cannot access tenant-wide file paths",
++			})
++			return
++		}
+ 		if scope.FullAccess ||
+ 			(!scope.IsKnowledgeBaseRestricted() &&
+ 				scope.HasCapability(types.APIKeyCapabilityRetrieve)) {
+diff --git a/internal/middleware/api_key_gate_test.go b/internal/middleware/api_key_gate_test.go
+index 88ada28..e6f5b43 100644
+--- a/internal/middleware/api_key_gate_test.go
++++ b/internal/middleware/api_key_gate_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"net/http/httptest"
+ 	"testing"
+ 
++	"github.com/Tencent/WeKnora/internal/config"
+ 	"github.com/Tencent/WeKnora/internal/types"
+ 	"github.com/gin-gonic/gin"
+ )
+@@ -85,6 +86,23 @@ func TestGateDefaultDeny(t *testing.T) {
+ 	}
+ }
+ 
++// F1-F5 cover CNZ runtime denial of legacy full/platform/unscoped/broad keys.
++func TestCNZGateRejectsUnsafeTenantAPIKeyScopes(t *testing.T) {
++	t.Setenv(config.CNZFeatureProfileEnv, config.CNZKnowledgeAdminProfile)
++	a := newTestAuthorizer()
++	valid := &types.TenantAPIKeyScope{KnowledgeBaseIDs: types.StringArray{"kb-cn"}, Capabilities: types.StringArray{"retrieve"}}
++	if !runGate(t, a, valid, http.MethodGet, "/api/v1/auth/me") { t.Fatal("scoped retrieve key should pass") }
++	unsafe := []*types.TenantAPIKeyScope{
++		{FullAccess: true, KnowledgeBaseIDs: types.StringArray{"kb-cn"}, Capabilities: types.StringArray{"retrieve"}},
++		{ScopeType: types.APIKeyScopePlatform, KnowledgeBaseIDs: types.StringArray{"kb-cn"}, Capabilities: types.StringArray{"retrieve"}},
++		{Capabilities: types.StringArray{"retrieve"}},
++		{KnowledgeBaseIDs: types.StringArray{"kb-cn"}, Capabilities: types.StringArray{"chat"}},
++	}
++	for i, scope := range unsafe {
++		if runGate(t, a, scope, http.MethodGet, "/api/v1/auth/me") { t.Fatalf("unsafe scope %d passed CNZ runtime gate", i) }
++	}
++}
++
+ func TestGateAnyPolicyAllowsScopedKey(t *testing.T) {
+ 	a := newTestAuthorizer()
+ 	scoped := &types.TenantAPIKeyScope{}
+diff --git a/internal/router/cnz_feature_profile.go b/internal/router/cnz_feature_profile.go
+index 73a9d4b..e3d342e 100644
+--- a/internal/router/cnz_feature_profile.go
++++ b/internal/router/cnz_feature_profile.go
+@@ -5,12 +5,13 @@ import (
+ 	"net/http"
+ 	"strings"
+ 
++	"github.com/Tencent/WeKnora/internal/config"
+ 	"github.com/gin-gonic/gin"
+ )
+ 
+ const (
+-	cnzFeatureProfileEnv  = "WEKNORA_FEATURE_PROFILE"
+-	cnzKnowledgeAdminMode = "cnz-knowledge-admin"
++	cnzFeatureProfileEnv  = config.CNZFeatureProfileEnv
++	cnzKnowledgeAdminMode = config.CNZKnowledgeAdminProfile
+ )
+ 
+ // cnzKnowledgeRoutePrefixes is the server-side allowlist for the dedicated
+diff --git a/internal/router/router_api_key_management_test.go b/internal/router/router_api_key_management_test.go
+index b5f2b91..e577edd 100644
+--- a/internal/router/router_api_key_management_test.go
++++ b/internal/router/router_api_key_management_test.go
+@@ -5,6 +5,8 @@ import (
+ 	"net/http/httptest"
+ 	"testing"
+ 
++	"github.com/Tencent/WeKnora/internal/config"
++	"github.com/Tencent/WeKnora/internal/handler"
+ 	"github.com/Tencent/WeKnora/internal/middleware"
+ 	"github.com/Tencent/WeKnora/internal/types"
+ 	"github.com/gin-gonic/gin"
+@@ -67,6 +69,19 @@ func TestAPIKeyGateDeniesTenantKeyManagementPaths(t *testing.T) {
+ 	}
+ }
+ 
++func TestCNZProfileDoesNotRegisterAPIPrincipalRoutes(t *testing.T) {
++	gin.SetMode(gin.TestMode)
++	t.Setenv(config.CNZFeatureProfileEnv, config.CNZKnowledgeAdminProfile)
++	engine := gin.New()
++	RegisterTenantRoutes(engine.Group("/api/v1"), &handler.TenantHandler{}, nil, nil, nil, &rbacGuards{})
++
++	for _, route := range engine.Routes() {
++		if route.Path == "/api/v1/tenants/:id/api-principal-config" || route.Path == "/api/v1/tenants/:id/api-principal-test-token" {
++			t.Fatalf("CNZ profile registered hidden principal route: %s %s", route.Method, route.Path)
++		}
++	}
++}
++
+ // TestAPIKeyGateAllowsDeclaredTenantKVRead confirms the gate still permits
+ // routes that are explicitly declared for full-access API keys (sanity check).
+ func TestAPIKeyGateAllowsDeclaredTenantKVRead(t *testing.T) {
+diff --git a/internal/router/router_files_test.go b/internal/router/router_files_test.go
+index fb4d4bc..c5e7a77 100644
+--- a/internal/router/router_files_test.go
++++ b/internal/router/router_files_test.go
+@@ -404,6 +404,43 @@ func TestServeFilesAPIKeyScopeMatrix(t *testing.T) {
+ 	}
+ }
+ 
++func TestServeFilesRejectsAPIKeysInCNZProfile(t *testing.T) {
++	gin.SetMode(gin.TestMode)
++	t.Setenv("WEKNORA_FEATURE_PROFILE", "cnz-knowledge-admin")
++	t.Setenv("STORAGE_TYPE", "local")
++	cases := []struct {
++		name  string
++		scope *types.TenantAPIKeyScope
++		want  int
++	}{
++		{name: "legacy full access", scope: &types.TenantAPIKeyScope{FullAccess: true}, want: http.StatusForbidden},
++		{name: "legacy tenant-wide retrieve", scope: &types.TenantAPIKeyScope{Capabilities: types.StringArray{string(types.APIKeyCapabilityRetrieve)}}, want: http.StatusForbidden},
++		{name: "scoped retrieve", scope: &types.TenantAPIKeyScope{KnowledgeBaseIDs: types.StringArray{"kb-cn"}, Capabilities: types.StringArray{string(types.APIKeyCapabilityRetrieve)}}, want: http.StatusForbidden},
++		{name: "JWT remains available", scope: nil, want: http.StatusOK},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			engine := gin.New()
++			serveFiles(engine, &stubFileService{
++				getFile: func(_ context.Context, _ string) (io.ReadCloser, error) {
++					return io.NopCloser(strings.NewReader("body")), nil
++				},
++			})
++			req := httptest.NewRequest(http.MethodGet, "/files?file_path="+url.QueryEscape("local://42/docs/example.txt"), nil)
++			ctx := context.WithValue(req.Context(), types.TenantInfoContextKey, &types.Tenant{ID: 42})
++			if tc.scope != nil {
++				ctx = types.WithTenantAPIKeyScope(ctx, *tc.scope)
++			}
++			req = req.WithContext(ctx)
++			recorder := httptest.NewRecorder()
++			engine.ServeHTTP(recorder, req)
++			if recorder.Code != tc.want {
++				t.Fatalf("status = %d, want %d body=%s", recorder.Code, tc.want, recorder.Body.String())
++			}
++		})
++	}
++}
++
+ // newKBScopedFilesTestEngine wires newKBScopedFileServeHandler behind a
+ // middleware that carries the exact KB grant and owner execution tenant,
+ // mirroring RequireKBAccess without the full RBAC stack.
+diff --git a/internal/router/routes_auth_tenant.go b/internal/router/routes_auth_tenant.go
+index 7635af5..5e64c7a 100644
+--- a/internal/router/routes_auth_tenant.go
++++ b/internal/router/routes_auth_tenant.go
+@@ -5,6 +5,7 @@ import (
+ 
+ 	"github.com/gin-gonic/gin"
+ 
++	"github.com/Tencent/WeKnora/internal/config"
+ 	"github.com/Tencent/WeKnora/internal/handler"
+ 	"github.com/Tencent/WeKnora/internal/middleware"
+ 	"github.com/Tencent/WeKnora/internal/types"
+@@ -105,9 +106,11 @@ func RegisterTenantRoutes(
+ 			tenantByID.POST("/api-keys", g.Owner(), handler.CreateAPIKey)
+ 			tenantByID.PUT("/api-keys/:key_id", g.Owner(), handler.UpdateAPIKey)
+ 			tenantByID.DELETE("/api-keys/:key_id", g.Owner(), handler.DeleteAPIKey)
+-			tenantByID.GET("/api-principal-config", g.Owner(), handler.GetAPIPrincipalConfig)
+-			tenantByID.PUT("/api-principal-config", g.Owner(), handler.UpdateAPIPrincipalConfig)
+-			tenantByID.POST("/api-principal-test-token", g.Owner(), handler.CreateAPIPrincipalTestToken)
++			if !config.IsCNZKnowledgeAdminProfile() {
++				tenantByID.GET("/api-principal-config", g.Owner(), handler.GetAPIPrincipalConfig)
++				tenantByID.PUT("/api-principal-config", g.Owner(), handler.UpdateAPIPrincipalConfig)
++				tenantByID.POST("/api-principal-test-token", g.Owner(), handler.CreateAPIPrincipalTestToken)
++			}
+ 
+ 			// Tenant member management (PR 3 of #1303). Listing is
+ 			// Viewer+ so any active member can see the roster; mutation
+diff --git a/internal/types/tenant_api_key.go b/internal/types/tenant_api_key.go
+index 3ca48e1..fae4198 100644
+--- a/internal/types/tenant_api_key.go
++++ b/internal/types/tenant_api_key.go
+@@ -305,6 +305,24 @@ func (s TenantAPIKeyScope) IsPlatform() bool {
+ 	return NormalizeAPIKeyScopeType(s.ScopeType) == APIKeyScopePlatform
+ }
+ 
++// IsCNZKnowledgeAdminAllowed accepts only explicitly KB-scoped tenant keys
++// with retrieval/content-ingest capabilities. F1 full-access keys, F2 platform
++// keys, F3 empty KB scope, F4 empty grants, and F5 other grants fail closed.
++func (s TenantAPIKeyScope) IsCNZKnowledgeAdminAllowed() bool {
++	s = s.Normalize()
++	if s.IsPlatform() || s.FullAccess || len(s.KnowledgeBaseIDs) == 0 || len(s.Capabilities) == 0 {
++		return false
++	}
++	for _, raw := range s.Capabilities {
++		switch APIKeyCapability(raw) {
++		case APIKeyCapabilityRetrieve, APIKeyCapabilityIngest:
++		default:
++			return false
++		}
++	}
++	return true
++}
++
+ // HasCapability reports whether the scope carries the given additive grant.
+ func (s TenantAPIKeyScope) HasCapability(c APIKeyCapability) bool {
+ 	c = NormalizeAPIKeyCapability(c)
+diff --git a/internal/types/tenant_api_key_test.go b/internal/types/tenant_api_key_test.go
+index 63c9809..d88177b 100644
+--- a/internal/types/tenant_api_key_test.go
++++ b/internal/types/tenant_api_key_test.go
+@@ -16,6 +16,29 @@ func TestTenantAPIKeyScopeNormalizeDefaultsToScopedAccess(t *testing.T) {
+ 	}
+ }
+ 
++func TestCNZKnowledgeAdminAPIKeyPolicy(t *testing.T) {
++	cases := []struct {
++		name string
++		scope TenantAPIKeyScope
++		want bool
++	}{
++		{name: "retrieve scoped to one KB", scope: TenantAPIKeyScope{KnowledgeBaseIDs: StringArray{"kb-cn"}, Capabilities: StringArray{"retrieve"}}, want: true},
++		{name: "retrieve and ingest", scope: TenantAPIKeyScope{KnowledgeBaseIDs: StringArray{"kb-cn"}, Capabilities: StringArray{"retrieve", "ingest"}}, want: true},
++		{name: "F1 full access", scope: TenantAPIKeyScope{FullAccess: true, Capabilities: StringArray{"retrieve"}}, want: false},
++		{name: "F2 platform scope", scope: TenantAPIKeyScope{ScopeType: APIKeyScopePlatform, KnowledgeBaseIDs: StringArray{"kb-cn"}, Capabilities: StringArray{"retrieve"}}, want: false},
++		{name: "F3 unscoped", scope: TenantAPIKeyScope{Capabilities: StringArray{"retrieve"}}, want: false},
++		{name: "F4 no grant", scope: TenantAPIKeyScope{KnowledgeBaseIDs: StringArray{"kb-cn"}}, want: false},
++		{name: "F5 chat is not allowed", scope: TenantAPIKeyScope{KnowledgeBaseIDs: StringArray{"kb-cn"}, Capabilities: StringArray{"chat"}}, want: false},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			if got := tc.scope.IsCNZKnowledgeAdminAllowed(); got != tc.want {
++				t.Fatalf("IsCNZKnowledgeAdminAllowed() = %v, want %v", got, tc.want)
++			}
++		})
++	}
++}
++
+ func TestTenantAPIKeyScopeNormalizeDropsInvalidCapabilities(t *testing.T) {
+ 	scope := TenantAPIKeyScope{
+ 		Capabilities: StringArray{"chat", "bogus", "retrieve", "chat"},

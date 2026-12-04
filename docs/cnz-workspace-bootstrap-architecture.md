@@ -34,6 +34,24 @@
 
 业务经理和技术部门在 WeKnora 的可见与编辑能力按明确岗位映射和资料维护职责最小化；客户不直接获得 WeKnora 租户账号。检索调用携带 P0/P1 已校验的中汽项目范围；WeKnora 不作为报价、折扣、排期或委托的事实来源。
 
+### API 集成入口的用途
+
+中汽业务需要 WeKnora REST API，调用属于服务端到服务端：小程序和员工浏览器只调用 P0/P1，不持有 WeKnora API key，也不直接连接 WeKnora。现有 P0 用 API 检索知识、发布/更新标准资料、写来源元数据及撤销标准资料。API 设置页只用于 Owner 管理受限服务凭据，不是客户业务页面，也不是每次评测都要操作的入口。
+
+按当前 P0 调用点与 WeKnora v0.9.1 路由门禁，凭据能力如下：
+
+| 用途 | 路由/操作 | 所需能力 | 密钥边界 |
+|---|---|---|---|
+| 合成评测 | `POST /knowledge-bases/{kb}/hybrid-search` | `retrieve` | 仅合成 KB；不能代表生产端到端验收 |
+| P0 在线检索 | `POST /knowledge-bases/{kb}/hybrid-search`；可选 `POST /knowledge-search` | `retrieve` | 服务端私密配置；限定中汽 KB |
+| P0 发布/更新/撤销标准 | `POST /knowledge-bases/{kb}/knowledge/manual`、`PUT /knowledge/manual/{id}`、`PUT /knowledge/{id}`、`DELETE /knowledge/{id}` | `ingest` | 与检索共用 P0 服务端 key；限定中汽 KB |
+| 发布去重、索引状态 | `GET /knowledge-bases/{kb}/knowledge`、`GET /knowledge/{id}` | `retrieve` | 同一 P0 服务端 key |
+| 模型目录和 KB 模型配置 | WeKnora Owner 管理界面 | 不经 P0 API key | 仅由授权管理员在 WeKnora 内操作 |
+
+因此中汽 P0 服务 key 仅需 `retrieve + ingest` 且必须限制到中汽知识库；评测 key 仅需 `retrieve` 且只限合成知识库。平台 key、全租户范围、`full_access`、`manage_kbs` 和 `manage_models` 都不进入 P0 服务配置。运营脚本 `weknora_ops.py` 只保留 status 与显式清理；状态检查仅读 KB/知识记录，摘要模型由 Owner UI 检查和配置。
+
+WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切换、HMAC、桌面端网络绑定、API 文档、Playground 和 full-access 选项。CNZ 只开放 Owner 的租户 API key 管理，隐藏其他面板，并在后端拒绝平台 key、full-access、无 KB 范围及其他 API 能力。P0 按候选内容中的稳定本地 `standard_id` 解析 `knowledge_ids`，并读取全部已发布引用检查一对一映射；读取失败、候选绑定缺失/冲突时，在改写问题和发出请求前拒答。请求前还回读 WeKnora 远端记录，要求 `custom_metadata.p0_standard_id` 与本地标准完全一致，防止历史标题复用后本地只剩单边引用。相同标准编号可跨项目重复，不能作为绑定主键。搜索返回的引用也必须带有精确匹配的授权 knowledge ID，否则丢弃。发布时仅按 WeKnora `custom_metadata.p0_standard_id` 精确复用已有文档，不按标题复用；每个最终 PUT ID、POST 返回 ID 都在写元数据和本地登记前复核。缺少远端归属元数据时拒绝覆盖/问答/删除；因此遗留无元数据同名文档可能产生重复条目或需要人工核对，但不会被静默绑定为其他标准。下架前要求最新本地快照唯一指向当前标准，且远端归属元数据匹配；快照读取失败、归属变化或未知均停止删除。WeKnora v0.9.1 会拒绝 KB 范围 key 同时提交 `knowledge_base_ids` 和 `knowledge_ids`，因此中汽 P0 的限定检索不支持 rerank，`P0_WEKNORA_RERANK` 必须保持关闭；独立、隔离的无客户合成评测可由 `p0/scripts/bench_weknora_retrieval.py` 直接比较检索原语，但结果不代表 P0 在线路径。旧 `compare_retrieval.py` 会进入 P0 问答链路，不能作为 rerank 验收入口。
+
 ## 首次部署与日常运行边界
 
 1. **隔离部署**：保留 `yunan-persist` 和原 `testkb` 业务；CNZ 使用独立 Compose 项目、数据库、Redis、资料卷、网络及 loopback 端口。通过 `zqkb.yunanht.com` 的独立 HTTPS 虚拟主机访问 CNZ。
@@ -80,13 +98,19 @@
 
 2026-12-03 追加只读核验：CNZ app、docreader、PostgreSQL、Redis、Ollama 均 healthy；frontend 正常运行，内部 API 与页面分别返回 HTTP 200；`yunan-persist` 为 5/5 healthy。活动版本的 `OIDC_AUTH_ENABLE=false`，WeKnora issuer、client、discovery、token、JWKS 与 UserInfo 配置均未设置，所以线上尚未启用 WeKnora OIDC，也未完成双 RP 登录。后续 CNZ Compose 部署/升级现已将 PKCE 固定启用并校验；OIDC 登录仍保持关闭，等待可信 IdP 配置和逐账号身份绑定验收。
 
-同日以官方 v0.9.1 锁定归档加 main 上 10 个补丁重建源码，并与活动 release 比较路径、权限位和文件哈希：两边均为 6,924 项，无缺失或新增，仅 `frontend/src/config/cnzFeatureProfile.ts` 与对应测试文件不同。main 版本开放 Owner 专用的租户 API 集成设置，活动前端仍隐藏该入口。前端升级器的只读远端预检已通过；升级会只替换前端并保留回滚镜像，但实际替换尚未执行，等待对共享 testkb 前端升级的明确批准。
+同日以官方 v0.9.1 锁定归档加 main 上的既有补丁重建源码，并与活动 release 比较路径、权限位和文件哈希：两边均为 6,924 项，无缺失或新增，仅 `frontend/src/config/cnzFeatureProfile.ts` 与对应测试文件不同。2026-12-04 复核纠正此前结论：main 上的补丁把能力 ID `integrations.api` 当成页面分区 ID；实际路由分区是 `integration-api`，所以 CNZ 白名单仍会隐藏 API 设置。账户已有 Owner 权限，缺失原因是白名单键值错误，不是账号角色。
+
+2026-12-04，本地分支补上 CNZ API 页面/权限补丁，并把整合设计明确为服务端到服务端：P0 key 限于 CNZ KB 的 `retrieve + ingest`，评测 key 只限合成 KB 的 `retrieve`；浏览器和小程序不持有 WeKnora key。CNZ 下拒绝旧 full-access、平台、无 KB 范围和多余能力的密钥；关闭与项目无关的 API 主体设置、Agent/Playground 初始化请求；`/files` 原始租户路径拒绝 API key，同时保留 JWT 下载。P0 清理新增严格读取本地发布引用、每条删除前复核本地引用及 WeKnora 最新标题、解析状态和 KB ID；未知/缺失状态、`pending/processing/finalizing/deleting`、引用变化或读取错误均不执行删除，并要求维护窗口暂停 P0 发布及 WeKnora 手工重解析。后续独立复核又发现候选标准缺少知识 ID 时可能扩大到整库搜索；修复已加入本地分支，需再次复核通过后才可合并与部署。
 
 2026-12-03 本地四角色及项目范围专项回归 `100 passed, 1 warning`：覆盖角色权限矩阵、旧角色 fail-closed、逐账号审核例外、标准/报价/CRM/客服项目范围。遗留身份样例由测试夹具明确投影到四角色，生产代码仍只接受 `customer`、`business_manager`、`admin`、`technical`。数据均为本地合成夹具；这不等于 testkb 登录验收。
 
+
+2026-12-04 SSH 只读复核确认：CNZ app、PostgreSQL、Redis、Ollama、docreader 均 healthy，前端容器运行；`yunan-persist` 五个容器全部 healthy。`/opt/cnz-weknora/active-release` 指向 `a1e14792e897349ba6f14d25ac0f3cd48faec200`，前端镜像 ID 为 `sha256:a7424edd6ba3f60f5b4e081bb75e33c2e0c792d95f02b5425e1218cecb33b75f`。对当前容器静态 bundle 的只读字符串检查显示，CNZ 白名单仍包含 `integrations.api`，而菜单路由使用 `integration-api`；线上旧包仍有此错误，足以解释设置项不可见。没有改动容器、配置、账号或资料，也没有读取密钥/正文。
+
 首空间初始化已部署并经上面的只读数据库关系核验。备份器、隔离恢复执行器与 Compose 合同已合并到 `main`；这些工具从干净的本地 `main` 经 SSH 操作目标机，不需要把工具代码部署进 testkb。兼容快照已生成；实际知识检索、双 RP 浏览器流程和隔离冷恢复尚未现场验收。后续顺序为：
 
-1. 在私密执行环境配置仅限检索的 API key；当前 Codex 执行环境没有该密钥变量，尚不能运行严格 WeKnora API 评测；
-2. 使用已验证快照完成隔离恢复、合成检索与清理后读回；恢复脚本仍会比较数据库逐表计数、文件/Redis/Ollama 卷内容并验证 yunan-persist 不变；
-3. 完成四角色与跨项目拒绝验证，并验收 P0/P1 与 WeKnora 同浏览器双 RP 登录、管理员跳转及退出边界；
-4. 汇总现场记录、限制和可复现恢复步骤，完成交付文档终审。
+1. PR #295 已完成独立安全复核及远端 CI：Python 1,276 passed、23 skipped，WeKnora Go 1.26 检查通过；测试覆盖精确知识绑定、远端归属写后读回、下架竞态和 synthetic-only 评测边界。PR base 为 `main`；改动 2,407 行新增、320 行删除，合并仍须按 300 行规则取得用户明确批准。合并后先创建 CNZ 专属快照，再依次部署 WeKnora 后端 API Key 权限策略和前端设置入口：后端升级保持 schema 138 不变且只替换 app，前端升级只替换 frontend；两步各自保留回滚路径。入口可见并验收后，由 Owner 创建限定 CNZ 知识库、仅授予 `retrieve` 的服务密钥，再私密配置到 P0 服务端；完整密钥不要放入浏览器或小程序；
+2. 在私密执行环境配置仅限合成 KB 检索的评测 key，运行严格 WeKnora API 检索/引用评测；该 key 不作为生产 P0/P1 凭据；
+3. 使用已验证快照完成隔离恢复、合成检索与清理后读回；恢复脚本仍会比较数据库逐表计数、文件/Redis/Ollama 卷内容并验证 yunan-persist 不变；
+4. 完成四角色与跨项目拒绝验证，并验收 P0/P1 与 WeKnora 同浏览器双 RP 登录、管理员跳转及退出边界；
+5. 汇总现场记录、限制和可复现恢复步骤，完成交付文档终审。

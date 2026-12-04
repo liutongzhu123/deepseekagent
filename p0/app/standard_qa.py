@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 import re
 
-from . import query_rewrite, rewrite_cache, weknora
+from . import query_rewrite, rewrite_cache, standard_store, weknora
 from .embeddings import (
     EmbeddingError,
     EmbeddingUnavailable,
@@ -472,6 +472,7 @@ def answer_weknora(
     top_k: int | None = None,
     cache=None,
     rerank: bool | None = None,
+    trusted_eval_binding: tuple[str, str, str] | None = None,
 ) -> dict:
     """Answer from WeKnora retrieval with the same citation/refusal contract.
 
@@ -550,16 +551,129 @@ def answer_weknora(
             domain_guard="no_overlap",
         )
 
-    knowledge_ids = [
-        knowledge_id
-        for kb in kbs
-        if (
-            not allowed_standards
-            or _std_key(kb.get("standard_no", "")) in allowed_standards
+    # Scoped retrieval failure cases:
+    # F1: every candidate chunk must carry a stable P0 standard_id and exactly
+    #     one visible published record must bind that ID to a non-empty KB ID.
+    # F2: if the complete local publication snapshot is unavailable or a KB ID
+    #     is shared by different standards, or a standard maps to multiple KB
+    #     IDs (including hidden projects), refuse.
+    # F3: explicit scope is always non-empty; never widen to a whole-KB query.
+    # F4: returned citations must have an exact authorized KB ID.
+    candidate_standard_ids = list(dict.fromkeys(
+        str(chunk.get("standard_id") or "").strip() for chunk in pool
+    ))
+    if not candidate_standard_ids or any(not standard_id for standard_id in candidate_standard_ids):
+        return _refusal(
+            "检索候选缺少稳定的标准标识，已停止跨项目检索。",
+            "weknora",
+            knowledge_scope="missing_standard_id",
         )
-        for knowledge_id in [(kb.get("weknora") or {}).get("knowledge_id")]
-        if knowledge_id
+    candidate_records = [
+        kb for kb in kbs if str(kb.get("standard_id") or "").strip() in candidate_standard_ids
     ]
+    records_by_id: dict[str, list[dict]] = {}
+    for kb in candidate_records:
+        records_by_id.setdefault(str(kb.get("standard_id") or "").strip(), []).append(kb)
+    knowledge_ids: list[str] = []
+    bindings_by_standard_id: dict[str, str] = {}
+    for standard_id in candidate_standard_ids:
+        records = records_by_id.get(standard_id, [])
+        if len(records) != 1:
+            return _refusal(
+                "候选标准没有唯一的知识范围绑定，已停止跨项目检索。",
+                "weknora",
+                knowledge_scope="ambiguous_standard_binding",
+            )
+        binding = records[0].get("weknora")
+        knowledge_id = binding.get("knowledge_id") if isinstance(binding, dict) else None
+        if not isinstance(knowledge_id, str) or not knowledge_id.strip():
+            return _refusal(
+                "已发布标准缺少有效的 WeKnora 知识绑定，已停止跨项目检索。",
+                "weknora",
+                knowledge_scope="invalid_knowledge_binding",
+            )
+        bindings_by_standard_id[standard_id] = knowledge_id.strip()
+        knowledge_ids.append(knowledge_id.strip())
+    knowledge_ids = list(dict.fromkeys(knowledge_ids))
+    if not knowledge_ids:
+        return _refusal(
+            "没有可安全限定的 WeKnora 知识范围，已停止跨项目检索。",
+            "weknora",
+            knowledge_scope="empty",
+        )
+    if trusted_eval_binding is not None:
+        # Only the private synthetic-evaluation CLI passes this explicit scope;
+        # business HTTP handlers never accept or forward it.
+        eval_standard_id, eval_knowledge_id, eval_title = trusted_eval_binding
+        if not eval_title.strip():
+            return _refusal(
+                "合成评测未声明远端知识标题，已停止检索。",
+                "weknora",
+                knowledge_scope="missing_eval_title",
+            )
+        if bindings_by_standard_id != {eval_standard_id: eval_knowledge_id}:
+            return _refusal(
+                "合成评测作用域与候选标准不一致，已停止检索。",
+                "weknora",
+                knowledge_scope="invalid_eval_scope",
+            )
+    else:
+        try:
+            all_bindings = standard_store.published_knowledge_bindings_strict()
+        except Exception as exc:
+            raise weknora.WeKnoraUnavailable(
+                "无法完整核验已发布标准的知识范围，已停止检索"
+            ) from exc
+        owners_by_knowledge_id: dict[str, set[str]] = {}
+        knowledge_ids_by_owner: dict[str, set[str]] = {}
+        for owner_standard_id, knowledge_id in all_bindings:
+            if knowledge_id:
+                owners_by_knowledge_id.setdefault(knowledge_id, set()).add(owner_standard_id)
+                knowledge_ids_by_owner.setdefault(owner_standard_id, set()).add(knowledge_id)
+        if any(
+            owners_by_knowledge_id.get(knowledge_id, set()) != {standard_id}
+            or knowledge_ids_by_owner.get(standard_id, set()) != {knowledge_id}
+            for standard_id, knowledge_id in bindings_by_standard_id.items()
+        ):
+            return _refusal(
+                "检测到不同标准共用知识范围，已停止跨项目检索；请先修复发布绑定。",
+                "weknora",
+                knowledge_scope="shared_knowledge_id",
+            )
+    if weknora.rerank_enabled(rerank):
+        raise weknora.WeKnoraUnavailable(
+            "当前 WeKnora KB 限定密钥不支持 rerank 与 knowledge_ids 同时使用；"
+            "请关闭 P0_WEKNORA_RERANK，改用 hybrid-search"
+        )
+    records_by_id_for_title = {
+        str(kb.get("standard_id") or "").strip(): kb for kb in candidate_records
+    }
+    for standard_id, knowledge_id in bindings_by_standard_id.items():
+        kb = records_by_id_for_title[standard_id]
+        expected_title = trusted_eval_binding[2] if trusted_eval_binding is not None else (
+            f"P0 | {kb.get('standard_no') or standard_id} | {kb.get('standard_name', '')}"
+        ).strip()
+        try:
+            owned = weknora.assert_knowledge_owner(
+                knowledge_id,
+                standard_id,
+                allow_unowned=trusted_eval_binding is not None,
+                expected_title=expected_title,
+            )
+        except weknora.WeKnoraUnavailable:
+            raise
+        except weknora.WeKnoraError:
+            return _refusal(
+                "WeKnora 远端知识归属与标准绑定不一致，已停止检索。",
+                "weknora",
+                knowledge_scope="remote_owner_mismatch",
+            )
+        if not owned:
+            return _refusal(
+                "WeKnora 远端知识不存在或归属未知，已停止检索。",
+                "weknora",
+                knowledge_scope="remote_owner_missing",
+            )
     rewrite = query_rewrite.rewrite(question, cache=cache)
     result = weknora.search(
         rewrite.query,
@@ -570,7 +684,10 @@ def answer_weknora(
     )
     citations = result.get("citations") or []
     filtered = []
+    allowed_knowledge_ids = set(knowledge_ids)
     for citation in citations:
+        if citation.get("weknora_knowledge_id") not in allowed_knowledge_ids:
+            continue
         clause = str(citation.get("clause", ""))
         if clause_candidates and not any(
             clause == asked or clause.startswith(asked + ".")

@@ -1,5 +1,7 @@
 {
  "name": "P1-3 WeKnora Q&A demo baseline",
+ "synthetic_only": true,
+ "weknora_title": "Q-DEMO-001-2026.md",
  "description": "合成标准，仅用于验证评测脚本；生产评测请用客户标准与发布后的 KB。",
  "kbs": [
   {
