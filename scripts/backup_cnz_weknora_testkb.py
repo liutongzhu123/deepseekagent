@@ -16,7 +16,8 @@ F11 runtime Config.Env is not an unambiguous JSON string array, registration is
      enabled, or the feature profile is outside the allowlist: refuse the snapshot.
 Snapshot directory is mode 0700 and every snapshot artifact is mode 0600.
 
-The brief outage is limited to the isolated CNZ app, docreader, and Redis containers.
+The brief outage is limited to isolated CNZ services: app, docreader, and Redis;
+Ollama is also stopped when present so its model volume can be archived consistently.
 PostgreSQL remains online for a consistent pg_dump; the app is stopped first to quiesce writes.
 """
 from __future__ import annotations
