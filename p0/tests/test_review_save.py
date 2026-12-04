@@ -119,7 +119,7 @@ def test_republish_refuses_knowledge_id_shared_with_another_standard(env, monkey
     _confirm(env.standard_id, "5.1", "5.2")
     monkeypatch.setattr(weknora, "configured", lambda: True)
 
-    def fake_publish(record, _chunks, cfg=None, *, validate_reuse=None):
+    def fake_publish(record, _chunks, cfg=None, *, validate_reuse=None, validate_created=None):
         if record.get("weknora", {}).get("knowledge_id"):
             validate_reuse("kw_shared")
         return {"knowledge_id": "kw_shared"}

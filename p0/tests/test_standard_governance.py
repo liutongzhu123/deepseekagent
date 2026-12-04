@@ -130,6 +130,9 @@ def test_unpublish_deletes_weknora_knowledge(monkeypatch, std_env):
     )
     calls: list[str] = []
     monkeypatch.setattr(weknora, "configured", lambda: True)
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict",
+                        lambda: [(standard_id, "kw_demo_1")])
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
     monkeypatch.setattr(weknora, "delete_knowledge", lambda knowledge_id, cfg=None: calls.append(knowledge_id) or {})
     result = standard_store.unpublish(standard_id, "复核人")
     assert calls == ["kw_demo_1"]
