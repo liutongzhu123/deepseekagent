@@ -601,6 +601,22 @@ def search(
         use_rerank = os.getenv("P0_WEKNORA_RERANK", "0").lower() in {"1", "true", "on", "yes"}
     else:
         use_rerank = bool(rerank)
+    # CNZ retrieval failure cases (the key is KB-scoped by policy):
+    # F1: /knowledge-search rejects a request that combines knowledge_base_ids
+    #     with knowledge_ids until the server can verify document-to-KB binding;
+    #     fail locally rather than sending a request that is guaranteed to 403.
+    # F2: the upstream API accepts at most 20 knowledge_ids. Omitting an
+    #     oversized list would silently widen retrieval to the whole KB, so fail
+    #     before issuing any request.
+    if knowledge_ids and len(knowledge_ids) > 20:
+        raise WeKnoraUnavailable(
+            "WeKnora 单次检索最多限定 20 条知识；当前范围过大，未发送宽范围查询"
+        )
+    if use_rerank and knowledge_ids:
+        raise WeKnoraUnavailable(
+            "当前 WeKnora KB 限定密钥不支持 rerank 与 knowledge_ids 同时使用；"
+            "请关闭 P0_WEKNORA_RERANK，改用 hybrid-search"
+        )
     if use_rerank:
         path = "/api/v1/knowledge-search"
         rerank_top_k = max(
@@ -619,7 +635,7 @@ def search(
     else:
         path = f"/api/v1/knowledge-bases/{cfg.kb_id}/hybrid-search"
         body = {"query_text": question, "match_count": top_k}
-    if knowledge_ids and len(knowledge_ids) <= 20:
+    if knowledge_ids:
         body["knowledge_ids"] = knowledge_ids
     try:
         with _client(cfg) as client:

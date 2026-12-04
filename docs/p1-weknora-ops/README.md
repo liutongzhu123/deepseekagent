@@ -126,12 +126,10 @@ P0 是 WeKnora 业务知识库的唯一写入方；权限映射：
 
 ## 7. 未完成 / 限制
 
-- **未连接真实 WeKnora**：本工单没有服务器/WeKnora 运行密钥，`status/cleanup`
-  未在共享知识库执行；不知道当前是否已有重复/失败记录。上线前请先跑只读 `status` 并留档；
-- 生产评测（`--from-store --mode weknora`）需要已发布 KB、API key 与真实问答集；当前只有
-  合成 demo 数据集与关键词基线；
+- **线上运营检查未完成**：testkb 已确认有 1 个知识库、1 条与仓库合成夹具匹配的知识/资源及 7 个分块；本轮未读取正文。`status/cleanup` 未在线上执行，因此重复/失败知识的当前状态未知；先运行只读 `status` 并留档；
+- **WeKnora 在线评测未完成**：22 条合成问答集和合成测试知识已准备，但本轮 shell 无评测 key，22 条线上检索和引用评测尚未运行。关键词基线只验证本地评测口径，不代表 WeKnora 或生产业务指标；
 - 摘要模型需由 WeKnora Owner 在 KB 设置界面选择，P0 的最小权限 API key 不做该管理操作；
 - 发布幂等依赖标题稳定；若人工改过 WeKnora 标题，仍需用 `custom_metadata` 或 ops 脚本处理；
 - 清理 `failed` 文档会用 WeKnora 异步删除任务，脚本只确认任务已提交，最终删除结果需再跑
   `status` 复核；
-- `models` 与 `summary` API 管理子命令已移除；Owner 通过 WeKnora KB 设置管理模型。P0 key 不包含 `manage_models` / `manage_kbs`。线上状态、清理和评测仍未执行；执行前须确认使用合成资料，并按本节明确的最小密钥能力配置。
+- `models` 与 `summary` API 管理子命令已移除；Owner 通过 WeKnora KB 设置管理模型。P0 key 不包含 `manage_models` / `manage_kbs`。评测使用仅限合成 KB 的 `retrieve` key；P0 服务使用仅限中汽 KB 的 `retrieve + ingest` key。若知识 ID 多于 20 条，客户端拒绝请求而不省略过滤条件；KB 限定 key 遇到带 `knowledge_ids` 的 rerank 请求也会在本地拒绝，直到服务端完成并验证知识 ID 与 KB 绑定。

@@ -179,6 +179,41 @@ def test_weknora_search_maps_citations(monkeypatch):
     assert citation["quote"] == "外观应无缺陷。"
 
 
+def test_weknora_search_fails_closed_when_rerank_has_document_scope(monkeypatch):
+    cfg = weknora.WeKnoraConfig(base_url="http://weknora.test", api_key="sk-test", kb_id="kb-1")
+    calls = []
+
+    def factory(_cfg):
+        return httpx.Client(
+            base_url=cfg.base_url,
+            transport=httpx.MockTransport(lambda request: calls.append(request)),
+            headers={"X-API-Key": cfg.api_key},
+        )
+
+    monkeypatch.setattr(weknora, "_client", factory)
+    with pytest.raises(weknora.WeKnoraUnavailable, match="rerank 与 knowledge_ids 同时使用"):
+        weknora.search("问题", [], knowledge_ids=["kn-1"], cfg=cfg, rerank=True)
+    assert calls == []
+
+
+def test_weknora_search_rejects_more_than_20_knowledge_ids(monkeypatch):
+    cfg = weknora.WeKnoraConfig(base_url="http://weknora.test", api_key="sk-test", kb_id="kb-1")
+    calls = []
+
+    def factory(_cfg):
+        return httpx.Client(
+            base_url=cfg.base_url,
+            transport=httpx.MockTransport(lambda request: calls.append(request)),
+            headers={"X-API-Key": cfg.api_key},
+        )
+
+    monkeypatch.setattr(weknora, "_client", factory)
+    ids = [f"kn-{index}" for index in range(21)]
+    with pytest.raises(weknora.WeKnoraUnavailable, match="最多限定 20 条知识"):
+        weknora.search("问题", [], knowledge_ids=ids, cfg=cfg, rerank=False)
+    assert calls == []
+
+
 def test_answer_weknora_refuses_unknown_clause(monkeypatch):
     record = _record()
     chunks = _chunks(record)

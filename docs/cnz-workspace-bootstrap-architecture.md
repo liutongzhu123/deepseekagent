@@ -50,7 +50,7 @@
 
 因此中汽 P0 服务 key 仅需 `retrieve + ingest` 且必须限制到中汽知识库；评测 key 仅需 `retrieve` 且只限合成知识库。平台 key、全租户范围、`full_access`、`manage_kbs` 和 `manage_models` 都不进入 P0 服务配置。运营脚本 `weknora_ops.py` 只保留 status 与显式清理；状态检查仅读 KB/知识记录，摘要模型由 Owner UI 检查和配置。
 
-WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切换、HMAC、桌面端网络绑定、API 文档、Playground 和 full-access 选项。CNZ 只开放 Owner 的租户 API key 管理，隐藏其他面板，并在后端拒绝平台 key、full-access、无 KB 范围及其他 API 能力。当前 P0 默认走 KB 路径 `hybrid-search`；可选 rerank 改用 `/knowledge-search`。WeKnora v0.9.1 会拒绝 KB 范围 key 携带 `knowledge_ids`，因此在另行实现并验证知识 ID 与 KB 绑定前，不启用 P0 rerank。
+WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切换、HMAC、桌面端网络绑定、API 文档、Playground 和 full-access 选项。CNZ 只开放 Owner 的租户 API key 管理，隐藏其他面板，并在后端拒绝平台 key、full-access、无 KB 范围及其他 API 能力。当前 P0 默认走 KB 路径 `hybrid-search`，该路径可在允许的 KB 内按 `knowledge_ids` 限定知识。可选 rerank 改用 `/knowledge-search`，但 WeKnora v0.9.1 会拒绝 KB 范围 key 同时提交 `knowledge_base_ids` 和 `knowledge_ids`；P0 仅在没有单条知识范围时才可调用该路由。当前 P0 所有已发布标准均带知识 ID，因此服务端现已在该组合下 fail closed，不会向已知拒绝的路径发请求。若未来要启用 P0 rerank，须先在 WeKnora 校验每个 knowledge ID 确属允许的 KB，再补端到端测试。
 
 ## 首次部署与日常运行边界
 
