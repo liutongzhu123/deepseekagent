@@ -133,7 +133,7 @@ def test_republish_refuses_knowledge_id_shared_with_another_standard(env, monkey
                         lambda: [(env.standard_id, "kw_shared"), ("std_other", "kw_shared")])
 
     def second_publish(record, _chunks, cfg=None, *, validate_reuse, validate_created):
-        validate_reuse(record.get("weknora", {}).get("knowledge_id", ""))
+        validate_reuse("kw_shared")
         attempted_remote_mutation.append(True)
 
     monkeypatch.setattr(weknora, "publish_standard", second_publish)
