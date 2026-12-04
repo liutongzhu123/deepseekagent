@@ -128,13 +128,18 @@ def test_republish_refuses_knowledge_id_shared_with_another_standard(env, monkey
     standard_store.publish(env.standard_id)
     before = standard_store.load(env.standard_id)
 
-    called = []
+    attempted_remote_mutation = []
     monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict",
                         lambda: [(env.standard_id, "kw_shared"), ("std_other", "kw_shared")])
-    monkeypatch.setattr(weknora, "publish_standard", lambda *_a, **_kw: called.append(True))
+
+    def second_publish(record, _chunks, cfg=None, *, validate_reuse, validate_created):
+        validate_reuse(record.get("weknora", {}).get("knowledge_id", ""))
+        attempted_remote_mutation.append(True)
+
+    monkeypatch.setattr(weknora, "publish_standard", second_publish)
     with pytest.raises(weknora.WeKnoraError, match="所有权不唯一"):
         standard_store.publish(env.standard_id)
-    assert called == []
+    assert attempted_remote_mutation == []
     assert standard_store.load(env.standard_id) == before
 
 
