@@ -32,9 +32,9 @@ WeKnora 是 P0 的唯一知识底座。本轮处理计划中的四件事：
     "p0_revision":3,"p0_project":"..."}
    ```
 
-5. 元数据写入失败不回滚发布，但在返回值和 `weknora.metadata_error` 中保留告警，运营脚本会显示。
+5. `p0_standard_id` 归属元数据写入失败会阻止 P0 登记发布；远端可能留下未登记的孤立知识，必须核对后再清理，不能按标题自动复用。
 
-返回字段新增 `deduped`、`duplicates`、`metadata_updated`、`metadata_error`；原有字段不变。
+成功返回字段新增 `deduped`、`duplicates`、`metadata_updated`、`metadata_error`；元数据失败会作为发布错误返回，不再返回成功结果。
 
 > 知识库标题只含标准号/名称，不含版本；重复发布更新同一条知识。来源标准号为空时回退到 P0 标准 ID。
 

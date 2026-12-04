@@ -93,6 +93,9 @@ def evaluate(
     # as a WeKnora evaluation.
     if mode not in {"auto", "weknora", "keyword"}:
         raise ValueError("mode must be auto/weknora/keyword")
+    knowledge_id = str(knowledge_id or "").strip()
+    if knowledge_id and (from_store or dataset.get("synthetic_only") is not True):
+        raise ValueError("--knowledge-id is only allowed for a synthetic_only dataset, not --from-store")
     if mode == "weknora" and not weknora.configured():
         raise ValueError("mode=weknora requires a configured WeKnora endpoint, API key, and KB id")
     if from_store:
@@ -101,9 +104,20 @@ def evaluate(
         kbs = standard_store.published_kbs()
     else:
         kbs = dataset.get("kbs") or []
-    knowledge_id = str(knowledge_id or "").strip()
+    trusted_eval_binding = None
     if knowledge_id:
-        # The CLI override is for a single operator-confirmed synthetic item.
+        # F6: a CLI override bypasses the P0 publication snapshot only for a
+        # marked, single-standard synthetic dataset; never for store/live data.
+        standard_ids = {
+            str(kb.get("standard_id") or "").strip()
+            for kb in kbs
+        }
+        if len(kbs) != 1 or len(standard_ids) != 1 or not next(iter(standard_ids), ""):
+            raise ValueError("synthetic WeKnora evaluation requires exactly one stable standard_id")
+        expected_title = str(dataset.get("weknora_title") or "").strip()
+        if not expected_title:
+            raise ValueError("synthetic evaluation dataset must declare the exact uploaded weknora_title")
+        trusted_eval_binding = (next(iter(standard_ids)), knowledge_id, expected_title)
         # Copy records so this never mutates a shared store or input dataset.
         kbs = [
             {
@@ -145,7 +159,12 @@ def evaluate(
         started = time.perf_counter()
         error = ""
         try:
-            answer = standard_qa.answer(question, kbs, mode=chosen_mode)
+            if chosen_mode == "weknora" and trusted_eval_binding is not None:
+                answer = standard_qa.answer_weknora(
+                    question, kbs, trusted_eval_binding=trusted_eval_binding
+                )
+            else:
+                answer = standard_qa.answer(question, kbs, mode=chosen_mode)
         except weknora.WeKnoraUnavailable as exc:
             answer = {"found": False, "answer": f"WeKnora 不可用：{exc}", "citations": []}
             error = "weknora_unavailable"

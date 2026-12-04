@@ -50,7 +50,7 @@
 
 因此中汽 P0 服务 key 仅需 `retrieve + ingest` 且必须限制到中汽知识库；评测 key 仅需 `retrieve` 且只限合成知识库。平台 key、全租户范围、`full_access`、`manage_kbs` 和 `manage_models` 都不进入 P0 服务配置。运营脚本 `weknora_ops.py` 只保留 status 与显式清理；状态检查仅读 KB/知识记录，摘要模型由 Owner UI 检查和配置。
 
-WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切换、HMAC、桌面端网络绑定、API 文档、Playground 和 full-access 选项。CNZ 只开放 Owner 的租户 API key 管理，隐藏其他面板，并在后端拒绝平台 key、full-access、无 KB 范围及其他 API 能力。当前 P0 默认走 KB 路径 `hybrid-search`，该路径可在允许的 KB 内按 `knowledge_ids` 限定知识。可选 rerank 改用 `/knowledge-search`，但 WeKnora v0.9.1 会拒绝 KB 范围 key 同时提交 `knowledge_base_ids` 和 `knowledge_ids`；P0 仅在没有单条知识范围时才可调用该路由。当前 P0 所有已发布标准均带知识 ID，因此服务端现已在该组合下 fail closed，不会向已知拒绝的路径发请求。若未来要启用 P0 rerank，须先在 WeKnora 校验每个 knowledge ID 确属允许的 KB，再补端到端测试。
+WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切换、HMAC、桌面端网络绑定、API 文档、Playground 和 full-access 选项。CNZ 只开放 Owner 的租户 API key 管理，隐藏其他面板，并在后端拒绝平台 key、full-access、无 KB 范围及其他 API 能力。P0 按候选内容中的稳定本地 `standard_id` 解析 `knowledge_ids`，并读取全部已发布引用检查一对一映射；读取失败、候选绑定缺失/冲突时，在改写问题和发出请求前拒答。请求前还回读 WeKnora 远端记录，要求 `custom_metadata.p0_standard_id` 与本地标准完全一致，防止历史标题复用后本地只剩单边引用。相同标准编号可跨项目重复，不能作为绑定主键。搜索返回的引用也必须带有精确匹配的授权 knowledge ID，否则丢弃。发布时仅按 WeKnora `custom_metadata.p0_standard_id` 精确复用已有文档，不按标题复用；每个最终 PUT ID、POST 返回 ID 都在写元数据和本地登记前复核。缺少远端归属元数据时拒绝覆盖/问答/删除；因此遗留无元数据同名文档可能产生重复条目或需要人工核对，但不会被静默绑定为其他标准。下架前要求最新本地快照唯一指向当前标准，且远端归属元数据匹配；快照读取失败、归属变化或未知均停止删除。WeKnora v0.9.1 会拒绝 KB 范围 key 同时提交 `knowledge_base_ids` 和 `knowledge_ids`，因此中汽 P0 的限定检索不支持 rerank，`P0_WEKNORA_RERANK` 必须保持关闭；独立、隔离的无客户合成评测可由 `p0/scripts/bench_weknora_retrieval.py` 直接比较检索原语，但结果不代表 P0 在线路径。旧 `compare_retrieval.py` 会进入 P0 问答链路，不能作为 rerank 验收入口。
 
 ## 首次部署与日常运行边界
 
@@ -100,7 +100,7 @@ WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切�
 
 同日以官方 v0.9.1 锁定归档加 main 上的既有补丁重建源码，并与活动 release 比较路径、权限位和文件哈希：两边均为 6,924 项，无缺失或新增，仅 `frontend/src/config/cnzFeatureProfile.ts` 与对应测试文件不同。2026-12-04 复核纠正此前结论：main 上的补丁把能力 ID `integrations.api` 当成页面分区 ID；实际路由分区是 `integration-api`，所以 CNZ 白名单仍会隐藏 API 设置。账户已有 Owner 权限，缺失原因是白名单键值错误，不是账号角色。
 
-2026-12-04，本地分支提交 `6d32f8b` 补上 CNZ API 页面/权限补丁，并把整合设计明确为服务端到服务端：P0 key 限于 CNZ KB 的 `retrieve + ingest`，评测 key 只限合成 KB 的 `retrieve`；浏览器和小程序不持有 WeKnora key。CNZ 下拒绝旧 full-access、平台、无 KB 范围和多余能力的密钥；关闭与项目无关的 API 主体设置、Agent/Playground 初始化请求；`/files` 原始租户路径拒绝 API key，同时保留 JWT 下载。P0 清理新增严格读取本地发布引用、每条删除前复核本地引用及 WeKnora 最新标题、解析状态和 KB ID；未知/缺失状态、`pending/processing/finalizing/deleting`、引用变化或读取错误均不执行删除，并要求维护窗口暂停 P0 发布及 WeKnora 手工重解析。锁定的 v0.9.1 归档（6,441 个文件）完整重放 12 个补丁通过；独立复核和本地定向测试通过。该提交为 1,425 行新增、157 行删除，超过 300 行审批阈值；尚未推送、创建/更新 PR、合并或部署。`gh auth status` 当前报告 token 无效；本机无 Go，因此 Go 验证待 CI。用户批准前不推送。
+2026-12-04，本地分支补上 CNZ API 页面/权限补丁，并把整合设计明确为服务端到服务端：P0 key 限于 CNZ KB 的 `retrieve + ingest`，评测 key 只限合成 KB 的 `retrieve`；浏览器和小程序不持有 WeKnora key。CNZ 下拒绝旧 full-access、平台、无 KB 范围和多余能力的密钥；关闭与项目无关的 API 主体设置、Agent/Playground 初始化请求；`/files` 原始租户路径拒绝 API key，同时保留 JWT 下载。P0 清理新增严格读取本地发布引用、每条删除前复核本地引用及 WeKnora 最新标题、解析状态和 KB ID；未知/缺失状态、`pending/processing/finalizing/deleting`、引用变化或读取错误均不执行删除，并要求维护窗口暂停 P0 发布及 WeKnora 手工重解析。后续独立复核又发现候选标准缺少知识 ID 时可能扩大到整库搜索；修复已加入本地分支，需再次复核通过后才可合并与部署。
 
 2026-12-03 本地四角色及项目范围专项回归 `100 passed, 1 warning`：覆盖角色权限矩阵、旧角色 fail-closed、逐账号审核例外、标准/报价/CRM/客服项目范围。遗留身份样例由测试夹具明确投影到四角色，生产代码仍只接受 `customer`、`business_manager`、`admin`、`technical`。数据均为本地合成夹具；这不等于 testkb 登录验收。
 
@@ -109,7 +109,7 @@ WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切�
 
 首空间初始化已部署并经上面的只读数据库关系核验。备份器、隔离恢复执行器与 Compose 合同已合并到 `main`；这些工具从干净的本地 `main` 经 SSH 操作目标机，不需要把工具代码部署进 testkb。兼容快照已生成；实际知识检索、双 RP 浏览器流程和隔离冷恢复尚未现场验收。后续顺序为：
 
-1. 重新建立 GitHub CLI 授权并取得用户对大于 300 行改动的明确批准，再将 `6d32f8b` 推送到对应 PR，通过 CI、合并到 main；按已批准的前端升级流程部署并确认“全部设置”中出现 `integration-api`；
+1. 修复并复核缺少 WeKnora knowledge ID 时的整库检索风险；PR #295 当前仍待安全修复验收。合并后依序部署 WeKnora 后端与前端，再由 Owner 在“全部设置 → API 集成”创建限定 CNZ 知识库的服务密钥，并将其私密配置到 P0 服务端；完整密钥不要放入浏览器或小程序；
 2. 在私密执行环境配置仅限合成 KB 检索的评测 key，运行严格 WeKnora API 检索/引用评测；该 key 不作为生产 P0/P1 凭据；
 3. 使用已验证快照完成隔离恢复、合成检索与清理后读回；恢复脚本仍会比较数据库逐表计数、文件/Redis/Ollama 卷内容并验证 yunan-persist 不变；
 4. 完成四角色与跨项目拒绝验证，并验收 P0/P1 与 WeKnora 同浏览器双 RP 登录、管理员跳转及退出边界；

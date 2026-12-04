@@ -25,7 +25,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
 import httpx
 
@@ -51,6 +51,12 @@ def _positive_int(value: str | None, default: int) -> int:
         return default
     return parsed if parsed > 0 else default
 
+
+def rerank_enabled(rerank: bool | None = None) -> bool:
+    if rerank is not None:
+        return bool(rerank)
+    return os.getenv("P0_WEKNORA_RERANK", "0").lower() in {"1", "true", "on", "yes"}
+
 _HEADER = re.compile(
     r"〔(?P<standard_no>[^|〕]+)\|\s*条款\s*(?P<clause>[^|〕]+)\|\s*第\s*(?P<page>\d+)\s*页"
     r"\s*\|\s*(?P<kind>[^|〕]+)\|\s*(?P<item_name>[^〕]+)〕"
@@ -60,6 +66,10 @@ _WS = re.compile(r"\s+")
 
 class WeKnoraError(RuntimeError):
     """WeKnora returned an error or an unexpected response."""
+
+
+class WeKnoraNotFound(WeKnoraError):
+    """WeKnora returned HTTP 404 for a requested knowledge record."""
 
 
 class WeKnoraUnavailable(WeKnoraError):
@@ -122,6 +132,8 @@ def _client(cfg: WeKnoraConfig) -> httpx.Client:
 
 def _check(response: httpx.Response) -> dict:
     if response.status_code >= 400:
+        if response.status_code == 404:
+            raise WeKnoraNotFound("WeKnora knowledge not found")
         detail = ""
         try:
             payload = response.json()
@@ -260,6 +272,31 @@ def get_knowledge(knowledge_id: str, cfg: WeKnoraConfig | None = None) -> dict:
     return data
 
 
+def assert_knowledge_owner(
+    knowledge_id: str,
+    standard_id: str,
+    *,
+    allow_unowned: bool = False,
+    expected_title: str = "",
+    cfg: WeKnoraConfig | None = None,
+) -> bool:
+    """Verify a live remote record's P0 owner; return False only on HTTP 404."""
+    try:
+        data = get_knowledge(knowledge_id, cfg)
+    except WeKnoraNotFound:
+        return False
+    metadata = data.get("custom_metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    owner = str(metadata.get("p0_standard_id") or "").strip()
+    if owner and owner != standard_id:
+        raise WeKnoraError("WeKnora 知识的 p0_standard_id 与本地标准不一致")
+    if not owner and not allow_unowned:
+        raise WeKnoraError("WeKnora 知识缺少 p0_standard_id，归属未知")
+    if expected_title and str(data.get("title") or "").strip() != expected_title:
+        raise WeKnoraError("WeKnora 知识标题与当前标准不一致")
+    return True
+
+
 def delete_knowledge(knowledge_id: str, cfg: WeKnoraConfig | None = None) -> dict:
     cfg = cfg or config_from_env()
     if cfg is None:
@@ -295,17 +332,17 @@ def update_custom_metadata(
 def find_publications(
     title: str, cfg: WeKnoraConfig | None = None, standard_id: str = ""
 ) -> list[dict]:
-    """Match a publication by deterministic title or P0 standard ID metadata."""
-    wanted = (title or "").strip()
+    """Match only an exact P0 standard identity; titles are not unique keys."""
     wanted_id = (standard_id or "").strip()
-    if not wanted and not wanted_id:
+    if not wanted_id:
         return []
     matches: list[dict] = []
     for item in iter_knowledge(cfg=cfg):
-        item_title = str(item.get("title") or "").strip()
         metadata = item.get("custom_metadata") or {}
+        if not isinstance(metadata, dict):
+            continue
         item_id = str(metadata.get("p0_standard_id") or "").strip()
-        if (wanted and item_title == wanted) or (wanted_id and item_id == wanted_id):
+        if item_id == wanted_id:
             matches.append(item)
     return matches
 
@@ -370,7 +407,14 @@ def _wait_for_index(client: httpx.Client, knowledge_id: str) -> str:
     return status
 
 
-def publish_standard(record: dict, chunks: list[dict], cfg: WeKnoraConfig | None = None) -> dict:
+def publish_standard(
+    record: dict,
+    chunks: list[dict],
+    cfg: WeKnoraConfig | None = None,
+    *,
+    validate_reuse: Callable[[str], None],
+    validate_created: Callable[[str], None],
+) -> dict:
     """Create or update the standard's WeKnora knowledge document."""
     cfg = cfg or config_from_env()
     if cfg is None:
@@ -383,10 +427,9 @@ def publish_standard(record: dict, chunks: list[dict], cfg: WeKnoraConfig | None
     matches: list[dict] = []
     dedupe_error = ""
     if not previous:
-        # A lost/old local knowledge_id must not create a duplicate publication:
-        # find the existing document by its deterministic title first.  A key
-        # without list permission still gets to publish (no dedupe, with a
-        # warning) instead of failing the whole operation.
+        # Titles and standard numbers can collide across projects. Reuse only a
+        # record carrying this exact P0 standard ID; an unbound title match is
+        # safer to leave untouched than to overwrite as another standard.
         try:
             matches = find_publications(title, cfg, str(record.get('id', '')))
         except WeKnoraError as exc:
@@ -396,30 +439,42 @@ def publish_standard(record: dict, chunks: list[dict], cfg: WeKnoraConfig | None
         with _client(cfg) as client:
             knowledge_id = ""
             updated = False
+            created = False
             if previous:
-                response = client.put(
-                    f"/api/v1/knowledge/manual/{previous}",
-                    json={"title": title, "content": content, "status": "publish"},
-                )
-                if response.status_code == 404:
+                validate_reuse(previous)
+                if not assert_knowledge_owner(previous, str(record.get("id", "")), cfg=cfg):
+                    # F1: a fresh owner lookup returned 404; never PUT a stale ID.
+                    # Create a new item rather than trusting a potentially stale list result.
                     previous = ""
-                    try:
-                        matches = find_publications(title, cfg, str(record.get('id', '')))
-                    except WeKnoraError as exc:
-                        dedupe_error = str(exc)
                 else:
-                    payload = _check(response)
-                    knowledge_id = (payload.get("data") or {}).get("id") or previous
-                    updated = True
+                    response = client.put(
+                        f"/api/v1/knowledge/manual/{previous}",
+                        json={"title": title, "content": content, "status": "publish"},
+                    )
+                    if response.status_code == 404:
+                        previous = ""
+                    else:
+                        payload = _check(response)
+                        returned_id = str((payload.get("data") or {}).get("id") or "").strip()
+                        if returned_id != previous:
+                            raise WeKnoraError("WeKnora 更新响应 ID 与请求 ID 不一致")
+                        knowledge_id = returned_id
+                        updated = True
             if not knowledge_id and matches:
                 existing = _canonical_knowledge_id(matches)
                 if existing:
+                    validate_reuse(existing)
+                    if not assert_knowledge_owner(existing, str(record.get("id", "")), cfg=cfg):
+                        raise WeKnoraError("按标准 ID 找到的 WeKnora 知识不存在")
                     response = client.put(
                         f"/api/v1/knowledge/manual/{existing}",
                         json={"title": title, "content": content, "status": "publish"},
                     )
                     payload = _check(response)
-                    knowledge_id = (payload.get("data") or {}).get("id") or existing
+                    returned_id = str((payload.get("data") or {}).get("id") or "").strip()
+                    if returned_id != existing:
+                        raise WeKnoraError("WeKnora 更新响应 ID 与请求 ID 不一致")
+                    knowledge_id = returned_id
                     updated = True
             if not knowledge_id:
                 response = client.post(
@@ -427,10 +482,21 @@ def publish_standard(record: dict, chunks: list[dict], cfg: WeKnoraConfig | None
                     json={"title": title, "content": content, "status": "publish"},
                 )
                 payload = _check(response)
-                knowledge_id = (payload.get("data") or {}).get("id") or ""
-                if not knowledge_id:
+                raw_knowledge_id = (payload.get("data") or {}).get("id")
+                if not isinstance(raw_knowledge_id, str) or not raw_knowledge_id.strip():
                     raise WeKnoraError("WeKnora 未返回知识 ID")
+                knowledge_id = raw_knowledge_id.strip()
+                validate_created(knowledge_id)
+                created = True
             parse_status = _wait_for_index(client, knowledge_id)
+            if created and not assert_knowledge_owner(
+                knowledge_id,
+                str(record.get("id", "")),
+                allow_unowned=True,
+                expected_title=title,
+                cfg=cfg,
+            ):
+                raise WeKnoraError("WeKnora 创建后无法读取新知识")
     except httpx.HTTPError as exc:
         raise WeKnoraUnavailable(f"无法连接 WeKnora：{exc}") from exc
 
@@ -445,11 +511,23 @@ def publish_standard(record: dict, chunks: list[dict], cfg: WeKnoraConfig | None
     metadata_updated = False
     metadata_error = ""
     try:
-        update_custom_metadata(knowledge_id, metadata, cfg)
+        updated_metadata = update_custom_metadata(knowledge_id, metadata, cfg)
+        returned_id = str(updated_metadata.get("id") or "").strip()
+        if returned_id != knowledge_id:
+            raise WeKnoraError("WeKnora 元数据更新响应 ID 与知识 ID 不一致")
+        if not assert_knowledge_owner(
+            knowledge_id,
+            str(record.get("id", "")),
+            expected_title=title,
+            cfg=cfg,
+        ):
+            raise WeKnoraError("WeKnora 元数据写入后知识不存在")
         metadata_updated = True
     except WeKnoraError as exc:
-        # Publication itself succeeded; keep the warning for the API/ops report.
         metadata_error = str(exc)
+        raise WeKnoraError(
+            "WeKnora 标准归属元数据写入失败，未在 P0 登记发布；请先核对远端孤立知识"
+        ) from exc
     return {
         "ok": True,
         "kb_id": cfg.kb_id,
@@ -597,22 +675,30 @@ def search(
     if cfg is None:
         raise WeKnoraUnavailable("未配置 WeKnora")
     top_k = max(1, int(top_k or DEFAULT_TOP_K))
-    if rerank is None:
-        use_rerank = os.getenv("P0_WEKNORA_RERANK", "0").lower() in {"1", "true", "on", "yes"}
-    else:
-        use_rerank = bool(rerank)
-    # CNZ retrieval failure cases (the key is KB-scoped by policy):
-    # F1: /knowledge-search rejects a request that combines knowledge_base_ids
-    #     with knowledge_ids until the server can verify document-to-KB binding;
-    #     fail locally rather than sending a request that is guaranteed to 403.
-    # F2: the upstream API accepts at most 20 knowledge_ids. Omitting an
-    #     oversized list would silently widen retrieval to the whole KB, so fail
-    #     before issuing any request.
-    if knowledge_ids and len(knowledge_ids) > 20:
+    use_rerank = rerank_enabled(rerank)
+    # CNZ retrieval failure cases (P0 always passes an explicit scope):
+    # F1: an explicitly empty scope must not be mistaken for None and widened to
+    #     the entire KB; reject it before creating an HTTP client.
+    # F2: /knowledge-search rejects knowledge_base_ids + knowledge_ids, so
+    #     scoped P0 rerank fails locally before sending a request.
+    # F3: lists over 20 IDs violate the CNZ request policy; never omit the list
+    #     and silently widen the search.
+    # F4: citations with missing or foreign knowledge IDs are discarded, and
+    #     scoped top_score is derived only from retained citations.
+    scoped = knowledge_ids is not None
+    if scoped:
+        if not isinstance(knowledge_ids, list) or any(
+            not isinstance(item, str) or not item.strip() for item in knowledge_ids
+        ):
+            raise WeKnoraUnavailable("WeKnora 知识范围无效，未发送宽范围查询")
+        knowledge_ids = list(dict.fromkeys(item.strip() for item in knowledge_ids))
+        if not knowledge_ids:
+            raise WeKnoraUnavailable("WeKnora 知识范围为空，未发送宽范围查询")
+    if scoped and len(knowledge_ids) > 20:
         raise WeKnoraUnavailable(
             "WeKnora 单次检索最多限定 20 条知识；当前范围过大，未发送宽范围查询"
         )
-    if use_rerank and knowledge_ids:
+    if use_rerank and scoped:
         raise WeKnoraUnavailable(
             "当前 WeKnora KB 限定密钥不支持 rerank 与 knowledge_ids 同时使用；"
             "请关闭 P0_WEKNORA_RERANK，改用 hybrid-search"
@@ -635,7 +721,7 @@ def search(
     else:
         path = f"/api/v1/knowledge-bases/{cfg.kb_id}/hybrid-search"
         body = {"query_text": question, "match_count": top_k}
-    if knowledge_ids:
+    if scoped:
         body["knowledge_ids"] = knowledge_ids
     try:
         with _client(cfg) as client:
@@ -647,17 +733,19 @@ def search(
     if not isinstance(results, list):
         raise WeKnoraError("WeKnora 检索响应格式异常")
     citations = [_citation_from_result(item, local_chunks, cfg) for item in results if isinstance(item, dict)]
-    if knowledge_ids:
+    if scoped:
         wanted = set(knowledge_ids)
         citations = [
             citation
             for citation in citations
-            if citation.get("weknora_knowledge_id") in wanted or not citation.get("weknora_knowledge_id")
+            if citation.get("weknora_knowledge_id") in wanted
         ]
     meta = payload.get("meta") or {}
     rerank = meta.get("rerank") or {}
     top_score = rerank.get("top_score")
-    if top_score is None and citations:
+    if scoped:
+        top_score = max((float(citation.get("score") or 0.0) for citation in citations), default=None)
+    elif top_score is None and citations:
         top_score = max(float(citation.get("score") or 0.0) for citation in citations)
     return {
         "citations": citations,

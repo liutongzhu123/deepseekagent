@@ -74,6 +74,7 @@ def test_publish_reuses_existing_title_and_sets_metadata(monkeypatch):
                         {
                             "id": "kn-1",
                             "title": "P0 | Q/TEST 123-2024 | 测试标准",
+                            "custom_metadata": {"p0_standard_id": "std_20260101000000_abcdef"},
                             "parse_status": "completed",
                             "updated_at": "2026-01-01T00:00:00Z",
                         }
@@ -88,7 +89,11 @@ def test_publish_reuses_existing_title_and_sets_metadata(monkeypatch):
             assert json.loads(request.content)["status"] == "publish"
             return httpx.Response(200, json={"success": True, "data": {"id": "kn-1"}})
         if path == "/api/v1/knowledge/kn-1" and request.method == "GET":
-            return httpx.Response(200, json={"success": True, "data": {"parse_status": "completed"}})
+            return httpx.Response(200, json={"success": True, "data": {
+                "id": "kn-1", "title": "P0 | Q/TEST 123-2024 | 测试标准",
+                "parse_status": "completed", "knowledge_base_id": "kb-1",
+                "custom_metadata": {"p0_standard_id": "std_20260101000000_abcdef"},
+            }})
         if path == "/api/v1/knowledge/kn-1" and request.method == "PUT":
             calls["metadata_put"] += 1
             payload = json.loads(request.content)
@@ -102,7 +107,10 @@ def test_publish_reuses_existing_title_and_sets_metadata(monkeypatch):
 
     _install(monkeypatch, handler)
     record = _record()
-    result = weknora.publish_standard(record, _chunks(record))
+    result = weknora.publish_standard(
+        record, _chunks(record), validate_reuse=lambda _kid: None,
+        validate_created=lambda _kid: None,
+    )
     assert result["knowledge_id"] == "kn-1"
     assert result["updated"] is True
     assert result["deduped"] is True
@@ -110,8 +118,139 @@ def test_publish_reuses_existing_title_and_sets_metadata(monkeypatch):
     assert calls == {"post": 0, "manual_put": 1, "metadata_put": 1}
 
 
+def test_publish_validates_the_final_remote_candidate_before_put(monkeypatch):
+    record = _record()
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/knowledge-bases/kb-1/knowledge":
+            return httpx.Response(200, json={"success": True, "data": [{
+                "id": "kn-shared", "title": "P0 | Q/TEST 123-2024 | 测试标准",
+                "custom_metadata": {"p0_standard_id": record["id"]},
+                "parse_status": "completed",
+            }], "total": 1, "page": 1, "page_size": 100})
+        if request.method == "PUT":
+            calls.append(request.url.path)
+            return httpx.Response(200, json={"success": True, "data": {"id": "kn-shared"}})
+        raise AssertionError(request.method + " " + request.url.path)
+
+    _install(monkeypatch, handler)
+
+    def reject_reuse(knowledge_id):
+        assert knowledge_id == "kn-shared"
+        raise weknora.WeKnoraError("shared owner")
+
+    with pytest.raises(weknora.WeKnoraError, match="shared owner"):
+        weknora.publish_standard(
+            record, _chunks(record), validate_reuse=reject_reuse,
+            validate_created=lambda _kid: None,
+        )
+    assert calls == []
+
+
+def test_publish_rejects_put_response_with_different_knowledge_id(monkeypatch):
+    record = _record()
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/knowledge/manual/kn-owned":
+            seen.append("document_put")
+            return httpx.Response(200, json={"success": True, "data": {"id": "kn-foreign"}})
+        if path == "/api/v1/knowledge/kn-owned" and request.method == "GET":
+            return httpx.Response(200, json={"success": True, "data": {
+                "id": "kn-owned", "title": "P0 | Q/TEST 123-2024 | 测试标准",
+                "parse_status": "completed", "knowledge_base_id": "kb-1",
+                "custom_metadata": {"p0_standard_id": record["id"]},
+            }})
+        if path == "/api/v1/knowledge/kn-foreign":
+            pytest.fail("must not read or mutate the foreign response ID")
+        if request.method == "PUT":
+            seen.append("metadata_put")
+        raise AssertionError(request.method + " " + path)
+
+    cfg = _install(monkeypatch, handler)
+    record["weknora"] = {"knowledge_id": "kn-owned"}
+    with pytest.raises(weknora.WeKnoraError, match="响应 ID 与请求 ID 不一致"):
+        weknora.publish_standard(
+            record, _chunks(record), cfg,
+            validate_reuse=lambda _kid: None,
+            validate_created=lambda _kid: None,
+        )
+    assert seen == ["document_put"]
+
+
+def test_publish_does_not_put_a_stale_id_after_owner_read_returns_404(monkeypatch):
+    record = _record()
+    record["weknora"] = {"knowledge_id": "kn-stale"}
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append((request.method, path))
+        if path == "/api/v1/knowledge/kn-stale":
+            return httpx.Response(404, json={"success": False, "error": "not found"})
+        if path == "/api/v1/knowledge-bases/kb-1/knowledge/manual":
+            return httpx.Response(200, json={"success": True, "data": {"id": "kn-new"}})
+        if path == "/api/v1/knowledge/kn-new" and request.method == "GET":
+            metadata = {"p0_standard_id": record["id"]} if any(
+                method == "PUT" and route == path for method, route in calls
+            ) else {}
+            return httpx.Response(200, json={"success": True, "data": {
+                "id": "kn-new", "title": "P0 | Q/TEST 123-2024 | 测试标准",
+                "parse_status": "completed", "knowledge_base_id": "kb-1",
+                "custom_metadata": metadata,
+            }})
+        if path == "/api/v1/knowledge/kn-new" and request.method == "PUT":
+            return httpx.Response(200, json={"success": True, "data": {"id": "kn-new"}})
+        if path == "/api/v1/knowledge/manual/kn-stale":
+            pytest.fail("stale remote ID must not receive a PUT")
+        raise AssertionError(request.method + " " + path)
+
+    _install(monkeypatch, handler)
+    result = weknora.publish_standard(
+        record, _chunks(record),
+        validate_reuse=lambda _kid: None,
+        validate_created=lambda _kid: None,
+    )
+    assert result["knowledge_id"] == "kn-new"
+    assert ("PUT", "/api/v1/knowledge/manual/kn-stale") not in calls
+
+
+def test_publish_requires_owner_metadata_to_read_back_after_successful_put(monkeypatch):
+    record = _record()
+    record["weknora"] = {"knowledge_id": "kn-owned"}
+    gets = {"count": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/api/v1/knowledge/kn-owned" and request.method == "GET":
+            gets["count"] += 1
+            return httpx.Response(200, json={"success": True, "data": {
+                "id": "kn-owned", "title": "P0 | Q/TEST 123-2024 | 测试标准",
+                "parse_status": "completed", "knowledge_base_id": "kb-1",
+                "custom_metadata": ({"p0_standard_id": record["id"]} if gets["count"] == 1 else {}),
+            }})
+        if path == "/api/v1/knowledge/manual/kn-owned":
+            return httpx.Response(200, json={"success": True, "data": {"id": "kn-owned"}})
+        if path == "/api/v1/knowledge/kn-owned" and request.method == "PUT":
+            return httpx.Response(200, json={"success": True, "data": {"id": "kn-owned"}})
+        raise AssertionError(request.method + " " + path)
+
+    _install(monkeypatch, handler)
+    with pytest.raises(weknora.WeKnoraError, match="未在 P0 登记发布") as error:
+        weknora.publish_standard(
+            record, _chunks(record),
+            validate_reuse=lambda _kid: None,
+            validate_created=lambda _kid: None,
+        )
+    assert isinstance(error.value.__cause__, weknora.WeKnoraError)
+    assert "缺少 p0_standard_id" in str(error.value.__cause__)
+
+
 def test_publish_creates_when_no_existing_title(monkeypatch):
     calls = {"post": 0}
+    calls["metadata_put"] = False
 
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -121,17 +260,27 @@ def test_publish_creates_when_no_existing_title(monkeypatch):
             calls["post"] += 1
             return httpx.Response(200, json={"success": True, "data": {"id": "kn-new"}})
         if path == "/api/v1/knowledge/kn-new" and request.method == "GET":
-            return httpx.Response(200, json={"success": True, "data": {"parse_status": "completed"}})
+            return httpx.Response(200, json={"success": True, "data": {
+                "id": "kn-new", "title": "P0 | Q/TEST 123-2024 | 测试标准",
+                "parse_status": "completed", "knowledge_base_id": "kb-1",
+                "custom_metadata": ({"p0_standard_id": record_id["id"]} if calls["metadata_put"] else {}),
+            }})
         if path == "/api/v1/knowledge/kn-new" and request.method == "PUT":
+            calls["metadata_put"] = True
             return httpx.Response(200, json={"success": True, "data": {"id": "kn-new"}})
         raise AssertionError(request.method + " " + path)
 
     _install(monkeypatch, handler)
     record = _record()
-    result = weknora.publish_standard(record, _chunks(record))
+    record_id = record
+    result = weknora.publish_standard(
+        record, _chunks(record), validate_reuse=lambda _kid: None,
+        validate_created=lambda _kid: None,
+    )
     assert result["knowledge_id"] == "kn-new"
     assert result["deduped"] is False
     assert calls["post"] == 1
+    assert calls["metadata_put"] is True
 
 
 def test_ops_cleanup_plan_and_apply(monkeypatch):

@@ -92,7 +92,7 @@ def test_publish_rejects_partially_confirmed_standard(env, monkeypatch):
     captured: list[list[dict]] = []
     monkeypatch.setattr(weknora, "configured", lambda: True)
     monkeypatch.setattr(weknora, "publish_standard",
-                        lambda record, chunks, cfg=None: captured.append(chunks) or {"knowledge_id": "kw_1"})
+                        lambda record, chunks, cfg=None, **_kw: captured.append(chunks) or {"knowledge_id": "kw_1"})
     with pytest.raises(ValueError) as excinfo:
         standard_store.publish(env.standard_id)
     assert "1 个检测项目" in str(excinfo.value)
@@ -105,13 +105,37 @@ def test_publish_after_all_confirmed_writes_every_clause(env, monkeypatch):
     captured: list[list[dict]] = []
     monkeypatch.setattr(weknora, "configured", lambda: True)
     monkeypatch.setattr(weknora, "publish_standard",
-                        lambda record, chunks, cfg=None: captured.append(chunks) or {"knowledge_id": "kw_1"})
+                        lambda record, chunks, cfg=None, **_kw: captured.append(chunks) or {"knowledge_id": "kw_1"})
     _confirm(env.standard_id, "5.1", "5.2")
     result = standard_store.publish(env.standard_id)
     assert result["published"] is True and result["items"] == 2 and result["chunks"] == 4
     assert _chunk_clauses(env.standard_id) == {"5.1", "5.2"}
     assert len(captured) == 1 and {chunk["clause"] for chunk in captured[0]} == {"5.1", "5.2"}
     assert standard_store.load(env.standard_id)["published"] is True
+
+
+def test_republish_refuses_knowledge_id_shared_with_another_standard(env, monkeypatch):
+    """F12: never overwrite a WeKnora document already referenced by another standard."""
+    _confirm(env.standard_id, "5.1", "5.2")
+    monkeypatch.setattr(weknora, "configured", lambda: True)
+
+    def fake_publish(record, _chunks, cfg=None, *, validate_reuse=None):
+        if record.get("weknora", {}).get("knowledge_id"):
+            validate_reuse("kw_shared")
+        return {"knowledge_id": "kw_shared"}
+
+    monkeypatch.setattr(weknora, "publish_standard", fake_publish)
+    standard_store.publish(env.standard_id)
+    before = standard_store.load(env.standard_id)
+
+    called = []
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict",
+                        lambda: [(env.standard_id, "kw_shared"), ("std_other", "kw_shared")])
+    monkeypatch.setattr(weknora, "publish_standard", lambda *_a, **_kw: called.append(True))
+    with pytest.raises(weknora.WeKnoraError, match="所有权不唯一"):
+        standard_store.publish(env.standard_id)
+    assert called == []
+    assert standard_store.load(env.standard_id) == before
 
 
 def test_cancelled_confirmation_auto_unpublishes(env):
@@ -137,8 +161,9 @@ def test_cancel_deletes_weknora_entry(env, monkeypatch):
     """F9: 自动下架同时删除 WeKnora 远端条目，远端也不再引用。"""
     deleted: list[str] = []
     monkeypatch.setattr(weknora, "configured", lambda: True)
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
     monkeypatch.setattr(weknora, "publish_standard",
-                        lambda record, chunks, cfg=None: {"knowledge_id": "kw_1"})
+                        lambda record, chunks, cfg=None, **_kw: {"knowledge_id": "kw_1"})
     monkeypatch.setattr(weknora, "delete_knowledge",
                         lambda knowledge_id, cfg=None: deleted.append(knowledge_id) or {})
     _confirm(env.standard_id, "5.1", "5.2")
@@ -153,8 +178,9 @@ def test_cancel_fails_closed_when_weknora_down(env, monkeypatch):
     """F10: 远端下架失败时整次取消失效，本地仍保持已发布/已确认。"""
     monkeypatch.setattr(weknora, "configured", lambda: True)
     monkeypatch.setattr(weknora, "required", lambda: True)
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
     monkeypatch.setattr(weknora, "publish_standard",
-                        lambda record, chunks, cfg=None: {"knowledge_id": "kw_1"})
+                        lambda record, chunks, cfg=None, **_kw: {"knowledge_id": "kw_1"})
 
     def _boom(knowledge_id, cfg=None):
         raise weknora.WeKnoraError("down")

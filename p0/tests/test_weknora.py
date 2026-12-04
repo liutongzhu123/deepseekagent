@@ -3,7 +3,14 @@ import json
 import httpx
 import pytest
 
-from app import standard_qa, weknora
+from app import standard_qa, standard_store, weknora
+
+
+# Scoped-retrieval failures: F1 empty knowledge_ids never means an unfiltered
+# KB query; F2 missing/malformed/ambiguous standard bindings refuse before
+# rewrite/search; F3 shared remote IDs across standards refuse, even across
+# hidden projects; F4 citations without an exact allowed ID are discarded; F5
+# scoped rerank and title-only publication reuse fail closed.
 
 
 def _record():
@@ -152,9 +159,22 @@ def test_weknora_search_maps_citations(monkeypatch):
                         "knowledge_id": "kn-1",
                         "knowledge_title": "P0 | Q/TEST 123-2024 | 测试标准",
                         "score": 0.8,
+                    },
+                    {
+                        "id": "chunk-foreign",
+                        "content": "〔Q/TEST 123-2024 | 条款 5.1 | 第 2 页 | 技术要求 | 外观检查〕\n外观应无缺陷。",
+                        "knowledge_id": "kn-other-project",
+                        "knowledge_title": "Other project",
+                        "score": 0.99,
+                    },
+                    {
+                        "id": "chunk-unbound",
+                        "content": "〔Q/TEST 123-2024 | 条款 5.1 | 第 2 页 | 技术要求 | 外观检查〕\n外观应无缺陷。",
+                        "knowledge_title": "Unknown source",
+                        "score": 0.95,
                     }
                 ],
-                "meta": {"rerank": {"top_score": 0.9, "applied": True}},
+                "meta": {"rerank": {"top_score": 0.99, "applied": True}},
             },
         )
 
@@ -171,12 +191,236 @@ def test_weknora_search_maps_citations(monkeypatch):
         "外观要求是什么", chunks, knowledge_ids=["kn-1"], rerank=False
     )
     assert captured["body"]["knowledge_ids"] == ["kn-1"]
-    assert result["top_score"] == 0.9
+    assert result["top_score"] == 0.8
+    assert [citation["weknora_knowledge_id"] for citation in result["citations"]] == ["kn-1"]
     citation = result["citations"][0]
     assert citation["clause"] == "5.1"
     assert citation["page"] == 2
     assert citation["standard_no"] == "Q/TEST 123-2024"
     assert citation["quote"] == "外观应无缺陷。"
+
+
+def test_weknora_search_rejects_explicit_empty_scope_before_http(monkeypatch):
+    cfg = weknora.WeKnoraConfig(base_url="http://weknora.test", api_key="sk-test", kb_id="kb-1")
+    calls = []
+    monkeypatch.setattr(weknora, "_client", lambda _cfg: calls.append("client") or pytest.fail("must fail before HTTP"))
+    with pytest.raises(weknora.WeKnoraUnavailable, match="知识范围为空"):
+        weknora.search("问题", [], knowledge_ids=[], cfg=cfg, rerank=False)
+    assert calls == []
+
+
+def test_answer_weknora_discards_unbound_and_foreign_citations(monkeypatch):
+    record = _record()
+    chunks = _chunks(record)
+    kb = {"standard_id": record["id"], "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准",
+          "weknora": {"knowledge_id": "kn-1"}, "chunks": chunks}
+    monkeypatch.setattr(weknora, "config_from_env", lambda: weknora.WeKnoraConfig("http://x", "k", "kb"))
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict", lambda: [(record["id"], "kn-1")])
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        weknora,
+        "search",
+        lambda *_a, **_kw: {
+            "citations": [
+                {"standard_no": "Q/TEST 123-2024", "clause": "5.1", "quote": "bad", "score": 0.99},
+                {"standard_no": "Q/TEST 123-2024", "clause": "5.1", "quote": "bad", "score": 0.99,
+                 "weknora_knowledge_id": "kn-other-project"},
+            ],
+            "top_score": 0.99,
+            "meta": {},
+            "kb_id": "kb",
+        },
+    )
+    result = standard_qa.answer_weknora("5.1 的外观要求是什么", [kb])
+    assert result["found"] is False
+    assert result["citations"] == []
+
+
+@pytest.mark.parametrize("all_bindings", [
+    [("std_20260101000000_abcdef", "kn-1"), ("std_other", "kn-1")],
+    [("std_20260101000000_abcdef", "kn-1"), ("std_20260101000000_abcdef", "kn-other")],
+])
+def test_answer_weknora_refuses_non_unique_knowledge_binding_before_rewrite(monkeypatch, all_bindings):
+    record = _record()
+    chunks = _chunks(record)
+    kb = {"standard_id": record["id"], "standard_no": "Q/TEST 123-2024",
+          "standard_name": "测试标准", "weknora": {"knowledge_id": "kn-1"}, "chunks": chunks}
+    monkeypatch.setattr(weknora, "config_from_env", lambda: weknora.WeKnoraConfig("http://x", "k", "kb"))
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict", lambda: all_bindings)
+    monkeypatch.setattr(standard_qa.query_rewrite, "rewrite", lambda *_a, **_kw: pytest.fail("must refuse before rewrite"))
+    monkeypatch.setattr(weknora, "search", lambda *_a, **_kw: pytest.fail("must refuse before search"))
+    result = standard_qa.answer_weknora("5.1 的外观要求是什么", [kb])
+    assert result["found"] is False
+    assert "绑定" in result["answer"]
+
+
+def test_answer_weknora_fails_closed_when_complete_binding_snapshot_is_unavailable(monkeypatch):
+    record = _record()
+    kb = {"standard_id": record["id"], "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准",
+          "weknora": {"knowledge_id": "kn-1"}, "chunks": _chunks(record)}
+    monkeypatch.setattr(weknora, "config_from_env", lambda: weknora.WeKnoraConfig("http://x", "k", "kb"))
+
+    def unavailable():
+        raise OSError("snapshot unreadable")
+
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict", unavailable)
+    monkeypatch.setattr(standard_qa.query_rewrite, "rewrite", lambda *_a, **_kw: pytest.fail("must stop before rewrite"))
+    monkeypatch.setattr(weknora, "search", lambda *_a, **_kw: pytest.fail("must stop before search"))
+    with pytest.raises(weknora.WeKnoraUnavailable, match="无法完整核验"):
+        standard_qa.answer_weknora("5.1 的外观要求是什么", [kb])
+
+
+def test_synthetic_eval_scope_is_explicit_and_does_not_touch_business_snapshot(monkeypatch):
+    record = _record()
+    kb = {"standard_id": record["id"], "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准",
+          "weknora": {"knowledge_id": "kn-synthetic"}, "chunks": _chunks(record)}
+    monkeypatch.setattr(weknora, "config_from_env", lambda: weknora.WeKnoraConfig("http://x", "k", "kb"))
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict",
+                        lambda: pytest.fail("trusted synthetic evaluation must not inspect business snapshot"))
+    captured = {}
+
+    def assert_synthetic_owner(_kid, _sid, **kwargs):
+        captured["allow_unowned"] = kwargs["allow_unowned"]
+        captured["expected_title"] = kwargs["expected_title"]
+        return True
+
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", assert_synthetic_owner)
+
+    def fake_search(_question, _chunks, **kwargs):
+        captured["ids"] = kwargs["knowledge_ids"]
+        return {"citations": [{"standard_id": record["id"], "standard_no": "Q/TEST 123-2024",
+                               "clause": "5.1", "quote": "外观应无缺陷。", "weknora_knowledge_id": "kn-synthetic",
+                               "score": 0.8}], "top_score": 0.8, "meta": {}, "kb_id": "kb"}
+
+    monkeypatch.setattr(weknora, "search", fake_search)
+    result = standard_qa.answer_weknora(
+        "5.1 的外观要求是什么", [kb],
+        trusted_eval_binding=(record["id"], "kn-synthetic", "Q-DEMO-001-2026.md"),
+    )
+    assert captured["ids"] == ["kn-synthetic"]
+    assert captured["allow_unowned"] is True
+    assert captured["expected_title"] == "Q-DEMO-001-2026.md"
+    assert result["found"] is True
+
+
+def test_unpublish_refuses_to_delete_shared_knowledge_id(monkeypatch):
+    deleted = []
+    monkeypatch.setattr(weknora, "configured", lambda: True)
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict",
+                        lambda: [("std_current", "kn-shared"), ("std_other", "kn-shared")])
+    monkeypatch.setattr(weknora, "delete_knowledge", lambda kid: deleted.append(kid))
+    with pytest.raises(weknora.WeKnoraError, match="所有权不唯一"):
+        standard_store._detach_knowledge("std_current")
+    assert deleted == []
+
+
+def test_unpublish_refuses_when_owner_disappears_between_snapshots(monkeypatch):
+    snapshots = iter([
+        [("std_current", "kn-1")],
+        [],
+    ])
+    deleted = []
+    monkeypatch.setattr(weknora, "configured", lambda: True)
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict", lambda: next(snapshots))
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
+    monkeypatch.setattr(weknora, "delete_knowledge", lambda kid: deleted.append(kid))
+    with pytest.raises(weknora.WeKnoraError, match="所有权不唯一"):
+        standard_store._detach_knowledge("std_current")
+    assert deleted == []
+
+
+def test_unpublish_refuses_when_remote_owner_is_unknown(monkeypatch):
+    deleted = []
+    monkeypatch.setattr(weknora, "configured", lambda: True)
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict",
+                        lambda: [("std_current", "kn-1")])
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: False)
+    monkeypatch.setattr(weknora, "delete_knowledge", lambda kid: deleted.append(kid))
+    with pytest.raises(weknora.WeKnoraError, match="远端归属未知"):
+        standard_store._detach_knowledge("std_current")
+    assert deleted == []
+
+
+def test_assert_knowledge_owner_requires_exact_remote_metadata(monkeypatch):
+    monkeypatch.setattr(weknora, "get_knowledge", lambda *_a, **_kw: {
+        "id": "kn-1", "title": "P0 | Q/TEST | demo", "custom_metadata": {"p0_standard_id": "std-1"}
+    })
+    assert weknora.assert_knowledge_owner("kn-1", "std-1") is True
+    with pytest.raises(weknora.WeKnoraError, match="不一致"):
+        weknora.assert_knowledge_owner("kn-1", "std-2")
+    with pytest.raises(weknora.WeKnoraError, match="标题与当前标准不一致"):
+        weknora.assert_knowledge_owner("kn-1", "std-1", expected_title="not the title")
+
+
+def test_answer_weknora_refuses_remote_owner_mismatch_before_rewrite(monkeypatch):
+    record = _record()
+    kb = {"standard_id": record["id"], "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准",
+          "weknora": {"knowledge_id": "kn-1"}, "chunks": _chunks(record)}
+    monkeypatch.setattr(weknora, "config_from_env", lambda: weknora.WeKnoraConfig("http://x", "k", "kb"))
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict", lambda: [(record["id"], "kn-1")])
+    monkeypatch.setattr(weknora, "assert_knowledge_owner",
+                        lambda *_a, **_kw: (_ for _ in ()).throw(weknora.WeKnoraError("wrong owner")))
+    monkeypatch.setattr(standard_qa.query_rewrite, "rewrite", lambda *_a, **_kw: pytest.fail("must stop before rewrite"))
+    monkeypatch.setattr(weknora, "search", lambda *_a, **_kw: pytest.fail("must stop before search"))
+    result = standard_qa.answer_weknora("5.1 的外观要求是什么", [kb])
+    assert result["found"] is False
+    assert result["retrieval"]["knowledge_scope"] == "remote_owner_mismatch"
+
+
+def test_find_publications_uses_exact_standard_id_not_title(monkeypatch):
+    items = [
+        {"id": "kn-other", "title": "same title", "custom_metadata": {"p0_standard_id": "std_other"}},
+        {"id": "kn-current", "title": "different title", "custom_metadata": {"p0_standard_id": "std_current"}},
+    ]
+    monkeypatch.setattr(weknora, "iter_knowledge", lambda **_kwargs: items)
+    assert [item["id"] for item in weknora.find_publications("same title", standard_id="std_current")] == ["kn-current"]
+
+
+def test_republish_scope_guard_refuses_shared_id_but_allows_own_binding(monkeypatch):
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict",
+                        lambda: [("std_current", "kn-1"), ("std_other", "kn-1")])
+    with pytest.raises(weknora.WeKnoraError, match="所有权不唯一"):
+        standard_store._assert_knowledge_id_unique("std_current", "kn-1")
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict",
+                        lambda: [("std_current", "kn-1"), ("std_other", "kn-other")])
+    standard_store._assert_knowledge_id_unique("std_current", "kn-1")
+
+    def unreadable():
+        raise OSError("bindings unavailable")
+
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict", unreadable)
+    with pytest.raises(weknora.WeKnoraUnavailable, match="无法完整核验"):
+        standard_store._assert_knowledge_id_unique("std_current", "kn-1")
+
+
+def test_answer_weknora_uses_stable_standard_id_when_standard_numbers_collide(monkeypatch):
+    record = _record()
+    chunks = _chunks(record)
+    other = {**chunks[0], "id": "other:6.2:req", "standard_id": "std_other", "clause": "6.2",
+             "text": "另一项目的不同内容。"}
+    candidates = [
+        {"standard_id": record["id"], "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准",
+         "weknora": {"knowledge_id": "kn-1"}, "chunks": chunks},
+        {"standard_id": "std_other", "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准",
+         "weknora": {"knowledge_id": "kn-other"}, "chunks": [other]},
+    ]
+    monkeypatch.setattr(weknora, "config_from_env", lambda: weknora.WeKnoraConfig("http://x", "k", "kb"))
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict",
+                        lambda: [(record["id"], "kn-1"), ("std_other", "kn-other")])
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
+    captured = {}
+
+    def fake_search(_question, _pool, **kwargs):
+        captured["knowledge_ids"] = kwargs["knowledge_ids"]
+        return {"citations": [{"standard_id": record["id"], "standard_no": "Q/TEST 123-2024",
+                               "clause": "5.1", "quote": "外观应无缺陷。",
+                               "weknora_knowledge_id": "kn-1", "score": 0.8}],
+                "top_score": 0.8, "meta": {}, "kb_id": "kb"}
+
+    monkeypatch.setattr(weknora, "search", fake_search)
+    result = standard_qa.answer_weknora("5.1 的外观要求是什么", candidates)
+    assert captured["knowledge_ids"] == ["kn-1"]
+    assert result["found"] is True
 
 
 def test_weknora_search_fails_closed_when_rerank_has_document_scope(monkeypatch):
@@ -238,7 +482,10 @@ def test_domain_guard_rejects_unrelated_questions(monkeypatch):
 def test_clause_only_question_skips_domain_guard(monkeypatch):
     record = _record()
     chunks = _chunks(record)
-    kbs = [{"standard_no": "Q/TEST 123-2024", "standard_name": "测试标准", "chunks": chunks}]
+    kbs = [{"standard_id": record["id"], "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准",
+            "weknora": {"knowledge_id": "k1"}, "chunks": chunks}]
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict", lambda: [(record["id"], "k1")])
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
     monkeypatch.setattr(weknora, "config_from_env", lambda: weknora.WeKnoraConfig("http://x", "k", "kb"))
     monkeypatch.setattr(
         weknora,
@@ -271,49 +518,36 @@ def test_clause_only_question_skips_domain_guard(monkeypatch):
     assert result["citations"][0]["clause"] == "5.1"
 
 
-def test_ask_chain_uses_rerank_when_enabled(monkeypatch):
-    import json
-
+@pytest.mark.parametrize("binding", [None, {}, {"knowledge_id": " "}, {"knowledge_id": 42}])
+@pytest.mark.parametrize("rerank", [False, True])
+def test_answer_weknora_refuses_missing_or_malformed_binding_before_rewrite_or_search(
+    monkeypatch, binding, rerank
+):
     record = _record()
     chunks = _chunks(record)
-    kbs = [{"standard_no": "Q/TEST 123-2024", "standard_name": "测试标准", "chunks": chunks}]
+    kb = {"standard_id": record["id"], "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准", "chunks": chunks}
+    if binding is not None:
+        kb["weknora"] = binding
+    monkeypatch.setattr(weknora, "config_from_env", lambda: weknora.WeKnoraConfig("http://x", "k", "kb"))
+    monkeypatch.setattr(standard_qa.query_rewrite, "rewrite", lambda *_a, **_kw: pytest.fail("must refuse before rewrite"))
+    monkeypatch.setattr(weknora, "search", lambda *_a, **_kw: pytest.fail("must refuse before search"))
+    result = standard_qa.answer_weknora("5.1 的外观要求是什么", [kb], rerank=rerank)
+    assert result["found"] is False
+    assert "绑定" in result["answer"]
+
+
+def test_ask_chain_fails_closed_when_rerank_has_required_document_scope(monkeypatch):
+    record = _record()
+    chunks = _chunks(record)
+    kbs = [{"standard_id": record["id"], "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准",
+            "weknora": {"knowledge_id": "kn-1"}, "chunks": chunks}]
     cfg = weknora.WeKnoraConfig(base_url="http://weknora.test", api_key="sk-test", kb_id="kb-1")
     captured = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured["path"] = request.url.path
-        captured["body"] = json.loads(request.content)
-        return httpx.Response(
-            200,
-            json={
-                "success": True,
-                "data": [
-                    {
-                        "id": "chunk-1",
-                        "content": "〔Q/TEST 123-2024 | 条款 5.1 | 第 2 页 | 技术要求 | 外观检查〕\n外观应无缺陷。",
-                        "knowledge_id": "kn-1",
-                        "knowledge_title": "P0 | Q/TEST 123-2024 | 测试标准",
-                        "score": 0.8,
-                    }
-                ],
-                "meta": {"rerank": {"top_score": 0.9, "applied": True}},
-            },
-        )
-
     monkeypatch.setattr(weknora, "config_from_env", lambda: cfg)
-    monkeypatch.setattr(
-        weknora,
-        "_client",
-        lambda _cfg: httpx.Client(
-            base_url=cfg.base_url,
-            transport=httpx.MockTransport(handler),
-            headers={"X-API-Key": cfg.api_key},
-        ),
-    )
-    monkeypatch.setenv("P0_WEKNORA_RERANK", "1")
-    result = standard_qa.answer("5.1 外观要求", kbs, mode="weknora")
-    assert result["found"] is True
-    assert captured["path"] == "/api/v1/knowledge-search"
-    assert captured["body"]["rerank"] == {"enabled": True, "top_k": 15}
-    assert captured["body"]["match_count"] == 30
-    assert result["retrieval"]["rerank"] is True
+    monkeypatch.setattr(standard_store, "published_knowledge_bindings_strict", lambda: [(record["id"], "kn-1")])
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
+    monkeypatch.setattr(standard_qa.query_rewrite, "rewrite", lambda *_a, **_kw: pytest.fail("must fail before rewrite"))
+    monkeypatch.setattr(weknora, "search", lambda *_a, **_kw: pytest.fail("must fail before HTTP"))
+    with pytest.raises(weknora.WeKnoraUnavailable, match="rerank 与 knowledge_ids 同时使用"):
+        standard_qa.answer_weknora("5.1 外观要求", kbs, rerank=True)

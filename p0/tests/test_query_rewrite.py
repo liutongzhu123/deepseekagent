@@ -83,7 +83,8 @@ def _kbs():
              "standard_name": "测试标准", "item_name": "外观检查", "clause": "5.1",
              "kind": "requirement", "kind_label": "技术要求/判定要求", "page": 2,
              "text": "外观应无缺陷。"}
-    return [{"standard_no": "Q/TEST 123-2024", "standard_name": "测试标准", "chunks": [chunk]}]
+    return [{"standard_id": "std_1", "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准",
+             "weknora": {"knowledge_id": "kn-1"}, "chunks": [chunk]}]
 
 
 def test_answer_weknora_rewrites_before_search(monkeypatch):
@@ -92,7 +93,8 @@ def test_answer_weknora_rewrites_before_search(monkeypatch):
     def fake_search(question, *_args, **_kwargs):
         captured["question"] = question
         return {"citations": [{**_kbs()[0]["chunks"][0], "quote": "外观应无缺陷。",
-                               "weknora_chunk_id": "c1", "score": 0.8, "source": "weknora"}],
+                               "weknora_chunk_id": "c1", "weknora_knowledge_id": "kn-1",
+                               "score": 0.8, "source": "weknora"}],
                 "top_score": 0.8, "meta": {}, "kb_id": "kb"}
 
     monkeypatch.setattr(
@@ -102,6 +104,9 @@ def test_answer_weknora_rewrites_before_search(monkeypatch):
     monkeypatch.setattr(weknora, "search", fake_search)
     monkeypatch.setattr(weknora, "config_from_env",
                         lambda: weknora.WeKnoraConfig("http://x", "k", "kb"))
+    monkeypatch.setattr(standard_qa.standard_store, "published_knowledge_bindings_strict",
+                        lambda: [("std_1", "kn-1")])
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
     result = standard_qa.answer_weknora("5.1 的外观要求是什么", _kbs())
     assert captured["question"] == "5.1 外观检查的技术要求"
     assert result["found"] is True
