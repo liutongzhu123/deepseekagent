@@ -12,7 +12,7 @@
 - schema 为 `138|false`；运行环境中 `DISABLE_REGISTRATION=true`、`OIDC_AUTH_ENABLE=false`、`OIDC_AUTH_PKCE_ENABLED=true`、`WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin`。
 - `yunan-persist` 5/5 healthy。本次未对其执行操作，因此这是当前健康状态回读，不是前后容器/卷指纹对比。
 - `/var/backups` 文件系统可用空间为 **30,835,088 KiB**（约 29.4 GiB）。这不是 Docker 数据根目录容量门禁的替代结果。
-- `https://zhongqi.yunanht.com/p0/health` 返回 P0 版本 `0.8.4`。本次公开健康探测使用 `curl -k`，未验证该端点的 TLS 证书链；健康版本号也不证明线上代码树与当前 Git `main` 完全一致。真实 IdP 登录和双 Web 单点跳转未验收。
+- `https://zhongqi.yunanht.com/p0/health` 返回 P0 版本 `0.8.4`。首次探测使用 `curl -k`，不能证明 TLS 证书链；后续复核改用默认证书校验的 `curl --fail --silent --show-error`，请求成功并返回同一版本。健康版本号不包含提交 SHA，仍不能证明线上代码树与当前 Git `main` 完全一致。真实 IdP 登录和双 Web 单点跳转未验收。
 
 本轮继续只读回读确认：app 容器仍挂载 backend release `7aa9fa20d9ea40298da099b448e616780a181088`，frontend image 未变化；CNZ app、docreader、Ollama、PostgreSQL、Redis、frontend 共 **6/6 running**，其中 5 个 healthcheck 服务均 healthy。`yunan-persist` **5/5 healthy**。DockerRootDir 所在文件系统当前可用 **30,824,664 KiB**（约 29.40 GiB）。运行配置仍为 `cnz-knowledge-admin`、OIDC 关闭、PKCE 开启；本次未写服务器或改配置。
 

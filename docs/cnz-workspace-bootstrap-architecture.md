@@ -1,7 +1,7 @@
 # 中汽 WeKnora 首工作空间引导架构
 
-日期：2026-11-30（北京时间），运行态复核更新于 2026-12-02。
-状态：根因已由 CNZ 环境和 WeKnora v0.9.1 源码核实；首空间与管理员 Owner 已在现场就绪。检索、双 Web 身份联调和冷恢复仍未完成。
+日期：2026-11-30（北京时间），运行态复核更新于 2026-12-05。
+状态：首空间与管理员 Owner 已就绪；CNZ 服务端功能档及 API key 策略代码已部署，前端设置版本已更新。最新严格 WeKnora 检索评测、整栈隔离冷恢复和真实 IdP 双 Web 联调仍未完成。
 
 ## 结论
 
@@ -100,17 +100,16 @@ WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切�
 
 同日以官方 v0.9.1 锁定归档加 main 上的既有补丁重建源码，并与活动 release 比较路径、权限位和文件哈希：两边均为 6,924 项，无缺失或新增，仅 `frontend/src/config/cnzFeatureProfile.ts` 与对应测试文件不同。2026-12-04 复核纠正此前结论：main 上的补丁把能力 ID `integrations.api` 当成页面分区 ID；实际路由分区是 `integration-api`，所以 CNZ 白名单仍会隐藏 API 设置。账户已有 Owner 权限，缺失原因是白名单键值错误，不是账号角色。
 
-2026-12-04，本地分支补上 CNZ API 页面/权限补丁，并把整合设计明确为服务端到服务端：P0 key 限于 CNZ KB 的 `retrieve + ingest`，评测 key 只限合成 KB 的 `retrieve`；浏览器和小程序不持有 WeKnora key。CNZ 下拒绝旧 full-access、平台、无 KB 范围和多余能力的密钥；关闭与项目无关的 API 主体设置、Agent/Playground 初始化请求；`/files` 原始租户路径拒绝 API key，同时保留 JWT 下载。P0 清理新增严格读取本地发布引用、每条删除前复核本地引用及 WeKnora 最新标题、解析状态和 KB ID；未知/缺失状态、`pending/processing/finalizing/deleting`、引用变化或读取错误均不执行删除，并要求维护窗口暂停 P0 发布及 WeKnora 手工重解析。后续独立复核又发现候选标准缺少知识 ID 时可能扩大到整库搜索；修复已加入本地分支，需再次复核通过后才可合并与部署。
+2026-12-04 至 2026-12-05 的实现和部署状态已核实：PR #295（合并提交 `7aa9fa20d9ea40298da099b448e616780a181088`）合入 WeKnora API key 限权及 P0 精确知识绑定等改动；PR #298（`ca9fefccc15b3b07fbefbf54c164a365b606b36a`）更新前端设置页面。当前 testkb app 挂载 PR #295 的源码 release，frontend 使用更新后的镜像；运行配置为 `WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin`、注册关闭、OIDC 关闭、PKCE 开启。P0 的引用映射修复 PR #300 和 citation audit 字段 PR #301 已合入 main；公开 `/p0/health` 返回版本 `0.8.4` 且 TLS 校验通过，但该接口不含提交 SHA，不能据此确认 P0 生产进程已运行这两个提交。整合仍遵循服务端到服务端：P0 key 仅限 CNZ KB 的 `retrieve + ingest`，评测 key 仅限合成 KB 的 `retrieve`；浏览器和小程序不持有 WeKnora key。CNZ profile 拒绝旧 full-access、平台、无 KB 范围和多余能力的密钥，并关闭项目无关的 API 主体设置、Agent/Playground 初始化请求；`/files` 原始租户路径拒绝 API key，同时保留 JWT 下载。P0 下架仍须逐条核对本地发布引用与 WeKnora 远端归属/解析状态，任何未知、缺失、处理中或引用变化均停止删除。
 
 2026-12-03 本地四角色及项目范围专项回归 `100 passed, 1 warning`：覆盖角色权限矩阵、旧角色 fail-closed、逐账号审核例外、标准/报价/CRM/客服项目范围。遗留身份样例由测试夹具明确投影到四角色，生产代码仍只接受 `customer`、`business_manager`、`admin`、`technical`。数据均为本地合成夹具；这不等于 testkb 登录验收。
 
 
 2026-12-04 SSH 只读复核确认：CNZ app、PostgreSQL、Redis、Ollama、docreader 均 healthy，前端容器运行；`yunan-persist` 五个容器全部 healthy。`/opt/cnz-weknora/active-release` 指向 `a1e14792e897349ba6f14d25ac0f3cd48faec200`，前端镜像 ID 为 `sha256:a7424edd6ba3f60f5b4e081bb75e33c2e0c792d95f02b5425e1218cecb33b75f`。对当前容器静态 bundle 的只读字符串检查显示，CNZ 白名单仍包含 `integrations.api`，而菜单路由使用 `integration-api`；线上旧包仍有此错误，足以解释设置项不可见。没有改动容器、配置、账号或资料，也没有读取密钥/正文。
 
-首空间初始化已部署并经上面的只读数据库关系核验。备份器、隔离恢复执行器与 Compose 合同已合并到 `main`；这些工具从干净的本地 `main` 经 SSH 操作目标机，不需要把工具代码部署进 testkb。兼容快照已生成；实际知识检索、双 RP 浏览器流程和隔离冷恢复尚未现场验收。后续顺序为：
+首空间初始化已部署并经数据库关系核验。备份器、隔离恢复执行器与 Compose 合同均已合并到 `main`；这些工具从干净的本地 `main` 经 SSH 操作目标机，无需把工具代码部署到 testkb。现有快照 checksum、计数和空间预检已通过；隔离冷恢复未执行。2026-12-05 继续只读回读：CNZ 六个容器运行，五个健康检查通过；`yunan-persist` 5/5 healthy；DockerRootDir 可用约 29.4 GiB。线上 WeKnora 仍为 `OIDC_AUTH_ENABLE=false`。后续工作按以下门禁推进：
 
-1. PR #295 已完成独立安全复核及远端 CI：Python 1,276 passed、23 skipped，WeKnora Go 1.26 检查通过；测试覆盖精确知识绑定、远端归属写后读回、下架竞态和 synthetic-only 评测边界。PR base 为 `main`；改动 2,407 行新增、320 行删除，合并仍须按 300 行规则取得用户明确批准。合并后先创建 CNZ 专属快照，再依次部署 WeKnora 后端 API Key 权限策略和前端设置入口：后端升级保持 schema 138 不变且只替换 app，前端升级只替换 frontend；两步各自保留回滚路径。入口可见并验收后，由 Owner 创建限定 CNZ 知识库、仅授予 `retrieve` 的服务密钥，再私密配置到 P0 服务端；完整密钥不要放入浏览器或小程序；
-2. 在私密执行环境配置仅限合成 KB 检索的评测 key，运行严格 WeKnora API 检索/引用评测；该 key 不作为生产 P0/P1 凭据；
-3. 使用已验证快照完成隔离恢复、合成检索与清理后读回；恢复脚本仍会比较数据库逐表计数、文件/Redis/Ollama 卷内容并验证 yunan-persist 不变；
-4. 完成四角色与跨项目拒绝验证，并验收 P0/P1 与 WeKnora 同浏览器双 RP 登录、管理员跳转及退出边界；
-5. 汇总现场记录、限制和可复现恢复步骤，完成交付文档终审。
+1. **严格检索验收**：Owner 已报告创建 API key，但当前执行环境没有 `P0_WEKNORA_API_KEY`。在私密执行环境配置仅限合成 KB 的 `retrieve` key 和 KB/knowledge ID，使用当前带 citation audit 的评测器重跑同一 22 题，检查每题 knowledge/chunk/条款/页码/类型/改写元数据；历史报告有 3/14 引用错配，不能作为最新代码验收。
+2. **隔离冷恢复**：执行前重新校验快照、DockerRootDir 容量、镜像 ID、部署锁及 CNZ / `yunan-persist` 指纹；用同一合成限定 key 在恢复副本中做精确 knowledge 检索，逐表和逐卷比较，清理后回读确认本次副本无残留。不能把 `yunan-persist` 纳入停止、挂载或清理范围。
+3. **双 Web 身份**：可信 IdP issuer、client、回调和账号 `(issuer, subject)` 显式绑定尚未配置；在取得这些信息前保持 OIDC 关闭。配置后验证四角色授权、管理员跳转、未绑定账号拒绝，以及 P0/WeKnora 两端的登录与登出边界。
+4. **交付收尾**：以实际 PR、testkb 运行态、评测报告和恢复器终态更新交付文档；明确标注已实现、本地已验证、线上已验证及外部待提供事项。
