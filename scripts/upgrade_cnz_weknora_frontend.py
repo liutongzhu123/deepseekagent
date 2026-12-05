@@ -3,6 +3,11 @@
 
 The existing app, database, Redis, docreader, and named volumes are not
 recreated. The old frontend image and release are retained for rollback.
+
+Failure paths:
+F7 same main SHA: reuse only the active, verified release; do not stage or
+   overwrite its source tree. Reject a preflight release mode inconsistent with
+   the current active SHA before starting the frontend switch.
 """
 from __future__ import annotations
 
@@ -34,15 +39,20 @@ active="$(readlink -f "$root/active-release")"
 case "$active" in "$root"/releases/*/source/WeKnora-0.9.1) ;; *) exit 31 ;; esac
 old_release="$(dirname "$(dirname "$active")")"
 old_sha="$(basename "$old_release")"
-test "$old_sha" != "$sha"
 if [ -f "$old_release/DEPLOYED_FROM_CODE" ]; then
   grep -Fxq "$old_sha" "$old_release/DEPLOYED_FROM_CODE"
 else
   grep -Fxq "$old_sha" "$old_release/DEPLOYED_FROM_MAIN"
 fi
 test "$(stat -c %a "$active/.env")" = 600
-test ! -e "$release" && test ! -L "$release"
 test ! -e "$incoming" && test ! -L "$incoming"
+if [ "$old_sha" = "$sha" ]; then
+  test -d "$release" && test "$release" = "$old_release"
+  release_mode=refresh
+else
+  test ! -e "$release" && test ! -L "$release"
+  release_mode=new
+fi
 (cd /var/backups/testkb-yunan-persist-20261124 && sha256sum -c SHA256SUMS >/dev/null)
 test "$(docker ps --filter name='^cnz-weknora-app$' --format '{{.Status}}' | grep -c '(healthy)' || true)" -eq 1
 test "$(docker ps --filter name='^cnz-weknora-postgres$' --format '{{.Status}}' | grep -c '(healthy)' || true)" -eq 1
@@ -64,7 +74,7 @@ test "$(docker ps --filter name=yunan-persist --format '{{.Status}}' | grep -c '
 test "$(df -Pk /opt | awk 'NR==2 {print $4}')" -ge 10485760
 old_image="$(docker inspect -f '{{.Image}}' cnz-weknora-frontend)"
 test -n "$old_image"
-printf 'UPGRADE_PREFLIGHT_OK\nOLD_SHA=%s\nOLD_IMAGE=%s\n' "$old_sha" "$old_image"
+printf 'UPGRADE_PREFLIGHT_OK\nOLD_SHA=%s\nOLD_IMAGE=%s\nRELEASE_MODE=%s\n' "$old_sha" "$old_image" "$release_mode"
 '''
 
 CONFIGURE_UPGRADE = r'''set -euo pipefail
@@ -140,7 +150,7 @@ rollback() {
     docker image tag "$old_image" cnz-weknora-ui:dev || { echo FRONTEND_ROLLBACK_FAILED_IMAGE_TAG; exit "$code"; }
     compose_old up -d --no-deps frontend || { echo FRONTEND_ROLLBACK_FAILED_RECREATE; exit "$code"; }
     wait_frontend "$old_image" || { echo FRONTEND_ROLLBACK_FAILED_HEALTH; exit "$code"; }
-    if [ "$(readlink -f "$root/active-release")" = "$new_project" ]; then
+    if [ "$old_project" != "$new_project" ] && [ "$(readlink -f "$root/active-release")" = "$new_project" ]; then
       ln -s "$old_project" "$root/active-release.rollback.$sha" || { echo FRONTEND_ROLLBACK_FAILED_POINTER_LINK; exit "$code"; }
       mv -Tf "$root/active-release.rollback.$sha" "$root/active-release" || { echo FRONTEND_ROLLBACK_FAILED_POINTER_SWITCH; exit "$code"; }
     fi
@@ -209,20 +219,26 @@ def upgrade(target: str, upstream: Path | None = None) -> None:
             raise RuntimeError("F3: upgrade preflight rejected the target")
         match_sha = re.search(rb"OLD_SHA=([0-9a-f]{40})", checked.stdout)
         match_image = re.search(rb"OLD_IMAGE=(sha256:[0-9a-f]{64})", checked.stdout)
-        if not match_sha or not match_image:
+        match_mode = re.search(rb"RELEASE_MODE=(new|refresh)", checked.stdout)
+        if not match_sha or not match_image or not match_mode:
             raise RuntimeError("F3: preflight did not return the current release and image")
         old_sha, old_image = match_sha.group(1).decode(), match_image.group(1).decode()
-        incoming = f"{TARGET_ROOT}/.incoming-{sha}"
-        create = f"set -euo pipefail; test ! -e {incoming!r} && test ! -L {incoming!r}; install -d -m 0755 {incoming!r}"
-        if base.remote(target, create, sha, 60).returncode:
-            raise RuntimeError("F4: incoming release path already exists")
-        if base.stream_bundle(target, sha, bundle).returncode:
-            base.cleanup_incoming(target, sha)
-            raise RuntimeError("F4: source transfer failed")
-        configured = base.remote(target, CONFIGURE_UPGRADE, sha, 60)
-        if configured.returncode or b"FRONTEND_RELEASE_READY" not in configured.stdout:
-            base.cleanup_incoming(target, sha)
-            raise RuntimeError("F4: release verification or environment copy failed")
+        release_mode = match_mode.group(1).decode()
+        same_release = old_sha == sha
+        if same_release != (release_mode == "refresh"):
+            raise RuntimeError("F3: preflight release mode does not match the main SHA")
+        if not same_release:
+            incoming = f"{TARGET_ROOT}/.incoming-{sha}"
+            create = f"set -euo pipefail; test ! -e {incoming!r} && test ! -L {incoming!r}; install -d -m 0755 {incoming!r}"
+            if base.remote(target, create, sha, 60).returncode:
+                raise RuntimeError("F4: incoming release path already exists")
+            if base.stream_bundle(target, sha, bundle).returncode:
+                base.cleanup_incoming(target, sha)
+                raise RuntimeError("F4: source transfer failed")
+            configured = base.remote(target, CONFIGURE_UPGRADE, sha, 60)
+            if configured.returncode or b"FRONTEND_RELEASE_READY" not in configured.stdout:
+                base.cleanup_incoming(target, sha)
+                raise RuntimeError("F4: release verification or environment copy failed")
         switched = remote_upgrade(target, sha, old_sha, old_image, fingerprint)
         if switched.returncode:
             match = re.search(rb"DEPLOY_FAILED_PHASE=([a-z_]+)", switched.stdout + switched.stderr)
