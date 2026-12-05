@@ -559,6 +559,8 @@ def answer_weknora(
     #     IDs (including hidden projects), refuse.
     # F3: explicit scope is always non-empty; never widen to a whole-KB query.
     # F4: returned citations must have an exact authorized KB ID.
+    # F6: a remote chunk without an exact local standard binding is never
+    #     surfaced as a citation or raw answer text, even when its KB ID is allowed.
     candidate_standard_ids = list(dict.fromkeys(
         str(chunk.get("standard_id") or "").strip() for chunk in pool
     ))
@@ -685,8 +687,15 @@ def answer_weknora(
     citations = result.get("citations") or []
     filtered = []
     allowed_knowledge_ids = set(knowledge_ids)
+    allowed_knowledge_by_standard = bindings_by_standard_id
     for citation in citations:
-        if citation.get("weknora_knowledge_id") not in allowed_knowledge_ids:
+        standard_id = str(citation.get("standard_id") or "").strip()
+        knowledge_id = citation.get("weknora_knowledge_id")
+        if not standard_id or standard_id not in candidate_standard_ids:
+            continue
+        if allowed_knowledge_by_standard.get(standard_id) != knowledge_id:
+            continue
+        if knowledge_id not in allowed_knowledge_ids:
             continue
         clause = str(citation.get("clause", ""))
         if clause_candidates and not any(
