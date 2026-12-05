@@ -25,6 +25,8 @@
 
 ## 2026-12-05 升级续记
 
+当前运行态、快照和检索评测证据及未通过门禁见 [2026-12-05 运行态核验记录](cnz-testkb-live-verification-2026-12-05.md)。
+
 - PR #295 合并后，后端只升级 CNZ app 到 `main` `7aa9fa20d9ea40298da099b448e616780a181088`；数据库仍为 `138|f`、OIDC 保持关闭、工作区引导状态为 ready。新 app 镜像 ID：`sha256:4ae3092952180a41b076ec4fe86e49363aec88d53f696e544f3c119508ed1068`。
 - 使用 CNZ-only 快照 `/var/backups/cnz-weknora/20261204T172332Z-a1e14792e897349ba6f14d25ac0f3cd48faec200.DffYG5`。复核 10 个文件、86 行逐表计数清单、无 `INCOMPLETE`、目录/文件权限分别为 `0700/0600`，全量 SHA-256 清单校验通过。
 - 纯前端升级起初被现有门禁拒绝：活动 release 与目标 `main` SHA 相同。PR #298（90 additions / 19 deletions）补上安全复用当前 release 的路径；同 SHA 不重传/覆盖源码，新 SHA 仍使用全新暂存目录；模式与 SHA 不一致时在替换前失败关闭。本地定向测试 12/12 通过，CI 三项全部通过，合并提交为 `ca9fefccc15b3b07fbefbf54c164a365b606b36a`。

@@ -1,0 +1,53 @@
+# 中汽 testkb 运行态与验收证据（2026-12-05）
+
+## 范围
+
+本记录补充 2026-12-03 部署记录，记录本次对 testkb、现有 CNZ-only 快照和本地 WeKnora 合成评测报告的核验结果。运行态操作均为只读；没有上传或更改资料、重启服务、创建恢复资源、运行数据库写入，也没有触碰 `yunan-persist`。
+
+## testkb 当前运行态
+
+- SSH 目标 `yunan-101` 对应 `101.201.74.10`；CNZ WeKnora 容器、数据卷和数据库位于独立的 `cnz-weknora` Compose 项目。
+- CNZ 6/6 容器运行：app、docreader、Ollama、PostgreSQL、Redis 均 healthy；frontend running（未配置 Docker healthcheck）。app API `/health` 和前端首页均返回 HTTP 200。
+- app 挂载配置对应源码发布 `7aa9fa20d9ea40298da099b448e616780a181088`，app image 为 `sha256:4ae3092952180a41b076ec4fe86e49363aec88d53f696e544f3c119508ed1068`。当前前端活动 release 指针为 `ca9fefccc15b3b07fbefbf54c164a365b606b36a`，frontend image 为 `sha256:dffcfe41593c6cfc3a241fd3954366b2814a44006a2028ffa83002742263d25a`。
+- schema 为 `138|false`；运行环境中 `DISABLE_REGISTRATION=true`、`OIDC_AUTH_ENABLE=false`、`OIDC_AUTH_PKCE_ENABLED=true`、`WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin`。
+- `yunan-persist` 5/5 healthy。本次未对其执行操作，因此这是当前健康状态回读，不是前后容器/卷指纹对比。
+- `/var/backups` 文件系统可用空间为 **30,835,088 KiB**（约 29.4 GiB）。这不是 Docker 数据根目录容量门禁的替代结果。
+- `https://zhongqi.yunanht.com/p0/health` 返回 P0 版本 `0.8.4`。本次公开健康探测使用 `curl -k`，未验证该端点的 TLS 证书链；健康版本号也不证明线上代码树与当前 Git `main` 完全一致。真实 IdP 登录和双 Web 单点跳转未验收。
+
+## 已有快照重新核验
+
+使用快照 `/var/backups/cnz-weknora/20261204T172332Z-a1e14792e897349ba6f14d25ac0f3cd48faec200.DffYG5` 做只读核验：
+
+- `SHA256SUMS` 中 **10/10** 文件校验通过；目录权限 `0700`，10 个文件均为 `0600`，无 `INCOMPLETE` 标记。
+- 数据库大小记录为 **30,078,643 字节**，`database-table-counts.txt` 有 **86** 行。
+- 快照计数：tenants=1、knowledge_bases=1、knowledges=1、resources=1、chunks=7、messages=0。
+- 原文卷归档有 4 个 tar 条目（3 个目录、1 个文件）；唯一文件大小 **1,888 字节**，MD5 与仓库合成验收夹具一致。未读取或输出文件正文。
+
+这些证据支持“唯一知识资料是合成夹具”，不替代隔离恢复验收，也不声称快照内不含管理员账号等系统元数据。
+
+## 已有 WeKnora 在线合成评测
+
+本机保存的评测报告时间为 2026-12-05 12:54（Asia/Shanghai）。报告声明请求与实际模式均为 WeKnora，覆盖 1 个 KB、12 个 chunks、22 个合成问题：
+
+| 指标 | 结果 |
+|---|---:|
+| 库内问答及引用匹配 | 11/14（78.6%） |
+| 直接问法 | 6/6（100%） |
+| 同义改写问法 | 5/8（62.5%） |
+| 库外拒答 | 8/8（100%） |
+| 延迟 | 平均 627.7 ms；P95 596.9 ms |
+
+3 个未通过项均为“已检索到内容，但引用不匹配”：`q09` 期望 5.3 阻燃要求，报告首条引用指向 5.2；`q11` 期望 5.5 雾化要求，报告首条引用指向 5.4；`q14` 期望 5.3 阻燃方法，报告首条引用指向 5.2。评测报告没有保存候选 chunk ID、完整 citation 元数据或 query-rewrite 记录，因此仅凭该报告无法定位是候选召回、排序还是引用映射造成的偏差。
+
+该报告是已有的一次运行结果，不是本次对最新代码的复测。当前 shell 没有 `P0_WEKNORA_API_KEY`；需要先安全取得可用的合成资料专用 key，之后用具备 citation audit 字段的当前评测器重新运行同一组 22 题。不得将这份报告的 78.6% 作为最终检索验收通过。
+
+## 未完成门禁
+
+1. **检索与引用**：用当前评测代码重跑并记录每题的 `knowledge_id`、chunk ID、条款/页码/类型和改写元数据；在修复后对同一 22 题重跑，报告 base/head 差异。三条引用错配未收敛前不通过。
+2. **隔离冷恢复**：尚未启动恢复副本。执行前必须用干净 `main` checkout，重新校验快照、容量、镜像 ID、部署锁及 CNZ / `yunan-persist` 指纹；成功标准包括数据库逐表计数、归档卷内容摘要、限定到合成 knowledge ID 的检索，以及仅清理本次带标签资源并回读无残留。现有健康状态不等于恢复通过。
+3. **双 Web 身份与导航**：testkb 当前 OIDC 关闭。客户可信 IdP 和 callback 尚未完成运行态联调；需验证管理员授权、业务账号拒绝、账号绑定/停用以及两端退出。P0 `/health` 版本号不替代这些验收。
+4. **API Key 一次性取回**：当前 shell 环境未配置 key。上次尝试只读检查用户所有的 Ego Lite 工作空间被自动审批审查拒绝；已请求用户授权接管并保留原标签页。不得从掩码列表推断或恢复旧明文 key。
+
+## 验收结论
+
+testkb CNZ 栈、持久业务栈和已有快照目前具备继续验收的基础；快照中的唯一知识文件已核对为合成夹具。检索评测有 3/14 库内问题引用错配；隔离冷恢复、真实 IdP 双 Web SSO、最新代码重测和项目最终交付均未完成。本记录不把部分健康检查或历史评测提升为项目整体验收结论。
