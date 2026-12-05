@@ -104,6 +104,76 @@ def test_one_fully_matching_citation_is_enough(monkeypatch):
     assert report["results"][0]["citation_ok"] is True
 
 
+def test_report_keeps_citation_identity_and_scope_but_not_quote_or_arbitrary_fields(monkeypatch):
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    answer = _answer("weknora", {
+        "standard_id": "std_demo",
+        "standard_no": "Q/DEMO 001-2026",
+        "standard_name": "演示标准",
+        "clause": "5.2",
+        "kind": "requirement",
+        "item_name": "外观检查",
+        "page": 2,
+        "weknora_knowledge_id": "synthetic-remote-kid",
+        "weknora_chunk_id": "remote-chunk-1",
+        "score": 0.81,
+        "source": "weknora",
+        "quote": "不应进入审计元数据",
+        "api_key": "must-not-be-copied",
+    })
+    answer["retrieval"].update({
+        "kb_id": "synthetic-kb",
+        "knowledge_ids": ["synthetic-remote-kid"],
+        "query_rewrite": {"applied": True, "cached": False, "model": "demo", "reason": "rewritten",
+                           "raw_query": "must-not-be-copied"},
+        "api_key": "must-not-be-copied",
+    })
+    monkeypatch.setattr(evaluator.standard_qa, "answer", lambda *args, **kwargs: answer)
+
+    report = evaluator.evaluate(_dataset(), mode="weknora")
+    result = report["results"][0]
+
+    assert result["citation_ok"] is False
+    assert result["citations"] == [{
+        "standard_id": "std_demo",
+        "standard_no": "Q/DEMO 001-2026",
+        "standard_name": "演示标准",
+        "clause": "5.2",
+        "item_name": "外观检查",
+        "page": 2,
+        "kind": "requirement",
+        "weknora_knowledge_id": "synthetic-remote-kid",
+        "weknora_chunk_id": "remote-chunk-1",
+        "score": 0.81,
+        "source": "weknora",
+    }]
+    assert result["retrieval"] == {
+        "mode": "weknora",
+        "kb_id": "synthetic-kb",
+        "top_score": 0.8,
+        "knowledge_ids": ["synthetic-remote-kid"],
+        "query_rewrite": {"applied": True, "cached": False, "model": "demo", "reason": "rewritten"},
+    }
+    assert "quote" not in result["citations"][0]
+    assert "api_key" not in result["retrieval"]
+    rendered = evaluator.markdown(report)
+    assert "Q/DEMO 001-2026 5.2 外观检查 requirement 2" in rendered
+    assert "knowledge_id=synthetic-remote-kid" in rendered
+    assert "chunk_id=remote-chunk-1" in rendered
+    assert "不应进入审计元数据" not in rendered
+
+
+def test_report_ignores_malformed_citation_entries(monkeypatch):
+    monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
+    answer = _answer("weknora")
+    answer["citations"] = [None, "unexpected", {"clause": "5.1", "quote": "body"}]
+    monkeypatch.setattr(evaluator.standard_qa, "answer", lambda *args, **kwargs: answer)
+
+    result = evaluator.evaluate(_dataset(), mode="weknora")["results"][0]
+
+    assert result["citations"] == [{"clause": "5.1"}]
+
+
 def test_method_citation_passes_when_method_is_expected(monkeypatch):
     monkeypatch.setattr(evaluator.weknora, "configured", lambda: True)
     dataset = _dataset()
