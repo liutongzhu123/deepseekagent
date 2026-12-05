@@ -105,6 +105,9 @@ tar czf /var/backups/cq-ai-p0/code-before-$(date +%Y%m%dT%H%M%S).tar.gz \
      --base-url https://<DOMAIN>/p0 --expect-version 0.8.3 --strict
    ```
 
+   发布包的构建输出同时包含 `git_commit`。需要确认运行中的源码版本时，将该 SHA
+   加入检查命令：`--expect-commit <git_commit>`；指定后缺失或不匹配都会使检查失败。
+
 6. 业务冒烟：管理员登录 → 五个页签 → 报告审核一份 → 标准列表/复核 → 报价下载 →
    知识问答一条 → 审计查询；记录结果与截图。
 

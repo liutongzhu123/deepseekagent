@@ -7,7 +7,8 @@ the code directories.  This script makes that operation reproducible:
 * ``build``  – package ``app/ static/ tests/ scripts/ deploy/ requirements.txt``
   with a ``manifest.json`` (version, sizes, SHA-256) and a sidecar hash;
 * ``verify`` – reject a corrupted/tampered bundle before it reaches the server;
-* ``check``  – post-deploy check of ``/health`` (expected version, auth enabled)
+* ``check``  – post-deploy check of ``/health`` (expected version/auth and,
+  when requested, the exact Git commit)
   and the optional ``/metrics`` snapshot.
 
 Examples::
@@ -65,6 +66,8 @@ def _iter_files(p0_root: Path):
         for path in sorted(root.rglob("*")):
             if not path.is_file():
                 continue
+            if path.relative_to(p0_root).as_posix() == "app/build-info.json":
+                continue  # generated per bundle; never carry stale metadata forward
             if any(part in EXCLUDE_DIRS for part in path.relative_to(p0_root).parts):
                 continue
             if path.suffix.lower() in EXCLUDE_SUFFIXES:
@@ -93,6 +96,7 @@ def _git_commit(p0_root: Path) -> str:
 
 def build_bundle(p0_root: Path, out_dir: Path, version: str | None = None) -> dict:
     version = version or project_version(p0_root)
+    git_commit = _git_commit(p0_root)
     out_dir.mkdir(parents=True, exist_ok=True)
     bundle = out_dir / f"{BUNDLE_PREFIX}{version}.tar.gz"
     top = f"p0-{version}"
@@ -104,17 +108,32 @@ def build_bundle(p0_root: Path, out_dir: Path, version: str | None = None) -> di
         size = path.stat().st_size
         files.append((path, relative))
         manifest_files.append({"path": relative, "size": size, "sha256": digest})
+    build_info = {
+        "git_commit": git_commit,
+        "version": version,
+    }
+    build_info_raw = json.dumps(build_info, ensure_ascii=False, indent=1).encode("utf-8")
+    manifest_files.append({
+        "path": "app/build-info.json",
+        "size": len(build_info_raw),
+        "sha256": hashlib.sha256(build_info_raw).hexdigest(),
+    })
     manifest = {
         "name": "cq-ai-p0",
         "version": version,
         "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "git_commit": _git_commit(p0_root),
+        "git_commit": git_commit,
         "files": manifest_files,
     }
     raw = json.dumps(manifest, ensure_ascii=False, indent=1).encode("utf-8")
     with tarfile.open(bundle, "w:gz") as archive:
         for path, relative in files:
             archive.add(path, arcname=f"{top}/{relative}")
+        info = tarfile.TarInfo(f"{top}/app/build-info.json")
+        info.size = len(build_info_raw)
+        info.mtime = int(time.time())
+        info.mode = 0o644
+        archive.addfile(info, io.BytesIO(build_info_raw))
         info = tarfile.TarInfo(f"{top}/manifest.json")
         info.size = len(raw)
         info.mtime = int(time.time())
@@ -128,7 +147,8 @@ def build_bundle(p0_root: Path, out_dir: Path, version: str | None = None) -> di
         "sha256": digest,
         "sidecar": str(sidecar),
         "version": version,
-        "files": len(files),
+        "git_commit": git_commit,
+        "files": len(manifest_files),
     }
 
 
@@ -196,6 +216,7 @@ def check_http(
     base_url: str,
     expect_version: str,
     *,
+    expect_commit: str = "",
     metrics_token: str = "",
     timeout: float = 10.0,
     client: httpx.Client | None = None,
@@ -226,6 +247,13 @@ def check_http(
             version == expect_version,
             f"expected={expect_version} actual={version or '—'}",
         )
+        if expect_commit:
+            actual_commit = str(payload.get("git_commit", ""))
+            add(
+                "git_commit",
+                actual_commit == expect_commit,
+                f"expected={expect_commit} actual={actual_commit or '—'}",
+            )
         auth = str(payload.get("auth", ""))
         add("auth", auth == "enabled", f"auth={auth or '—'}")
         try:
@@ -264,6 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("check", help="post-deploy HTTP checks")
     check.add_argument("--base-url", required=True)
     check.add_argument("--expect-version", required=True)
+    check.add_argument("--expect-commit", default="")
     check.add_argument("--metrics-token", default="")
     check.add_argument("--timeout", type=float, default=10.0)
     check.add_argument("--strict", action="store_true")
@@ -278,6 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             result = check_http(
                 args.base_url, args.expect_version,
+                expect_commit=args.expect_commit,
                 metrics_token=args.metrics_token, timeout=args.timeout,
             )
     except (ReleaseError, OSError, tarfile.TarError) as exc:

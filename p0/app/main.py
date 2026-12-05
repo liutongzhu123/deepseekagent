@@ -62,6 +62,7 @@ from .rules import RecordInput, audit_report, rules_catalog, validate_records
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT / "static"
+BUILD_INFO_FILE = ROOT / "app" / "build-info.json"
 QUOTE_DIR = Path(os.getenv("P0_QUOTE_DIR", ROOT / "data" / "quotes"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "20")) * 1024 * 1024
 MAX_STANDARD_BYTES = int(os.getenv("MAX_STANDARD_MB", "40")) * 1024 * 1024
@@ -1388,10 +1389,21 @@ def system_monitor(request: Request) -> dict:
 
 @app.get("/health")
 def health() -> dict:
+    # Missing/corrupt metadata is expected for source runs and legacy releases.
+    # F1/F2 behavior is specified in docs/release-commit-provenance.md.
+    build_commit = ""
+    try:
+        build_info = json.loads(BUILD_INFO_FILE.read_text(encoding="utf-8"))
+        candidate = build_info.get("git_commit") if isinstance(build_info, dict) else None
+        if isinstance(candidate, str) and re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", candidate):
+            build_commit = candidate
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        pass
     payload = {
         "status": "ok",
         "service": "p0-report-review+standard-parsing+quote+weknora-qa",
         "version": app.version,
+        "git_commit": build_commit,
         "auth": "enabled",
         "weknora": "configured" if weknora.configured() else "missing",
         "store": store.config.store_mode(),

@@ -1,8 +1,10 @@
+import json
 import logging
 import time
 from argparse import Namespace
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app import main, monitoring
@@ -36,6 +38,35 @@ def test_metrics_endpoint_generates_request_id(monkeypatch):
     client = TestClient(main.app)
     response = client.get("/health")
     assert response.headers.get("x-request-id")
+
+
+@pytest.mark.parametrize("commit", ["d" * 40, "e" * 64], ids=["sha1", "sha256"])
+def test_health_reports_valid_packaged_commit(tmp_path, monkeypatch, commit):
+    root = tmp_path / "p0"
+    app_dir = root / "app"
+    app_dir.mkdir(parents=True)
+    (app_dir / "build-info.json").write_text(
+        json.dumps({"git_commit": commit, "version": "0.8.4"}), encoding="utf-8"
+    )
+    monkeypatch.setattr(main, "BUILD_INFO_FILE", app_dir / "build-info.json")
+    response = TestClient(main.app).get("/health")
+    assert response.status_code == 200
+    assert response.json()["git_commit"] == commit
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [None, "not-json", "{}", '{"git_commit":"not-a-commit"}', '{"git_commit":null}'],
+    ids=["missing", "corrupt-json", "missing-field", "invalid-sha", "wrong-type"],
+)
+def test_health_fails_closed_on_missing_or_invalid_build_info(tmp_path, monkeypatch, contents):
+    info = tmp_path / "build-info.json"
+    if contents is not None:
+        info.write_text(contents, encoding="utf-8")
+    monkeypatch.setattr(main, "BUILD_INFO_FILE", info)
+    response = TestClient(main.app).get("/health")
+    assert response.status_code == 200
+    assert response.json()["git_commit"] == ""
 
 
 def test_monitor_snapshot_uses_disk_and_backup(monkeypatch, tmp_path):

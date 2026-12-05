@@ -29,11 +29,42 @@ def test_build_and_verify_roundtrip(tmp_path):
     root = make_tree(tmp_path)
     built = release_kit.build_bundle(root, tmp_path / "dist")
     assert built["version"] == "9.9.9"
+    assert built["git_commit"] == ""
     assert Path(built["bundle"]).exists()
     result = release_kit.verify_bundle(Path(built["bundle"]))
     assert result["ok"] is True
     assert result["version"] == "9.9.9"
     assert result["files"] >= 5
+
+
+def test_build_embeds_and_verifies_commit_identity(tmp_path, monkeypatch):
+    root = make_tree(tmp_path)
+    commit = "a" * 40
+    monkeypatch.setattr(release_kit, "_git_commit", lambda _root: commit)
+    built = release_kit.build_bundle(root, tmp_path / "dist")
+    with tarfile.open(built["bundle"], "r:gz") as archive:
+        build_info = json.load(archive.extractfile("p0-9.9.9/app/build-info.json"))
+        manifest = json.load(archive.extractfile("p0-9.9.9/manifest.json"))
+    assert build_info == {"git_commit": commit, "version": "9.9.9"}
+    entry = next(item for item in manifest["files"] if item["path"] == "app/build-info.json")
+    assert entry["size"] > 0
+    assert built["git_commit"] == commit
+    assert release_kit.verify_bundle(Path(built["bundle"]))["ok"] is True
+
+
+def test_build_replaces_stale_build_info_from_prior_bundle(tmp_path, monkeypatch):
+    root = make_tree(tmp_path)
+    build_info_path = root / "app" / "build-info.json"
+    build_info_path.write_text('{"git_commit":"' + "0" * 40 + '"}', encoding="utf-8")
+    commit = "1" * 64
+    monkeypatch.setattr(release_kit, "_git_commit", lambda _root: commit)
+    built = release_kit.build_bundle(root, tmp_path / "dist")
+    with tarfile.open(built["bundle"], "r:gz") as archive:
+        names = archive.getnames()
+        build_info = json.load(archive.extractfile("p0-9.9.9/app/build-info.json"))
+    assert names.count("p0-9.9.9/app/build-info.json") == 1
+    assert build_info["git_commit"] == commit
+    assert release_kit.verify_bundle(Path(built["bundle"]))["ok"] is True
 
 
 def test_verify_rejects_wrong_sidecar(tmp_path):
@@ -73,10 +104,41 @@ def test_verify_rejects_tampered_file(tmp_path):
         release_kit.verify_bundle(bundle)
 
 
-def _client(version: str, metrics_status: int = 200, auth: str = "enabled") -> httpx.Client:
+def test_verify_rejects_tampered_build_info_even_with_new_sidecar(tmp_path, monkeypatch):
+    root = make_tree(tmp_path)
+    monkeypatch.setattr(release_kit, "_git_commit", lambda _root: "e" * 40)
+    built = release_kit.build_bundle(root, tmp_path / "dist")
+    bundle = Path(built["bundle"])
+    original = tmp_path / "original-build-info.tar.gz"
+    original.write_bytes(bundle.read_bytes())
+    target = "p0-9.9.9/app/build-info.json"
+    with tarfile.open(original, "r:gz") as source, tarfile.open(bundle, "w:gz") as sink:
+        for member in source.getmembers():
+            data = source.extractfile(member).read() if member.isfile() else None
+            if member.name == target:
+                data = b'{"git_commit":"' + b"f" * 40 + b'","version":"9.9.9"}'
+            if data is None:
+                sink.addfile(member)
+            else:
+                member.size = len(data)
+                sink.addfile(member, io.BytesIO(data))
+    import hashlib
+
+    digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+    Path(built["sidecar"]).write_text(f"{digest}  {bundle.name}\n", encoding="utf-8")
+    with pytest.raises(release_kit.ReleaseError, match="manifest hash mismatch"):
+        release_kit.verify_bundle(bundle)
+
+
+def _client(
+    version: str, metrics_status: int = 200, auth: str = "enabled", commit: str = ""
+) -> httpx.Client:
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/health"):
-            return httpx.Response(200, json={"status": "ok", "version": version, "auth": auth})
+            return httpx.Response(
+                200,
+                json={"status": "ok", "version": version, "auth": auth, "git_commit": commit},
+            )
         if request.url.path.endswith("/metrics"):
             if metrics_status != 200:
                 return httpx.Response(metrics_status, text="denied")
@@ -92,6 +154,23 @@ def test_check_http_passes_for_matching_release():
     )
     assert result["ok"] is True
     assert {item["name"] for item in result["checks"]} == {"health", "version", "auth", "metrics"}
+
+
+def test_check_http_can_require_exact_git_commit():
+    commit = "b" * 40
+    result = release_kit.check_http(
+        "http://p0.local/p0", "9.9.9", expect_commit=commit,
+        client=_client("9.9.9", commit=commit),
+    )
+    assert result["ok"] is True
+    assert "git_commit" in {item["name"] for item in result["checks"]}
+
+    mismatch = release_kit.check_http(
+        "http://p0.local/p0", "9.9.9", expect_commit=commit,
+        client=_client("9.9.9", commit="c" * 40),
+    )
+    assert mismatch["ok"] is False
+    assert {item["name"] for item in mismatch["checks"] if not item["ok"]} == {"git_commit"}
 
 
 def test_check_http_fails_on_version_mismatch_and_auth_disabled():
