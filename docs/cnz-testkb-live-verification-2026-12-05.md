@@ -94,3 +94,7 @@ testkb CNZ 栈、持久业务栈和已有快照目前具备继续验收的基础
 为验证评测和恢复门禁，在隔离测试中运行 `tests/test_restore_cnz_weknora_testkb.py` 与 `p0/tests/test_run_weknora_eval.py`：**96 passed，2.96 秒**。用例 mock 外部 SSH、Docker 和 WeKnora 写操作；这只证明本地门禁行为，不代替 testkb 在线评测或冷恢复。
 
 当前执行器中的 `P0_WEKNORA_BASE_URL`、`P0_WEKNORA_KB_ID`、`P0_WEKNORA_API_KEY`、`P0_WEKNORA_EVAL_KNOWLEDGE_ID` 均未设置，因此没有发出在线评测请求，隔离冷恢复也未启动。不得用本节的关键词结果替代 WeKnora 验收；在线评测与冷恢复仍需使用仅限合成资料的 key 和重新核验的 KB/knowledge ID。
+
+### 当前 main 的完整 P0 回归
+
+2026-12-06 在干净 `origin/main` 工作树执行 `uv run --offline --python 3.12 --with-requirements requirements.txt --directory p0 python -m pytest -q tests`：**1,262 passed、42 skipped、0 failed**，用时 **41.82 秒**，共 5 条弃用警告（1 条 Starlette/httpx TestClient、4 条 Pillow `Image.getdata()`）。这是 P0 本地回归证据，不替代线上 WeKnora 检索或冷恢复验收。
