@@ -10,7 +10,8 @@ from app import standard_qa, standard_store, weknora
 # KB query; F2 missing/malformed/ambiguous standard bindings refuse before
 # rewrite/search; F3 shared remote IDs across standards refuse, even across
 # hidden projects; F4 citations without an exact allowed ID are discarded; F5
-# scoped rerank and title-only publication reuse fail closed.
+# scoped rerank and title-only publication reuse fail closed; F6 an authorized
+# remote chunk that cannot map to a local standard must not expose raw content.
 
 
 def _record():
@@ -236,6 +237,41 @@ def test_answer_weknora_discards_unbound_and_foreign_citations(monkeypatch):
     assert result["citations"] == []
 
 
+@pytest.mark.parametrize("unmapped_standard_id", ["", "std_not_in_candidate_set"])
+def test_answer_weknora_discards_authorized_but_unmapped_remote_content(
+    monkeypatch, unmapped_standard_id
+):
+    record = _record()
+    kb = {"standard_id": record["id"], "standard_no": "Q/TEST 123-2024", "standard_name": "测试标准",
+          "weknora": {"knowledge_id": "kn-synthetic"}, "chunks": _chunks(record)}
+    monkeypatch.setattr(weknora, "config_from_env", lambda: weknora.WeKnoraConfig("http://x", "k", "kb"))
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        weknora,
+        "search",
+        lambda *_a, **_kw: {
+            "citations": [{
+                "standard_id": unmapped_standard_id,
+                "standard_no": "",
+                "clause": "",
+                "quote": "# Summary\\nUnmapped remote summary must not be shown.",
+                "weknora_knowledge_id": "kn-synthetic",
+                "score": 0.9,
+            }],
+            "top_score": 0.9,
+            "meta": {},
+            "kb_id": "kb",
+        },
+    )
+    result = standard_qa.answer_weknora(
+        "外观要求是什么", [kb],
+        trusted_eval_binding=(record["id"], "kn-synthetic", "Q-DEMO-001-2026.md"),
+    )
+    assert result["found"] is False
+    assert result["citations"] == []
+    assert "Unmapped remote summary" not in result["answer"]
+
+
 @pytest.mark.parametrize("all_bindings", [
     [("std_20260101000000_abcdef", "kn-1"), ("std_other", "kn-1")],
     [("std_20260101000000_abcdef", "kn-1"), ("std_20260101000000_abcdef", "kn-other")],
@@ -412,15 +448,20 @@ def test_answer_weknora_uses_stable_standard_id_when_standard_numbers_collide(mo
 
     def fake_search(_question, _pool, **kwargs):
         captured["knowledge_ids"] = kwargs["knowledge_ids"]
-        return {"citations": [{"standard_id": record["id"], "standard_no": "Q/TEST 123-2024",
-                               "clause": "5.1", "quote": "外观应无缺陷。",
-                               "weknora_knowledge_id": "kn-1", "score": 0.8}],
+        return {"citations": [
+                    {"standard_id": record["id"], "standard_no": "Q/TEST 123-2024",
+                     "clause": "5.1", "quote": "跨标准错绑文本。",
+                     "weknora_knowledge_id": "kn-other", "score": 0.99},
+                    {"standard_id": record["id"], "standard_no": "Q/TEST 123-2024",
+                     "clause": "5.1", "quote": "外观应无缺陷。",
+                     "weknora_knowledge_id": "kn-1", "score": 0.8}],
                 "top_score": 0.8, "meta": {}, "kb_id": "kb"}
 
     monkeypatch.setattr(weknora, "search", fake_search)
-    result = standard_qa.answer_weknora("5.1 的外观要求是什么", candidates)
-    assert captured["knowledge_ids"] == ["kn-1"]
+    result = standard_qa.answer_weknora("外观要求是什么", candidates)
+    assert captured["knowledge_ids"] == ["kn-1", "kn-other"]
     assert result["found"] is True
+    assert [citation["quote"] for citation in result["citations"]] == ["外观应无缺陷。"]
 
 
 def test_weknora_search_fails_closed_when_rerank_has_document_scope(monkeypatch):
