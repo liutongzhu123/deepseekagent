@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -25,6 +26,23 @@ def make_tree(tmp_path: Path, version: str = "9.9.9") -> Path:
     return root
 
 
+def make_git_tree(tmp_path: Path, version: str = "9.9.9") -> tuple[Path, str]:
+    root = make_tree(tmp_path, version)
+    commands = [
+        ["git", "init", "--quiet", "--initial-branch=main", str(root)],
+        ["git", "-C", str(root), "config", "user.name", "P0 test"],
+        ["git", "-C", str(root), "config", "user.email", "p0-test@example.invalid"],
+        ["git", "-C", str(root), "add", "."],
+        ["git", "-C", str(root), "commit", "--quiet", "-m", "fixture"],
+    ]
+    for command in commands:
+        subprocess.run(command, check=True, capture_output=True, text=True)
+    commit = subprocess.check_output(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
+    ).strip()
+    return root, commit
+
+
 def test_build_and_verify_roundtrip(tmp_path):
     root = make_tree(tmp_path)
     built = release_kit.build_bundle(root, tmp_path / "dist")
@@ -37,10 +55,8 @@ def test_build_and_verify_roundtrip(tmp_path):
     assert result["files"] >= 5
 
 
-def test_build_embeds_and_verifies_commit_identity(tmp_path, monkeypatch):
-    root = make_tree(tmp_path)
-    commit = "a" * 40
-    monkeypatch.setattr(release_kit, "_git_commit", lambda _root: commit)
+def test_build_embeds_and_verifies_commit_identity(tmp_path):
+    root, commit = make_git_tree(tmp_path)
     built = release_kit.build_bundle(root, tmp_path / "dist")
     with tarfile.open(built["bundle"], "r:gz") as archive:
         build_info = json.load(archive.extractfile("p0-9.9.9/app/build-info.json"))
@@ -52,18 +68,16 @@ def test_build_embeds_and_verifies_commit_identity(tmp_path, monkeypatch):
     assert release_kit.verify_bundle(Path(built["bundle"]))["ok"] is True
 
 
-def test_build_replaces_stale_build_info_from_prior_bundle(tmp_path, monkeypatch):
+def test_build_replaces_stale_build_info_from_prior_bundle(tmp_path):
     root = make_tree(tmp_path)
     build_info_path = root / "app" / "build-info.json"
     build_info_path.write_text('{"git_commit":"' + "0" * 40 + '"}', encoding="utf-8")
-    commit = "1" * 64
-    monkeypatch.setattr(release_kit, "_git_commit", lambda _root: commit)
     built = release_kit.build_bundle(root, tmp_path / "dist")
     with tarfile.open(built["bundle"], "r:gz") as archive:
         names = archive.getnames()
         build_info = json.load(archive.extractfile("p0-9.9.9/app/build-info.json"))
     assert names.count("p0-9.9.9/app/build-info.json") == 1
-    assert build_info["git_commit"] == commit
+    assert build_info["git_commit"] == ""
     assert release_kit.verify_bundle(Path(built["bundle"]))["ok"] is True
 
 
@@ -104,9 +118,8 @@ def test_verify_rejects_tampered_file(tmp_path):
         release_kit.verify_bundle(bundle)
 
 
-def test_verify_rejects_tampered_build_info_even_with_new_sidecar(tmp_path, monkeypatch):
-    root = make_tree(tmp_path)
-    monkeypatch.setattr(release_kit, "_git_commit", lambda _root: "e" * 40)
+def test_verify_rejects_tampered_build_info_even_with_new_sidecar(tmp_path):
+    root, _ = make_git_tree(tmp_path)
     built = release_kit.build_bundle(root, tmp_path / "dist")
     bundle = Path(built["bundle"])
     original = tmp_path / "original-build-info.tar.gz"
@@ -128,6 +141,57 @@ def test_verify_rejects_tampered_build_info_even_with_new_sidecar(tmp_path, monk
     Path(built["sidecar"]).write_text(f"{digest}  {bundle.name}\n", encoding="utf-8")
     with pytest.raises(release_kit.ReleaseError, match="manifest hash mismatch"):
         release_kit.verify_bundle(bundle)
+
+
+@pytest.mark.parametrize("dirty_kind", ["modified", "staged", "untracked"])
+def test_build_rejects_dirty_git_checkout(tmp_path, dirty_kind):
+    root, _ = make_git_tree(tmp_path)
+    if dirty_kind == "untracked":
+        (root / "scripts" / "untracked.py").write_text("# not committed\n", encoding="utf-8")
+    else:
+        main_file = root / "app" / "main.py"
+        main_file.write_text(main_file.read_text(encoding="utf-8") + "# dirty\n", encoding="utf-8")
+        if dirty_kind == "staged":
+            subprocess.run(["git", "-C", str(root), "add", "app/main.py"], check=True)
+    with pytest.raises(release_kit.ReleaseError, match="worktree is dirty or its state"):
+        release_kit.build_bundle(root, tmp_path / "dist")
+
+
+def test_git_status_error_is_treated_as_dirty(monkeypatch, tmp_path):
+    def fail_status(*_args, **_kwargs):
+        raise subprocess.CalledProcessError(1, ["git", "status"])
+
+    monkeypatch.setattr(release_kit.subprocess, "check_output", fail_status)
+    assert release_kit._git_worktree_is_dirty(tmp_path) is True
+
+
+def test_build_from_git_checkout_excludes_ignored_files(tmp_path):
+    root, _ = make_git_tree(tmp_path)
+    ignore = root / ".gitignore"
+    ignore.write_text("app/local.env\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(root), "add", ".gitignore"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "--quiet", "-m", "ignore local files"], check=True)
+    commit = subprocess.check_output(
+        ["git", "-C", str(root), "rev-parse", "HEAD"], text=True
+    ).strip()
+    (root / "app" / "local.env").write_text("private-local-config\n", encoding="utf-8")
+    built = release_kit.build_bundle(root, tmp_path / "dist")
+    with tarfile.open(built["bundle"], "r:gz") as archive:
+        names = archive.getnames()
+        build_info = json.load(archive.extractfile("p0-9.9.9/app/build-info.json"))
+    assert "p0-9.9.9/app/local.env" not in names
+    assert build_info["git_commit"] == commit
+
+
+def test_build_rejects_tracked_symlink(tmp_path):
+    root, _ = make_git_tree(tmp_path)
+    target = tmp_path / "outside-release.txt"
+    target.write_text("outside source tree\n", encoding="utf-8")
+    (root / "app" / "linked.txt").symlink_to(target)
+    subprocess.run(["git", "-C", str(root), "add", "app/linked.txt"], check=True)
+    subprocess.run(["git", "-C", str(root), "commit", "--quiet", "-m", "add symlink"], check=True)
+    with pytest.raises(release_kit.ReleaseError, match="contains symlink"):
+        release_kit.build_bundle(root, tmp_path / "dist")
 
 
 def _client(

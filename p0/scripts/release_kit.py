@@ -24,7 +24,9 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -54,25 +56,52 @@ def project_version(p0_root: Path) -> str:
     return match.group(1)
 
 
-def _iter_files(p0_root: Path):
-    for name in INCLUDE_FILES:
-        path = p0_root / name
-        if path.is_file():
-            yield path
-    for name in INCLUDE:
-        root = p0_root / name
-        if not root.exists():
+def _git_tracked_files(p0_root: Path) -> list[Path]:
+    repo_root_text = subprocess.check_output(
+        ["git", "-C", str(p0_root), "rev-parse", "--show-toplevel"],
+        text=True,
+        timeout=10,
+    ).strip()
+    repo_root = Path(repo_root_text).resolve()
+    raw_paths = subprocess.check_output(
+        ["git", "-C", str(repo_root), "ls-files", "-z"], timeout=10
+    )
+    files = []
+    for raw_path in raw_paths.split(b"\0"):
+        if not raw_path:
             continue
-        for path in sorted(root.rglob("*")):
-            if not path.is_file():
-                continue
-            if path.relative_to(p0_root).as_posix() == "app/build-info.json":
-                continue  # generated per bundle; never carry stale metadata forward
-            if any(part in EXCLUDE_DIRS for part in path.relative_to(p0_root).parts):
-                continue
-            if path.suffix.lower() in EXCLUDE_SUFFIXES:
-                continue
-            yield path
+        absolute = repo_root / os.fsdecode(raw_path)
+        try:
+            relative = absolute.relative_to(p0_root.resolve())
+        except ValueError:
+            continue
+        if relative.as_posix() in INCLUDE_FILES or relative.parts[0] in INCLUDE:
+            files.append(absolute)
+    return files
+
+
+def _iter_files(p0_root: Path, tracked_files: list[Path] | None = None):
+    if tracked_files is None:
+        candidates = [p0_root / name for name in INCLUDE_FILES]
+        for name in INCLUDE:
+            root = p0_root / name
+            if root.exists():
+                candidates.extend(sorted(root.rglob("*")))
+    else:
+        candidates = tracked_files
+    for path in candidates:
+        if path.is_symlink():
+            raise ReleaseError(f"release source contains symlink: {path}")
+        if not path.is_file():
+            continue
+        relative = path.relative_to(p0_root)
+        if relative.as_posix() == "app/build-info.json":
+            continue  # generated per bundle; never carry stale metadata forward
+        if any(part in EXCLUDE_DIRS for part in relative.parts):
+            continue
+        if path.suffix.lower() in EXCLUDE_SUFFIXES:
+            continue
+        yield path
 
 
 def _sha256(path: Path) -> str:
@@ -84,8 +113,6 @@ def _sha256(path: Path) -> str:
 
 
 def _git_commit(p0_root: Path) -> str:
-    import subprocess
-
     try:
         return subprocess.check_output(
             ["git", "-C", str(p0_root), "rev-parse", "HEAD"], text=True, timeout=10
@@ -94,15 +121,38 @@ def _git_commit(p0_root: Path) -> str:
         return ""
 
 
+def _git_worktree_is_dirty(p0_root: Path) -> bool:
+    try:
+        status = subprocess.check_output(
+            ["git", "-C", str(p0_root), "status", "--porcelain", "--untracked-files=all"],
+            text=True, timeout=10,
+        )
+    except Exception:  # noqa: BLE001 - cannot prove clean means refuse a commit identity
+        return True
+    return bool(status.strip())
+
+
 def build_bundle(p0_root: Path, out_dir: Path, version: str | None = None) -> dict:
+    p0_root = Path(p0_root).resolve()
     version = version or project_version(p0_root)
     git_commit = _git_commit(p0_root)
+    if git_commit and _git_worktree_is_dirty(p0_root):
+        raise ReleaseError(
+            "Git worktree is dirty or its state cannot be verified; "
+            "commit or discard changes before building"
+        )
+    tracked_files = None
+    if git_commit:
+        try:
+            tracked_files = _git_tracked_files(p0_root)
+        except Exception as exc:  # noqa: BLE001 - do not attach a SHA to an unverifiable file set
+            raise ReleaseError("cannot enumerate tracked release files") from exc
     out_dir.mkdir(parents=True, exist_ok=True)
     bundle = out_dir / f"{BUNDLE_PREFIX}{version}.tar.gz"
     top = f"p0-{version}"
     files = []
     manifest_files = []
-    for path in _iter_files(p0_root):
+    for path in _iter_files(p0_root, tracked_files):
         relative = path.relative_to(p0_root).as_posix()
         digest = _sha256(path)
         size = path.stat().st_size
