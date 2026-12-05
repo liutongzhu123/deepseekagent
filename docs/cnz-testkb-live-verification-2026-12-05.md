@@ -83,6 +83,14 @@ testkb CNZ 栈、持久业务栈和已有快照目前具备继续验收的基础
 
 ## 2026-12-06 续验
 
+### 主干发布指纹与 P0 部署状态
+
+- PR #314/#315 已合并；当前 main 为 `b9ffaa1f58708889fe78f3461aa153dc73c90f81`。从干净 main 生成的 P0 发布包包含 261 个文件，SHA-256 为 `14d099ee6590c0caa95a26b20ce4b4720a86c0ff9002b0c1a3cd6b8080fc9c14`；release manifest 校验为 `ok=true`，文件数及包摘要一致。
+- 对公开 `https://zhongqi.yunanht.com/p0/health` 的只读探测返回 HTTP 200，版本仍为 `0.8.4`，没有 `git_commit` 字段。由此只能确认新发布指纹尚未在线上 health 中得到证明；本轮没有部署。
+- 仓库没有 P0 部署 workflow；`gh secret list` 与 `gh variable list` 的仓库级清单无条目（不代表组织级 secrets 状态）。本机 SSH 身份连接已指定 P0 地址 `123.57.11.86` 返回 `Permission denied (publickey,password)`。未向服务器写文件或尝试 SCP。
+- testkb 最近只读复核：CNZ 6/6 容器运行、配置 healthcheck 的 5/5 healthy，`yunan-persist` 5/5 healthy；DockerRootDir 可用空间 30,855,024 KiB，文件系统 93% 已用。未清理磁盘、重启或改动任何服务。
+- 当前尚缺安全可用的 P0 发布 runner/凭据；WeKnora 在线逐题 citation audit、隔离冷恢复一致性、客户 IdP 下双 Web 联登都仍未验收。`/health=200` 和本地 release 校验不替代这些门禁。
+
 ### 当前运行态只读回读
 
 通过 `yunan-101` 重新探测：CNZ WeKnora 共 6/6 容器运行，5 个配置健康检查的服务均 healthy；`/health` 返回 `{"status":"ok"}`。原 `yunan-persist` 为 5/5 healthy。运行标志仍为 `DISABLE_REGISTRATION=true`、`OIDC_AUTH_ENABLE=false`、`OIDC_AUTH_PKCE_ENABLED=true`、`WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin`。本轮没有改动服务器、服务配置或知识数据。
