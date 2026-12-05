@@ -33,6 +33,7 @@ PATCHES = (
     ROOT / "weknora/patches/0010-cnz-owner-scoped-api-settings.patch",
     ROOT / "weknora/patches/0011-cnz-disable-blocked-global-assistant.patch",
     ROOT / "weknora/patches/0012-cnz-restrict-api-key-surface.patch",
+    ROOT / "weknora/patches/0013-cnz-one-time-api-key-delivery.patch",
 )
 
 
