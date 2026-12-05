@@ -61,6 +61,9 @@ def _citation_matches(
     # F3: when a dataset names citation metadata, missing metadata fails closed;
     # do not let a same-clause citation of the wrong kind/page pass.
     for citation in citations:
+        # F4: malformed entries fail closed and do not abort the whole report.
+        if not isinstance(citation, dict):
+            continue
         if expected_no and str(citation.get("standard_no") or "").strip() != expected_no:
             continue
         clause = str(citation.get("clause") or "").strip()
@@ -79,6 +82,57 @@ def _citation_matches(
             continue
         return True
     return False
+
+
+def _citation_audit_record(citation: object) -> dict | None:
+    """Return citation identity metadata suitable for a local eval report.
+
+    Failure cases:
+    F1: missing or malformed citations must not crash report generation.
+    F2: retain IDs and match fields needed to diagnose wrong citations.
+    F3: never copy quote text or arbitrary API fields into the audit record.
+    """
+    if not isinstance(citation, dict):
+        return None
+    fields = (
+        "standard_id",
+        "standard_no",
+        "standard_name",
+        "clause",
+        "item_name",
+        "page",
+        "kind",
+        "kind_label",
+        "weknora_knowledge_id",
+        "weknora_chunk_id",
+        "score",
+        "source",
+    )
+    return {field: citation[field] for field in fields if field in citation}
+
+
+def _retrieval_audit_record(retrieval: object) -> dict:
+    """Keep the effective backend and explicit scope without raw payloads."""
+    if not isinstance(retrieval, dict):
+        return {}
+    record = {
+        field: retrieval[field]
+        for field in ("mode", "kb_id", "top_score", "rerank")
+        if field in retrieval
+    }
+    knowledge_ids = retrieval.get("knowledge_ids")
+    if isinstance(knowledge_ids, list) and all(
+        isinstance(item, str) for item in knowledge_ids
+    ):
+        record["knowledge_ids"] = knowledge_ids
+    rewrite = retrieval.get("query_rewrite")
+    if isinstance(rewrite, dict):
+        record["query_rewrite"] = {
+            field: rewrite[field]
+            for field in ("applied", "cached", "model", "reason")
+            if field in rewrite
+        }
+    return record
 
 
 def evaluate(
@@ -185,6 +239,15 @@ def evaluate(
             error = "unexpected_backend"
         found = bool(answer.get("found"))
         citations = answer.get("citations") or []
+        citation_audit = (
+            [
+                record
+                for citation in citations
+                if (record := _citation_audit_record(citation)) is not None
+            ]
+            if isinstance(citations, list)
+            else []
+        )
         expected_no = str(case.get("standard_no") or "").strip()
         expected_clause = str(case.get("clause") or "").strip()
         # F1: older evaluation cases may omit the optional citation fields;
@@ -230,6 +293,8 @@ def evaluate(
                 "citation_ok": citation_ok,
                 "mode": actual_mode,
                 "top_score": retrieval.get("top_score"),
+                "retrieval": _retrieval_audit_record(retrieval),
+                "citations": citation_audit,
                 "latency_ms": round(elapsed_ms, 1),
                 "error": error,
                 "answer": str(answer.get("answer") or "")[:500],
@@ -301,6 +366,16 @@ def markdown(report: dict) -> str:
             f"- `{item['id']}` {item['expect']} / {item['tag']}：{item['question']}"
             f"（found={item['found']}，citation_ok={item['citation_ok']}，error={item['error']}）"
         )
+        for citation in item.get("citations") or []:
+            citation_label = " ".join(
+                str(citation.get(field) or "")
+                for field in ("standard_no", "clause", "item_name", "kind", "page")
+            ).strip()
+            lines.append(
+                f"  - 实际引用：{citation_label}；"
+                f"knowledge_id={citation.get('weknora_knowledge_id') or '未提供'}；"
+                f"chunk_id={citation.get('weknora_chunk_id') or '未提供'}"
+            )
     return "\n".join(lines) + "\n"
 
 
