@@ -14,6 +14,8 @@
 - `/var/backups` 文件系统可用空间为 **30,835,088 KiB**（约 29.4 GiB）。这不是 Docker 数据根目录容量门禁的替代结果。
 - `https://zhongqi.yunanht.com/p0/health` 返回 P0 版本 `0.8.4`。本次公开健康探测使用 `curl -k`，未验证该端点的 TLS 证书链；健康版本号也不证明线上代码树与当前 Git `main` 完全一致。真实 IdP 登录和双 Web 单点跳转未验收。
 
+本轮继续只读回读确认：app 容器仍挂载 backend release `7aa9fa20d9ea40298da099b448e616780a181088`，frontend image 未变化；CNZ app、docreader、Ollama、PostgreSQL、Redis、frontend 共 **6/6 running**，其中 5 个 healthcheck 服务均 healthy。`yunan-persist` **5/5 healthy**。DockerRootDir 所在文件系统当前可用 **30,824,664 KiB**（约 29.40 GiB）。运行配置仍为 `cnz-knowledge-admin`、OIDC 关闭、PKCE 开启；本次未写服务器或改配置。
+
 ## 已有快照重新核验
 
 使用快照 `/var/backups/cnz-weknora/20261204T172332Z-a1e14792e897349ba6f14d25ac0f3cd48faec200.DffYG5` 做只读核验：
@@ -46,6 +48,12 @@
 3 个未通过项均为“已检索到内容，但引用不匹配”：`q09` 期望 5.3 阻燃要求，报告首条引用指向 5.2；`q11` 期望 5.5 雾化要求，报告首条引用指向 5.4；`q14` 期望 5.3 阻燃方法，报告首条引用指向 5.2。评测报告没有保存候选 chunk ID、完整 citation 元数据或 query-rewrite 记录，因此仅凭该报告无法定位是候选召回、排序还是引用映射造成的偏差。
 
 该报告是已有的一次运行结果，不是本次对最新代码的复测。当前 shell 没有 `P0_WEKNORA_API_KEY`；需要先安全取得可用的合成资料专用 key，之后用具备 citation audit 字段的当前评测器重新运行同一组 22 题。不得将这份报告的 78.6% 作为最终检索验收通过。
+
+### 本地关键词对照（2026-12-05）
+
+在同一份合成 22 题数据集上，以当前评测器显式指定 `--mode keyword` 重跑：库内命中及引用匹配 **9/14（64.3%）**，直接问法 **6/6**，同义改写 **3/8**，库外拒答 **8/8**；本地平均/P95 均约 **0.1 ms**。未命中的是 `q08`–`q12` 五道改写题。与历史 WeKnora 报告的 11/14 相比，关键词基线少 2 道库内题；该差值只描述这两次不同检索模式的结果，不能用于推断 WeKnora 线上改进或退化。
+
+`standard_qa.answer()` 在 WeKnora 为必需底座时，WeKnora 未配置或不可用会报不可用错误，不会静默将关键词答案当作正式结果；关键词结果是显式基线，或非必需配置下的降级路径。此对照不访问线上服务，不包含 citation audit 的 chunk ID/改写元数据，也不替代最新代码的在线评测。
 
 ## P0 主干本地回归（2026-12-05）
 
