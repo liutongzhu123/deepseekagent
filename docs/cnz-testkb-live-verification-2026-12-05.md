@@ -117,3 +117,11 @@ testkb CNZ 栈、持久业务栈和已有快照目前具备继续验收的基础
 - 仓库当前只有 agent CI 与 P0 CI workflow，没有 P0 部署 workflow；`p0/scripts/release_kit.py` 负责打包/校验，并非目标机部署器。仓库里的 `bin/deploy.py` 属于外部 DSH 部署通道，默认目标为 `root@123.57.11.86`、预期私钥 `/home/dshadmin/.ssh/cq-target.pem`，且 `DEPLOY_ENABLED=0`。不能因为文件存在就声称 P0 已由它部署。
 - 在可访问的 testkb 主机 **101.201.74.10** 上，预期的 `/opt/dsh-agent`、部署状态文件及 `/home/dshadmin/.ssh/cq-target.pem` 均不存在；本机尝试以 `id_rsa`、`yunan_demo` 连接 P0 地址 **123.57.11.86** 被拒绝。因此当前没有证据表明本机或 testkb 主机持有可用的 P0 部署入口。
 - 结论边界：本次没有部署，也没有通过 `/p0/health` 的 `0.8.4` 推断 PR #300 的代码状态。后续要发布必须找到并验证真正的部署 runner/凭据及其权限，再沿 `main` 发布流程操作；禁止把 release 包手工 SCP 到服务器。
+
+### PR #318 部署与运行态验收（2026-12-06）
+
+- PR #318（合并提交 `fb849f72797a99966fe745ac52b14a308206c26a`，base=`main`）的 0013 补丁同时涉及 WeKnora 后端和前端。先通过 `scripts/backup_cnz_weknora_testkb.py --target yunan-101` 创建 CNZ-only 回滚快照：`/var/backups/cnz-weknora/20261205T203504Z-ca9fefccc15b3b07fbefbf54c164a365b606b36a.Vx4LyQ`。备份器校验了 9 个归档文件的 SHA-256 清单、权限和完整标记；后端升级器随后再次校验快照与活动 release 的对应关系。
+- 使用匹配 GitHub `origin/main` 的干净 `main` worktree，依次运行 `scripts/upgrade_cnz_weknora_backend.py` 和 `scripts/upgrade_cnz_weknora_frontend.py`。后端发布器确认 schema 未变且 OIDC 仍关闭；前端发布器确认 app 与 CNZ 数据卷未被重建，并保留旧前端镜像与 release 用于回滚。
+- 独立回读：活动 release 指向 `fb849f72797a99966fe745ac52b14a308206c26a`；app image 为 `sha256:1068440b021dce5a97cdb70918627fe1047cc1ac896cee594840ff22e10c2975`，frontend image 为 `sha256:562b7a8fc7b7c744f4083a179053b6fb77ffcf12c5482925d381466a24a36eac`。CNZ 6/6 容器运行，5 个配置 healthcheck 的容器均 healthy；schema=`138|f`；API `/health` 为 `{"status":"ok"}`，前端 HTTP 200；CNZ 命名卷为 5 个，部署锁已释放，`/opt` 可用 24,879,584 KiB。
+- 原 `yunan-persist` 的 5/5 容器仍 healthy。部署和验收只使用既有合成资料；没有导入真实客户数据。
+- 这只证明后端和前端 release 已部署并通过基础运行态检查，不代表完整功能验收。尚未在登录态界面实测新 API Key 的“一次显示”交互，尚未用限定合成 knowledge ID 的 API key 重跑 22 条在线检索/引用评测，也未执行隔离冷恢复；双 Web OIDC 仍关闭，等待可信 IdP 与账号映射验收。
