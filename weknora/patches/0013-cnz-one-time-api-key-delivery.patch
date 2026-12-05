@@ -1,0 +1,277 @@
+Subject: Prevent API key list disclosure and deliver secrets only once
+
+F1: tenant list/update metadata omits plaintext API keys.
+
+F2: create metadata omits the key while the token field remains one-time.
+
+F3: UI removes copy/reload fallback for historical keys and clears page memory on unmount.
+
+F4: malformed create responses without a token fail closed.
+
+diff --git a/frontend/src/api/tenant/index.ts b/frontend/src/api/tenant/index.ts
+index ae5baf1..120362d 100644
+--- a/frontend/src/api/tenant/index.ts
++++ b/frontend/src/api/tenant/index.ts
+@@ -97,7 +97,7 @@ export interface TenantAPIKey {
+   id: number
+   scope_type?: 'tenant' | 'platform'
+   name: string
+-  api_key: string
++  api_key?: string // Platform key responses expose only a masked value.
+   full_access: boolean
+   knowledge_base_ids: string[] | null
+   capabilities?: TenantAPIKeyCapability[]
+diff --git a/frontend/src/i18n/locales/en-US/datasource.ts b/frontend/src/i18n/locales/en-US/datasource.ts
+index 983542c..34d70e3 100644
+--- a/frontend/src/i18n/locales/en-US/datasource.ts
++++ b/frontend/src/i18n/locales/en-US/datasource.ts
+@@ -818,7 +818,7 @@ export default {
+       baseUrl: 'API Base URL',
+       baseUrlDesc: 'Use this base URL with REST API paths.',
+       apiKeys: 'API Keys',
+-      apiKeysDesc: 'Create separate keys per integration and restrict operation permissions plus knowledge-base access.',
++      apiKeysDesc: 'Create separate keys per integration and restrict operation permissions plus knowledge-base access. Full keys are shown only once at creation; save them securely.',
+       cnzServerToServerNotice: 'CNZ keys are for server-to-server integration. Never put a key in a browser or mini program. Evaluation keys should only retrieve synthetic data; the P0 service key should be stored in server secrets and limited to the CNZ knowledge base.',
+       createApiKey: 'Create API Key',
+       createApiKeyDialogDesc: 'Choose capabilities and the knowledge-base scope this key may use.',
+diff --git a/frontend/src/i18n/locales/zh-CN/datasource.ts b/frontend/src/i18n/locales/zh-CN/datasource.ts
+index 7f5ee75..9d54af0 100644
+--- a/frontend/src/i18n/locales/zh-CN/datasource.ts
++++ b/frontend/src/i18n/locales/zh-CN/datasource.ts
+@@ -324,7 +324,7 @@ export default {
+       baseUrl: 'API 地址',
+       baseUrlDesc: '与 REST API 路径拼接使用。',
+       apiKeys: 'API Keys',
+-      apiKeysDesc: '为不同集成创建独立 Key，并限制操作权限与可访问知识库范围。',
++      apiKeysDesc: '为不同集成创建独立 Key，并限制操作权限与可访问知识库范围。完整 Key 仅在创建时显示一次，请妥善保存。',
+       cnzServerToServerNotice: '中汽 Key 仅用于服务器间集成，请勿放入浏览器或小程序。评测 Key 只检索合成资料；P0 服务 Key 应存入服务器密钥配置，并限制在中汽知识库。',
+       createApiKey: '创建 API Key',
+       createApiKeyDialogDesc: '选择该 API Key 可用的能力和知识库范围。',
+diff --git a/frontend/src/views/integrations/ApiIntegrationSettings.vue b/frontend/src/views/integrations/ApiIntegrationSettings.vue
+index 0181971..e38d87f 100644
+--- a/frontend/src/views/integrations/ApiIntegrationSettings.vue
++++ b/frontend/src/views/integrations/ApiIntegrationSettings.vue
+@@ -118,7 +118,6 @@
+                   <thead>
+                     <tr>
+                       <th>{{ $t('integrations.api.apiKeyName') }}</th>
+-                      <th>{{ $t('integrations.api.apiKeyValue') }}</th>
+                       <th>{{ $t('integrations.api.apiKeyAccessMode') }}</th>
+                       <th>{{ $t('integrations.api.apiKeyKnowledgeScope') }}</th>
+                       <th>{{ $t('integrations.api.createdAt') }}</th>
+@@ -130,9 +129,6 @@
+                       <td>
+                         <span class="api-key-name">{{ key.name }}</span>
+                       </td>
+-                      <td>
+-                        <code class="api-key-fingerprint">{{ formatKeyMaskedValue(key) }}</code>
+-                      </td>
+                       <td>
+                         <div class="api-key-access-cell" :title="formatApiKeyCapabilitiesTitle(key)">
+                           <span
+@@ -171,15 +167,6 @@
+                           >
+                             <t-icon name="edit-1" />
+                           </t-button>
+-                          <t-button
+-                            v-if="!key.full_access"
+-                            shape="square"
+-                            variant="text"
+-                            :title="$t('integrations.api.copy')"
+-                            @click="copy(key.api_key)"
+-                          >
+-                            <t-icon name="file-copy" />
+-                          </t-button>
+                           <t-button
+                             shape="square"
+                             variant="text"
+@@ -709,6 +696,7 @@ import {
+   type ApiKeyCapabilityGroup,
+ } from '@/config/apiKeyCapabilities'
+ import { normalizeAPIKeyKnowledgeBaseIDs } from './apiKeyScope'
++import { oneTimeAPIKeyToken } from './apiKeyDelivery'
+ import { isCnzApiSettingsSurfaceEnabled, isCnzTenantAPIKeyCapabilityAllowed } from '@/config/cnzFeatureProfile'
+ import { consumeApiPlaygroundSSE } from './apiPlaygroundSSE'
+ import { docsUrl } from '@/utils/docsUrl'
+@@ -1190,9 +1178,6 @@ async function loadAPIKeys() {
+       throw new Error(resp.message || t('integrations.api.loadApiKeysFailed'))
+     }
+     apiKeys.value = resp.data || []
+-    if (!apiKey.value && apiKeys.value.length > 0) {
+-      apiKey.value = apiKeys.value[0].api_key || ''
+-    }
+   } catch (err: any) {
+     MessagePlugin.error(err?.message || t('integrations.api.loadApiKeysFailed'))
+   } finally {
+@@ -1485,12 +1470,14 @@ async function createScopedAPIKey() {
+       // Capabilities only matter below full access; full access already covers them all.
+       capabilities: apiKeyFullAccessEnabled.value ? [] : selectedCapabilities(),
+     })
+-    if (!resp.success || !resp.data?.api_key) {
++    const token = oneTimeAPIKeyToken(resp)
++    if (!token) {
+       throw new Error(resp.message || t('integrations.api.createApiKeyFailed'))
+     }
+     apiKeyDialogVisible.value = false
+-    apiKey.value = resp.data.api_key
++    apiKey.value = token
+     MessagePlugin.success(t('integrations.api.apiKeyCreated'))
++    showCreatedAPIKeyOnce(token)
+     await loadAPIKeys()
+   } catch (err: any) {
+     MessagePlugin.error(err?.message || t('integrations.api.createApiKeyFailed'))
+@@ -1499,6 +1486,21 @@ async function createScopedAPIKey() {
+   }
+ }
+ 
++// F1 list/update responses contain no recoverable key; F2 malformed create responses fail closed.
++// F3 the secret is shown only in this dialog and remains only in page memory for the built-in playground.
++function showCreatedAPIKeyOnce(token: string) {
++  const dialog = DialogPlugin.confirm({
++    header: t('integrations.api.apiKeyCreated'),
++    body: token,
++    confirmBtn: { content: t('integrations.api.copy') },
++    onConfirm: async () => {
++      await copy(token)
++      dialog.destroy()
++    },
++    onClose: () => dialog.destroy(),
++  })
++}
++
+ // 打开编辑器时复制服务端配置，取消操作不会污染列表中的原始数据。
+ function openEditAPIKeyScope(key: TenantAPIKey) {
+   editingAPIKey.value = key
+@@ -1588,17 +1590,6 @@ function formatKeyKnowledgeScope(ids: readonly string[] | null | undefined) {
+   return names.join(', ')
+ }
+ 
+-function formatKeyMaskedValue(key: TenantAPIKey) {
+-  const value = key.api_key || ''
+-  if (!value) return '-'
+-  return maskAPIKey(value)
+-}
+-
+-function maskAPIKey(value: string) {
+-  if (value.length <= 12) return '*'.repeat(value.length)
+-  return `${value.slice(0, 8)}${'*'.repeat(8)}${value.slice(-6)}`
+-}
+-
+ function formatDate(value?: string) {
+   if (!value) return '-'
+   const date = new Date(value)
+@@ -1765,7 +1756,10 @@ onMounted(async () => {
+   await loadDesktopApiPrefs()
+   await load()
+ })
+-onBeforeUnmount(stopPlayground)
++onBeforeUnmount(() => {
++  stopPlayground()
++  apiKey.value = ''
++})
+ </script>
+ 
+ <style scoped lang="less">
+diff --git a/frontend/src/views/integrations/apiKeyDelivery.test.ts b/frontend/src/views/integrations/apiKeyDelivery.test.ts
+new file mode 100644
+index 0000000..3b8a811
+--- /dev/null
++++ b/frontend/src/views/integrations/apiKeyDelivery.test.ts
+@@ -0,0 +1,13 @@
++import assert from 'node:assert/strict'
++import test from 'node:test'
++
++import { oneTimeAPIKeyToken } from './apiKeyDelivery.ts'
++
++// F4: malformed, unsuccessful, and legacy api_key-only responses fail closed.
++test('accepts only a successful one-time token response', () => {
++  assert.equal(oneTimeAPIKeyToken({ success: true, data: { token: 'one-time-secret' } }), 'one-time-secret')
++  assert.equal(oneTimeAPIKeyToken({ success: false, data: { token: 'must-not-use' } }), null)
++  assert.equal(oneTimeAPIKeyToken({ success: true, data: {} }), null)
++  assert.equal(oneTimeAPIKeyToken({ success: true, data: { api_key: 'legacy-secret' } }), null)
++  assert.equal(oneTimeAPIKeyToken(null), null)
++})
+diff --git a/frontend/src/views/integrations/apiKeyDelivery.ts b/frontend/src/views/integrations/apiKeyDelivery.ts
+new file mode 100644
+index 0000000..978612a
+--- /dev/null
++++ b/frontend/src/views/integrations/apiKeyDelivery.ts
+@@ -0,0 +1,10 @@
++export interface OneTimeAPIKeyCreateResponse {
++  success?: boolean
++  data?: { token?: string; api_key?: string }
++}
++
++/** Accept only the explicit create response token; list metadata is never a fallback. */
++export function oneTimeAPIKeyToken(response?: OneTimeAPIKeyCreateResponse | null): string | null {
++  const token = response?.data?.token
++  return response?.success === true && typeof token === 'string' && token.trim() ? token : null
++}
+diff --git a/internal/handler/tenant.go b/internal/handler/tenant.go
+index a947c73..ae46908 100644
+--- a/internal/handler/tenant.go
++++ b/internal/handler/tenant.go
+@@ -165,7 +165,7 @@ type tenantAPIKeyResponse struct {
+ 	ID               uint64                `json:"id"`
+ 	ScopeType        types.APIKeyScopeType `json:"scope_type"`
+ 	Name             string                `json:"name"`
+-	APIKey           string                `json:"api_key"`
++	APIKey           string                `json:"api_key,omitempty"`
+ 	FullAccess       bool                  `json:"full_access"`
+ 	KnowledgeBaseIDs types.StringArray     `json:"knowledge_base_ids"`
+ 	Capabilities     types.StringArray     `json:"capabilities"`
+@@ -764,7 +764,6 @@ func tenantAPIKeyForResponse(key *types.TenantAPIKey) tenantAPIKeyResponse {
+ 		ID:               key.ID,
+ 		ScopeType:        types.NormalizeAPIKeyScopeType(key.ScopeType),
+ 		Name:             key.Name,
+-		APIKey:           key.APIKey,
+ 		FullAccess:       key.FullAccess,
+ 		KnowledgeBaseIDs: key.KnowledgeBaseIDs,
+ 		Capabilities:     types.NormalizeAPIKeyCapabilities(key.Capabilities),
+diff --git a/internal/handler/tenant_api_key_response_test.go b/internal/handler/tenant_api_key_response_test.go
+new file mode 100644
+index 0000000..8354f48
+--- /dev/null
++++ b/internal/handler/tenant_api_key_response_test.go
+@@ -0,0 +1,41 @@
++package handler
++
++import (
++	"encoding/json"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/Tencent/WeKnora/internal/types"
++)
++
++// F1 list and update metadata must never serialize the stored credential.
++func TestTenantAPIKeyForResponseOmitsSecret(t *testing.T) {
++	response := tenantAPIKeyForResponse(&types.TenantAPIKey{
++		ID: 7, Name: "synthetic-eval", APIKey: "secret-token-never-return",
++		CreatedAt: time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC),
++	})
++	body, err := json.Marshal(response)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if strings.Contains(string(body), "secret-token-never-return") || strings.Contains(string(body), `"api_key"`) {
++		t.Fatalf("API key metadata leaked a credential: %s", body)
++	}
++}
++
++// F2 creation metadata stays secret-free; F3 the separate one-time token appears exactly once.
++func TestTenantAPIKeyCreateResponseDeliversOnlyOneTimeToken(t *testing.T) {
++	response := tenantAPIKeyCreateResponse{
++		tenantAPIKeyResponse: tenantAPIKeyForResponse(&types.TenantAPIKey{ID: 8, Name: "new-key", APIKey: "secret-token"}),
++		Token: "secret-token",
++	}
++	body, err := json.Marshal(response)
++	if err != nil {
++		t.Fatal(err)
++	}
++	encoded := string(body)
++	if strings.Count(encoded, "secret-token") != 1 || !strings.Contains(encoded, `"token":"secret-token"`) || strings.Contains(encoded, `"api_key"`) {
++		t.Fatalf("create response must expose exactly one token field: %s", encoded)
++	}
++}
