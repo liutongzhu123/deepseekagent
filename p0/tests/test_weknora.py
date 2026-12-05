@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import httpx
 import pytest
@@ -48,6 +49,28 @@ def _chunks(record):
             "text": "外观应无缺陷。",
         }
     ]
+
+
+def _synthetic_eval_kb():
+    dataset = json.loads(
+        (Path(__file__).resolve().parents[1] / "eval/weknora_qa.demo.json").read_text()
+    )
+    kb = dataset["kbs"][0]
+    kb["weknora"] = {"knowledge_id": "kn-synthetic"}
+    return dataset, kb
+
+
+def _setup_synthetic_weknora_answer(monkeypatch, kb, fake_search):
+    knowledge_id = kb["weknora"]["knowledge_id"]
+    cfg = weknora.WeKnoraConfig("http://weknora.test", "sk-test", "kb-synthetic")
+    monkeypatch.setattr(weknora, "config_from_env", lambda: cfg)
+    monkeypatch.setattr(
+        standard_store,
+        "published_knowledge_bindings_strict",
+        lambda: [(kb["standard_id"], knowledge_id)],
+    )
+    monkeypatch.setattr(weknora, "assert_knowledge_owner", lambda *_a, **_kw: True)
+    monkeypatch.setattr(weknora, "search", fake_search)
 
 
 def test_render_markdown_keeps_citation_header():
@@ -592,3 +615,103 @@ def test_ask_chain_fails_closed_when_rerank_has_required_document_scope(monkeypa
     monkeypatch.setattr(weknora, "search", lambda *_a, **_kw: pytest.fail("must fail before HTTP"))
     with pytest.raises(weknora.WeKnoraUnavailable, match="rerank 与 knowledge_ids 同时使用"):
         standard_qa.answer_weknora("5.1 外观要求", kbs, rerank=True)
+
+
+@pytest.mark.parametrize(
+    ("case_id", "expected"),
+    [
+        ("q09", ("5.3", "requirement", "阻燃性能", 2)),
+        ("q11", ("5.5", "requirement", "雾化性能", 2)),
+        ("q14", ("5.3", "method", "阻燃性能", 3)),
+    ],
+)
+def test_F2_confident_local_hint_tracks_synthetic_paraphrase_kind_and_page(case_id, expected):
+    dataset, kb = _synthetic_eval_kb()
+    question = next(case["question"] for case in dataset["cases"] if case["id"] == case_id)
+    hint = standard_qa._confident_local_hint(question, kb["chunks"])
+    assert hint is not None
+    assert (hint["clause"], hint["kind"], hint["item_name"], hint["page"]) == expected
+
+
+def test_F2_weak_or_ambiguous_local_evidence_does_not_hint():
+    dataset, kb = _synthetic_eval_kb()
+    cases = {case["id"]: case["question"] for case in dataset["cases"]}
+    assert standard_qa._confident_local_hint(cases["q08"], kb["chunks"]) is None
+    question = cases["q09"]
+    duplicate = dict(next(chunk for chunk in kb["chunks"] if chunk["clause"] == "5.3" and chunk["kind"] == "requirement"))
+    duplicate.update(clause="5.7", standard_no="Q/DEMO 002-2026", standard_id="std_demo02")
+    assert standard_qa._confident_local_hint(question, kb["chunks"] + [duplicate]) is None
+
+
+def test_F1_explicit_clause_is_never_replaced_by_local_hint():
+    _, kb = _synthetic_eval_kb()
+    assert standard_qa._confident_local_hint("5.3 水平燃烧速度限值是多少？", kb["chunks"]) is None
+
+
+def test_F3_multiple_standard_scope_does_not_choose_arbitrary_local_hint():
+    _, kb = _synthetic_eval_kb()
+    other = dict(kb["chunks"][0])
+    other.update(standard_id="std_other", standard_no="Q/OTHER 001-2026")
+    assert standard_qa._confident_local_hint("水平燃烧速度限值是多少？", kb["chunks"] + [other]) is None
+
+
+@pytest.mark.parametrize("missing_field", ["item_name", "page"])
+def test_F4_incomplete_local_citation_metadata_does_not_hint(missing_field):
+    dataset, kb = _synthetic_eval_kb()
+    question = next(case["question"] for case in dataset["cases"] if case["id"] == "q09")
+    incomplete = [
+        {key: value for key, value in chunk.items() if key != missing_field}
+        for chunk in kb["chunks"]
+    ]
+    assert standard_qa._confident_local_hint(question, incomplete) is None
+
+
+def test_F5_high_confidence_hint_expands_query_and_keeps_only_exact_local_citation(monkeypatch):
+    dataset, kb = _synthetic_eval_kb()
+    question = next(case["question"] for case in dataset["cases"] if case["id"] == "q09")
+    target = next(chunk for chunk in kb["chunks"] if chunk["clause"] == "5.3" and chunk["kind"] == "requirement")
+    wrong = next(chunk for chunk in kb["chunks"] if chunk["clause"] == "5.2" and chunk["kind"] == "requirement")
+    captured = {}
+
+    def fake_search(query, _pool, *, knowledge_ids, top_k, **_kwargs):
+        captured.update(query=query, knowledge_ids=knowledge_ids, top_k=top_k)
+        return {
+            "citations": [
+                {**wrong, "weknora_knowledge_id": "kn-synthetic", "score": 0.95},
+                {**target, "weknora_knowledge_id": "kn-synthetic", "score": 0.52},
+            ],
+            "top_score": 0.95,
+            "meta": {},
+            "kb_id": "kb-synthetic",
+        }
+
+    _setup_synthetic_weknora_answer(monkeypatch, kb, fake_search)
+    result = standard_qa.answer_weknora(question, [kb])
+    assert captured["knowledge_ids"] == ["kn-synthetic"]
+    assert "5.3 阻燃性能 技术要求" in captured["query"]
+    assert captured["top_k"] == 12
+    assert result["found"] is True
+    assert [(c["clause"], c["kind"], c["page"]) for c in result["citations"]] == [("5.3", "requirement", 2)]
+    assert result["retrieval"]["top_score"] == 0.52
+
+
+def test_F5_missing_confident_local_citation_refuses_wrong_remote_result(monkeypatch):
+    dataset, kb = _synthetic_eval_kb()
+    question = next(case["question"] for case in dataset["cases"] if case["id"] == "q14")
+    wrong = next(chunk for chunk in kb["chunks"] if chunk["clause"] == "5.3" and chunk["kind"] == "requirement")
+
+    def fake_search(*_args, **_kwargs):
+        return {
+            "citations": [{**wrong, "weknora_knowledge_id": "kn-synthetic", "score": 0.99}],
+            "top_score": 0.99,
+            "meta": {},
+            "kb_id": "kb-synthetic",
+        }
+
+    _setup_synthetic_weknora_answer(monkeypatch, kb, fake_search)
+    result = standard_qa.answer_weknora(question, [kb])
+    assert result["found"] is False
+    assert result["citations"] == []
+    assert result["retrieval"]["local_citation_hint"] == {
+        "clause": "5.3", "kind": "method", "item_name": "阻燃性能"
+    }

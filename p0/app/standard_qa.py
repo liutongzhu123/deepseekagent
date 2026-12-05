@@ -174,6 +174,76 @@ def _score(question: tuple[set[str], set[str], set[str]], chunk: dict) -> float:
     return score
 
 
+def _confident_local_hint(question: str, pool: list[dict]) -> dict | None:
+    """Return a high-confidence local clause/type hint for WeKnora retrieval.
+
+    Failure cases:
+    F1: an explicit clause in the question is authoritative; never replace it.
+    F2: weak or tied local evidence must not narrow a semantic query.
+    F3: multiple standards in scope must not be resolved by arbitrary local rank.
+    F4: only a uniquely bound, valid local clause/type/item may constrain citations.
+    """
+    if _clause_candidates(question):
+        return None
+    standard_ids = {
+        str(chunk.get("standard_id") or "").strip()
+        for chunk in pool
+        if str(chunk.get("standard_id") or "").strip()
+    }
+    if len(standard_ids) != 1:
+        return None
+    scored = [
+        (_score(_terms(question), chunk) + _kind_bonus(question, chunk), chunk)
+        for chunk in pool
+        if chunk.get("kind") in {"requirement", "method"}
+        and str(chunk.get("clause") or "").strip()
+        and str(chunk.get("item_name") or "").strip()
+        and str(chunk.get("standard_no") or "").strip()
+        and str(chunk.get("page") or "").strip()
+    ]
+    if not scored:
+        return None
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    best_score, best = scored[0]
+    best_identity = (
+        best.get("standard_id"), best.get("clause"), best.get("kind"),
+        best.get("item_name"), best.get("page")
+    )
+    competing_scores = [
+        score for score, chunk in scored
+        if (chunk.get("standard_id"), chunk.get("clause"), chunk.get("kind"),
+            chunk.get("item_name"), chunk.get("page"))
+        != best_identity
+    ]
+    next_score = max(competing_scores, default=0.0)
+    # These limits are calibrated against synthetic direct, paraphrase, and
+    # out-of-scope cases; a hint is context for retrieval, never a new scope.
+    if best_score < 9.0 or best_score - next_score < 4.0:
+        return None
+    return {
+        "standard_id": best.get("standard_id"),
+        "standard_no": best["standard_no"],
+        "clause": best["clause"],
+        "kind": best["kind"],
+        "item_name": best["item_name"],
+        "page": best["page"],
+        "score": best_score,
+    }
+
+
+def _citation_matches_hint(citation: dict, hint: dict) -> bool:
+    clause = str(citation.get("clause") or "").strip()
+    expected_clause = str(hint["clause"])
+    return (
+        str(citation.get("standard_id") or "").strip() == hint["standard_id"]
+        and str(citation.get("standard_no") or "").strip() == hint["standard_no"]
+        and (clause == expected_clause or clause.startswith(expected_clause + "."))
+        and str(citation.get("kind") or "").strip() == hint["kind"]
+        and str(citation.get("item_name") or "").strip() == hint["item_name"]
+        and str(citation.get("page") or "").strip() == str(hint["page"])
+    )
+
+
 def _kind_bonus(question: str, chunk: dict) -> float:
     asks_method = _asks_method(question)
     asks_requirement = _asks_requirement(question)
@@ -677,11 +747,23 @@ def answer_weknora(
                 knowledge_scope="remote_owner_missing",
             )
     rewrite = query_rewrite.rewrite(question, cache=cache)
+    local_hint = _confident_local_hint(question, pool)
+    search_query = rewrite.query
+    search_top_k = max(1, top_k or DEFAULT_TOP_K)
+    if local_hint is not None:
+        # The locally verified chunk gives hybrid search discriminative terms
+        # for paraphrases, but the scoped knowledge IDs remain unchanged.
+        search_query = (
+            f"{search_query} {local_hint['standard_no']} 条款 {local_hint['clause']} "
+            f"{local_hint['item_name']} {'试验方法' if local_hint['kind'] == 'method' else '技术要求'}"
+        )
+        if top_k is None:
+            search_top_k = max(search_top_k, min(12, len(pool)))
     result = weknora.search(
-        rewrite.query,
+        search_query,
         pool,
         knowledge_ids=knowledge_ids,
-        top_k=max(1, top_k or DEFAULT_TOP_K),
+        top_k=search_top_k,
         rerank=rerank,
     )
     citations = result.get("citations") or []
@@ -706,6 +788,21 @@ def answer_weknora(
         if allowed_standards and _std_key(citation.get("standard_no", "")) not in allowed_standards:
             continue
         filtered.append(citation)
+    if local_hint is not None:
+        # F5: never surface a high-confidence local target as an answer unless
+        # WeKnora returned a citation for that exact local clause/type/item.
+        supported = [citation for citation in filtered if _citation_matches_hint(citation, local_hint)]
+        if not supported:
+            return _refusal(
+                "检索结果没有返回与本地高置信条款匹配的引用，已拒绝回答。",
+                "weknora",
+                kb_id=result.get("kb_id"),
+                local_citation_hint={
+                    key: local_hint[key] for key in ("clause", "kind", "item_name")
+                },
+                query_rewrite=rewrite.metadata(),
+            )
+        filtered = supported
     citations = filtered
     if not citations:
         names = "、".join(kb.get("standard_name", "") for kb in kbs[:3])
@@ -718,6 +815,8 @@ def answer_weknora(
         )
 
     top_score = result.get("top_score")
+    if local_hint is not None:
+        top_score = max((float(citation.get("score") or 0.0) for citation in citations), default=None)
     if top_score is not None and top_score < min_score and not clause_candidates:
         names = "、".join(kb.get("standard_name", "") for kb in kbs[:3])
         return _refusal(
