@@ -80,3 +80,17 @@
 ## 验收结论
 
 testkb CNZ 栈、持久业务栈和已有快照目前具备继续验收的基础；快照中的唯一知识文件已核对为合成夹具。检索评测有 3/14 库内问题引用错配；隔离冷恢复、真实 IdP 双 Web SSO、最新代码重测和项目最终交付均未完成。本记录不把部分健康检查或历史评测提升为项目整体验收结论。
+
+## 2026-12-06 续验
+
+### 当前运行态只读回读
+
+通过 `yunan-101` 重新探测：CNZ WeKnora 共 6/6 容器运行，5 个配置健康检查的服务均 healthy；`/health` 返回 `{"status":"ok"}`。原 `yunan-persist` 为 5/5 healthy。运行标志仍为 `DISABLE_REGISTRATION=true`、`OIDC_AUTH_ENABLE=false`、`OIDC_AUTH_PKCE_ENABLED=true`、`WEKNORA_FEATURE_PROFILE=cnz-knowledge-admin`。本轮没有改动服务器、服务配置或知识数据。
+
+### 合成评测器本地复核
+
+使用离线缓存依赖在临时 Python 3.12 环境运行同一 22 条合成问答集的 `keyword` 基线：库内命中 **9/14**，库外拒答 **8/8**，引用准确率 **64.3%**，平均延迟 **0.1 ms**、P95 **0.3 ms**；直接问法 **6/6**，同义改写 **3/8**。报告实际模式明确为 `keyword`，不是 WeKnora 在线检索。JSON 报告 SHA-256 为 `c8c7d2a95dd8837721441e55f2fe8eed01719f1010353fd9081462400baf9b84`。
+
+为验证评测和恢复门禁，在隔离测试中运行 `tests/test_restore_cnz_weknora_testkb.py` 与 `p0/tests/test_run_weknora_eval.py`：**96 passed，2.96 秒**。用例 mock 外部 SSH、Docker 和 WeKnora 写操作；这只证明本地门禁行为，不代替 testkb 在线评测或冷恢复。
+
+当前执行器中的 `P0_WEKNORA_BASE_URL`、`P0_WEKNORA_KB_ID`、`P0_WEKNORA_API_KEY`、`P0_WEKNORA_EVAL_KNOWLEDGE_ID` 均未设置，因此没有发出在线评测请求，隔离冷恢复也未启动。不得用本节的关键词结果替代 WeKnora 验收；在线评测与冷恢复仍需使用仅限合成资料的 key 和重新核验的 KB/knowledge ID。
