@@ -102,3 +102,10 @@ testkb CNZ 栈、持久业务栈和已有快照目前具备继续验收的基础
 ### P0 线上状态与部署通道
 
 2026-12-06 绕过本机失效代理后只读请求 `https://zhongqi.yunanht.com/p0/health` 返回 HTTP 200：版本 `0.8.4`、`auth=enabled`、`weknora=configured`、`store=json`、`tasks=off`。健康响应不包含 Git commit SHA，因此不能据此证明 PR #300 的引用映射修复已部署。使用本机 `id_rsa` 与 `yunan_demo` 身份尝试连接已指定的 `123.57.11.86`，SSH 返回 `Permission denied (publickey,password)`；本轮未对该主机执行写入或部署，也未把该地址推断为唯一 P0 部署目标。
+
+### 主机归属与部署入口复核
+
+- 本次核对 DNS A 记录：`zhongqi.yunanht.com` 指向 **123.57.11.86**（P0 Web）；`zqkb.yunanht.com` 指向 **101.201.74.10**（testkb WeKnora）。此前 `yunan-101` SSH alias 解析到 `101.201.74.10`，因此该 alias 只用于 WeKnora/testkb 运维，不能拿来发布 P0。
+- 仓库当前只有 agent CI 与 P0 CI workflow，没有 P0 部署 workflow；`p0/scripts/release_kit.py` 负责打包/校验，并非目标机部署器。仓库里的 `bin/deploy.py` 属于外部 DSH 部署通道，默认目标为 `root@123.57.11.86`、预期私钥 `/home/dshadmin/.ssh/cq-target.pem`，且 `DEPLOY_ENABLED=0`。不能因为文件存在就声称 P0 已由它部署。
+- 在可访问的 testkb 主机 **101.201.74.10** 上，预期的 `/opt/dsh-agent`、部署状态文件及 `/home/dshadmin/.ssh/cq-target.pem` 均不存在；本机尝试以 `id_rsa`、`yunan_demo` 连接 P0 地址 **123.57.11.86** 被拒绝。因此当前没有证据表明本机或 testkb 主机持有可用的 P0 部署入口。
+- 结论边界：本次没有部署，也没有通过 `/p0/health` 的 `0.8.4` 推断 PR #300 的代码状态。后续要发布必须找到并验证真正的部署 runner/凭据及其权限，再沿 `main` 发布流程操作；禁止把 release 包手工 SCP 到服务器。
