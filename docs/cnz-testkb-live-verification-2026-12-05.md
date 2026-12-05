@@ -98,3 +98,7 @@ testkb CNZ 栈、持久业务栈和已有快照目前具备继续验收的基础
 ### 当前 main 的完整 P0 回归
 
 2026-12-06 在干净 `origin/main` 工作树执行 `uv run --offline --python 3.12 --with-requirements requirements.txt --directory p0 python -m pytest -q tests`：**1,262 passed、42 skipped、0 failed**，用时 **41.82 秒**，共 5 条弃用警告（1 条 Starlette/httpx TestClient、4 条 Pillow `Image.getdata()`）。这是 P0 本地回归证据，不替代线上 WeKnora 检索或冷恢复验收。
+
+### P0 线上状态与部署通道
+
+2026-12-06 绕过本机失效代理后只读请求 `https://zhongqi.yunanht.com/p0/health` 返回 HTTP 200：版本 `0.8.4`、`auth=enabled`、`weknora=configured`、`store=json`、`tasks=off`。健康响应不包含 Git commit SHA，因此不能据此证明 PR #300 的引用映射修复已部署。使用本机 `id_rsa` 与 `yunan_demo` 身份尝试连接已指定的 `123.57.11.86`，SSH 返回 `Permission denied (publickey,password)`；本轮未对该主机执行写入或部署，也未把该地址推断为唯一 P0 部署目标。
