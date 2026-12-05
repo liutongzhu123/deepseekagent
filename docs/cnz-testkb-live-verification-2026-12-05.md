@@ -47,6 +47,11 @@
 
 该报告是已有的一次运行结果，不是本次对最新代码的复测。当前 shell 没有 `P0_WEKNORA_API_KEY`；需要先安全取得可用的合成资料专用 key，之后用具备 citation audit 字段的当前评测器重新运行同一组 22 题。不得将这份报告的 78.6% 作为最终检索验收通过。
 
+## P0 主干本地回归（2026-12-05）
+
+- 对与远端 `main` 的 P0 源码一致的工作树执行 `uv run --offline --python 3.12 --with-requirements requirements.txt --directory p0 python -m pytest -q tests`：**1,262 passed、42 skipped、0 failed**，用时 **45.27 秒**。
+- 共 5 条弃用警告：1 条来自 Starlette/httpx TestClient 集成方式，4 条来自 Pillow `Image.getdata()`。本地测试使用合成夹具、临时目录和测试内 loopback/mock 服务；不覆盖线上真实 IdP 登录、WeKnora 在线检索或 testkb 冷恢复。
+
 ## 未完成门禁
 
 1. **检索与引用**：用当前评测代码重跑并记录每题的 `knowledge_id`、chunk ID、条款/页码/类型和改写元数据；在修复后对同一 22 题重跑，报告 base/head 差异。三条引用错配未收敛前不通过。
