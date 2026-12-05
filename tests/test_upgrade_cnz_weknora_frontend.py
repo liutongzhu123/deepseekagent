@@ -28,7 +28,8 @@ def test_preflight_requires_isolated_healthy_cnz_and_valid_backup():
         "UPGRADE_PREFLIGHT_OK",
         "active-release",
         "DEPLOYED_FROM_CODE",
-        "test \"$old_sha\" != \"$sha\"",
+        "RELEASE_MODE=%s",
+        "release_mode=refresh",
         "expected_containers",
         "cnz-weknora_postgres-data",
         "com.docker.compose.project",
@@ -124,7 +125,7 @@ def test_success_path_bundles_preflights_transfers_and_confirms_switch(monkeypat
     def fake_remote(target, script, got_sha, timeout=300, source_fingerprint_value=None):
         calls.append((target, script, got_sha, timeout, source_fingerprint_value))
         if script == upgrade.UPGRADE_PREFLIGHT:
-            return completed(f"UPGRADE_PREFLIGHT_OK\nOLD_SHA={old_sha}\nOLD_IMAGE={old_image}\n")
+            return completed(f"UPGRADE_PREFLIGHT_OK\nOLD_SHA={old_sha}\nOLD_IMAGE={old_image}\nRELEASE_MODE=new\n")
         if script == upgrade.CONFIGURE_UPGRADE:
             return completed("FRONTEND_RELEASE_READY\n")
         return completed()
@@ -143,6 +144,60 @@ def test_success_path_bundles_preflights_transfers_and_confirms_switch(monkeypat
     assert calls[2][1] == upgrade.CONFIGURE_UPGRADE
     assert calls[0][4] == fingerprint
     assert upgrade_calls == [("testkb", sha, old_sha, old_image, fingerprint)]
+
+
+def test_same_main_sha_refreshes_frontend_without_replacing_release(monkeypatch, tmp_path):
+    sha = "a" * 40
+    old_image = "sha256:" + "c" * 64
+    fingerprint = "d" * 64
+    bundle = tmp_path / "release.tar.gz"
+    bundle.write_bytes(b"synthetic bundle")
+    monkeypatch.setattr(upgrade.base, "main_sha", lambda: sha)
+    monkeypatch.setattr(upgrade.base, "make_bundle", lambda *_: (bundle, fingerprint))
+    calls = []
+    upgrade_calls = []
+
+    def fake_remote(target, script, got_sha, timeout=300, source_fingerprint_value=None):
+        calls.append((target, script, got_sha, timeout, source_fingerprint_value))
+        if script == upgrade.UPGRADE_PREFLIGHT:
+            return completed(f"UPGRADE_PREFLIGHT_OK\nOLD_SHA={sha}\nOLD_IMAGE={old_image}\nRELEASE_MODE=refresh\n")
+        pytest.fail("same-SHA refresh must not create or stage a second release")
+
+    monkeypatch.setattr(upgrade.base, "remote", fake_remote)
+    monkeypatch.setattr(upgrade, "remote_upgrade", lambda *args: upgrade_calls.append(args) or completed(
+        f"FRONTEND_UPGRADE_OK_APP_AND_VOLUMES_UNTOUCHED\nACTIVE_RELEASE={sha}\n"
+    ))
+    monkeypatch.setattr(upgrade.base, "stream_bundle", lambda *_: pytest.fail("same-SHA refresh must not transfer source"))
+    monkeypatch.setattr(upgrade.base, "cleanup_incoming", lambda *_: pytest.fail("same-SHA refresh must not clean incoming source"))
+    upgrade.upgrade("testkb", tmp_path / "unused-upstream.tar.gz")
+
+    assert len(calls) == 1
+    assert upgrade_calls == [("testkb", sha, sha, old_image, fingerprint)]
+
+
+@pytest.mark.parametrize(
+    "old_sha,release_mode",
+    [("a" * 40, "new"), ("b" * 40, "refresh")],
+)
+def test_preflight_rejects_release_mode_that_disagrees_with_active_sha(
+    monkeypatch, tmp_path, old_sha, release_mode
+):
+    sha = "a" * 40
+    old_image = "sha256:" + "c" * 64
+    bundle = tmp_path / "release.tar.gz"
+    bundle.write_bytes(b"synthetic bundle")
+    monkeypatch.setattr(upgrade.base, "main_sha", lambda: sha)
+    monkeypatch.setattr(upgrade.base, "make_bundle", lambda *_: (bundle, "d" * 64))
+    monkeypatch.setattr(
+        upgrade.base,
+        "remote",
+        lambda *_a, **_k: completed(
+            f"UPGRADE_PREFLIGHT_OK\nOLD_SHA={old_sha}\nOLD_IMAGE={old_image}\nRELEASE_MODE={release_mode}\n"
+        ),
+    )
+    monkeypatch.setattr(upgrade.base, "stream_bundle", lambda *_: pytest.fail("invalid mode must fail before transfer"))
+    with pytest.raises(RuntimeError, match="release mode does not match"):
+        upgrade.upgrade("testkb", tmp_path / "unused-upstream.tar.gz")
 
 
 def test_remote_upgrade_passes_each_verified_value_as_a_separate_argument(monkeypatch):
@@ -182,7 +237,7 @@ def test_failed_transfer_cleans_only_incoming_release(monkeypatch, tmp_path):
     monkeypatch.setattr(upgrade.base, "main_sha", lambda: sha)
     monkeypatch.setattr(upgrade.base, "make_bundle", lambda *_: (bundle, fingerprint))
     outputs = [
-        completed(f"UPGRADE_PREFLIGHT_OK\nOLD_SHA={old_sha}\nOLD_IMAGE={old_image}\n"),
+        completed(f"UPGRADE_PREFLIGHT_OK\nOLD_SHA={old_sha}\nOLD_IMAGE={old_image}\nRELEASE_MODE=new\n"),
         completed(),
     ]
     monkeypatch.setattr(upgrade.base, "remote", lambda *a, **k: outputs.pop(0))
