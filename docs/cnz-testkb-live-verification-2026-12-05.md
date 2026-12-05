@@ -60,6 +60,16 @@
 - 对与远端 `main` 的 P0 源码一致的工作树执行 `uv run --offline --python 3.12 --with-requirements requirements.txt --directory p0 python -m pytest -q tests`：**1,262 passed、42 skipped、0 failed**，用时 **45.27 秒**。
 - 共 5 条弃用警告：1 条来自 Starlette/httpx TestClient 集成方式，4 条来自 Pillow `Image.getdata()`。本地测试使用合成夹具、临时目录和测试内 loopback/mock 服务；不覆盖线上真实 IdP 登录、WeKnora 在线检索或 testkb 冷恢复。
 
+## 2026-12-05 后续独立复验
+
+- 从 GitHub 获取的干净 `main` 为 `fe21f0691bc034d44fd4a3f2306c3fb3c77d717a`。该版本 P0 全量回归在默认沙箱首次有 3 个只绑定本机临时端口的 mock 测试被拒；在允许 localhost loopback 的执行环境重跑后为 **1,262 passed、42 skipped、0 failed、5 warnings**，耗时 **57.83 秒**。
+- 仓库根目录部署/合同测试使用同一 Python 3.12 虚拟环境作为子进程解释器，结果为 **427 passed、0 failed**，耗时 **8.08 秒**。若子进程误用系统 Python，首次运行出现 19 个 `137` 退出；统一 `PATH` 后复跑全绿。
+- 以固定官方 WeKnora v0.9.1 归档（SHA-256 `183b0538d895b85906da030b8b62a93bd884cd1967d10bcb38020b549b3bc5cd`）重新校验 **6,441** 个源文件，并在空目录应用 **12** 个 CNZ 补丁成功。当前执行环境没有 Go 编译器，因此本轮没有重跑 Go 包测试。
+- 最新 testkb 快照的 `SHA256SUMS` **9/9** 通过，目录 `0700`、快照文件 `0600`，无权限异常；数据库计数为 1 KB、1 条 knowledge、1 个 resource、7 chunks、0 messages。CNZ 当前 6/6 running，`yunan-persist` 5/5 running。本轮没有对两套栈执行写入。
+- 自动审批审查拒绝启动最新 22 题 WeKnora 在线评测和隔离冷恢复。评测会向 WeKnora 发送合成问题；恢复会在共享 testkb 主机读取完整数据库/卷快照并启动临时容器，快照可能包含持久化秘密。没有发出评测请求、导入快照或创建恢复资源；待用户明确批准具体范围后继续。
+
+这些本地结果验证了 P0 与部署/合同脚本当前 `main` 的回归，也验证了 WeKnora 上游归档与补丁可复现；它们不替代 WeKnora Go 测试、在线检索、testkb 冷恢复或真实 IdP 双 Web 联调。
+
 ## 未完成门禁
 
 1. **检索与引用**：用当前评测代码重跑并记录每题的 `knowledge_id`、chunk ID、条款/页码/类型和改写元数据；在修复后对同一 22 题重跑，报告 base/head 差异。三条引用错配未收敛前不通过。
