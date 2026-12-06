@@ -2,7 +2,7 @@
 """Run a temporary, isolated CNZ restore exercise on testkb from a verified snapshot.
 
 Failure paths:
-F1 unsupported target/path or non-main checkout: no remote mutation.
+F1 unsupported target/path or non-main local checkout: no remote mutation.
 F2 lock, live-stack, or yunan-persist preflight failure: create no restore resources.
 F3 missing/incomplete/invalid snapshot or archive: do not import data.
 F4 rendered Compose contract failure: create no containers, volumes, or network.
@@ -13,6 +13,7 @@ F8 cleanup failure: return failure and report only resources with this run's lab
 F9 yunan-persist identity or health drift: stop the run and report protection failure.
 F10 restored file/Redis/Ollama volume content differs from its snapshot: do not start services.
 F11 Docker data-root discovery fails, or an inspected filesystem has insufficient free space: do not create restore resources.
+F12 missing, conflicting, symlinked, or mismatched deployment-source markers: do not restore from an unproven release.
 
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
@@ -164,6 +165,23 @@ trap on_exit EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT TERM
 
+verify_release_marker() {
+  local expected="$1" directory="$2"
+  if [ -f "$directory/DEPLOYED_FROM_MAIN" ] && [ ! -L "$directory/DEPLOYED_FROM_MAIN" ] \
+    && [ ! -e "$directory/DEPLOYED_FROM_CODE" ] && [ ! -L "$directory/DEPLOYED_FROM_CODE" ]; then
+    [ "$(wc -l < "$directory/DEPLOYED_FROM_MAIN")" -eq 1 ] \
+      && [ "$(wc -c < "$directory/DEPLOYED_FROM_MAIN")" -eq 41 ] \
+      && grep -Fxq "$expected" "$directory/DEPLOYED_FROM_MAIN"
+  elif [ -f "$directory/DEPLOYED_FROM_CODE" ] && [ ! -L "$directory/DEPLOYED_FROM_CODE" ] \
+    && [ ! -e "$directory/DEPLOYED_FROM_MAIN" ] && [ ! -L "$directory/DEPLOYED_FROM_MAIN" ]; then
+    [ "$(wc -l < "$directory/DEPLOYED_FROM_CODE")" -eq 1 ] \
+      && [ "$(wc -c < "$directory/DEPLOYED_FROM_CODE")" -eq 41 ] \
+      && grep -Fxq "$expected" "$directory/DEPLOYED_FROM_CODE"
+  else
+    return 1
+  fi
+}
+
 test -d "$backup" && test ! -L "$backup" && test ! -e "$backup/INCOMPLETE"
 test "$(stat -c %a "$backup")" = 700
 test -f "$backup/SHA256SUMS" && test -f "$backup/METADATA.txt"
@@ -191,8 +209,8 @@ release="$root/releases/$source_sha"; project="$release/source/WeKnora-0.9.1"
 test -d "$root/releases" && test ! -L "$root/releases"
 test -d "$release" && test ! -L "$release" && test "$(realpath -e "$release")" = "$release"
 test -d "$release/source" && test ! -L "$release/source"
-test -d "$project" && test ! -L "$project" && test -f "$release/DEPLOYED_FROM_MAIN" && test ! -L "$release/DEPLOYED_FROM_MAIN"
-grep -Fxq "$source_sha" "$release/DEPLOYED_FROM_MAIN"
+test -d "$project" && test ! -L "$project"
+if ! verify_release_marker "$source_sha" "$release"; then echo F12_RELEASE_SOURCE_MARKER; exit 46; fi
 test -f "$project/docker-compose.yml" && test ! -L "$project/docker-compose.yml"
 test -f "$release/docker-compose.testkb.override.yml" && test ! -L "$release/docker-compose.testkb.override.yml"
 source_fingerprint="$(awk -F= '$1=="runtime_source_fingerprint" {print $2}' "$backup/METADATA.txt")"
@@ -486,6 +504,8 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
             raise RuntimeError("F8: restore failed; tagged temporary resources may remain")
         if "F9_PERSISTENCE_DRIFT" in output:
             raise RuntimeError("F9: restore stopped because yunan-persist state changed")
+        if "F12_RELEASE_SOURCE_MARKER" in output:
+            raise RuntimeError("F12: release source marker is missing, conflicting, or does not match the snapshot")
         raise RuntimeError(f"F2-F7: isolated restore stopped safely at stage {phase}")
     if b"CNZ_RESTORE_VERIFIED" not in result.stdout:
         raise RuntimeError("F7: cleanup succeeded but the restore verification marker is missing")

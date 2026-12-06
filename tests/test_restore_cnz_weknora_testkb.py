@@ -88,14 +88,15 @@ def test_F3_backup_and_restore_source_fingerprints_match_on_files_modes_and_syml
     assert fingerprints[0] == fingerprints[1]
 
 
-@pytest.mark.parametrize("failure", ["error", "cleanup", "persist"])
-def test_F8_F9_remote_failures_are_sanitized(monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["error", "cleanup", "persist", "marker"])
+def test_F8_F9_F12_remote_failures_are_sanitized(monkeypatch, failure):
     monkeypatch.setenv("P0_WEKNORA_API_KEY", "do-not-leak-this-api-key")
     monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
     output, code = {
         "error": ("CNZ_RESTORE_FAILED_PHASE=restore_database", 1),
         "cleanup": ("F8_CLEANUP_INCOMPLETE\nCNZ_RESTORE_REMAINS container=private", 91),
         "persist": ("F9_PERSISTENCE_DRIFT", 91),
+        "marker": ("F12_RELEASE_SOURCE_MARKER", 46),
     }[failure]
     monkeypatch.setattr(restore.base, "remote", lambda *a, **k: completed(output, code))
     with pytest.raises(RuntimeError) as error:
@@ -105,6 +106,53 @@ def test_F8_F9_remote_failures_are_sanitized(monkeypatch, failure):
         assert "may remain" in str(error.value)
     if failure == "persist":
         assert "yunan-persist" in str(error.value)
+    if failure == "marker":
+        assert "source marker" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("marker_files", "expected", "valid"),
+    [
+        ((("DEPLOYED_FROM_MAIN", "a" * 40 + "\n"),), "a" * 40, True),
+        ((("DEPLOYED_FROM_CODE", "a" * 40 + "\n"),), "a" * 40, True),
+        ((("DEPLOYED_FROM_CODE", "b" * 40 + "\n"),), "a" * 40, False),
+        ((("DEPLOYED_FROM_MAIN", "a" * 40 + "\n"), ("DEPLOYED_FROM_CODE", "a" * 40 + "\n")), "a" * 40, False),
+        ((("DEPLOYED_FROM_CODE", "a" * 40 + "\nconflict\n"),), "a" * 40, False),
+        ((("DEPLOYED_FROM_CODE", "a" * 40 + " conflict\n"),), "a" * 40, False),
+        ((), "a" * 40, False),
+    ],
+)
+def test_F12_release_marker_accepts_one_exact_main_or_code_marker(tmp_path, marker_files, expected, valid):
+    release = tmp_path / "release"
+    release.mkdir()
+    for marker, content in marker_files:
+        (release / marker).write_text(content, encoding="ascii")
+    start = restore.REMOTE_RESTORE.index("verify_release_marker() {")
+    end = restore.REMOTE_RESTORE.index("\n}", start) + 2
+    function = restore.REMOTE_RESTORE[start:end]
+    result = subprocess.run(
+        ["bash", "-c", f'{function}\nverify_release_marker "$1" "$2"', "marker", "a" * 40, str(release)],
+        capture_output=True,
+        text=True,
+    )
+    assert (result.returncode == 0) is valid
+
+
+def test_F12_release_marker_rejects_symlink(tmp_path):
+    release = tmp_path / "release"
+    release.mkdir()
+    marker = tmp_path / "marker"
+    marker.write_text("a" * 40 + "\n", encoding="ascii")
+    (release / "DEPLOYED_FROM_CODE").symlink_to(marker)
+    start = restore.REMOTE_RESTORE.index("verify_release_marker() {")
+    end = restore.REMOTE_RESTORE.index("\n}", start) + 2
+    function = restore.REMOTE_RESTORE[start:end]
+    result = subprocess.run(
+        ["bash", "-c", f'{function}\nverify_release_marker "$1" "$2"', "marker", "a" * 40, str(release)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
 
 
 def test_success_requires_verified_and_cleaned_terminal_markers(monkeypatch, capsys):
@@ -171,11 +219,13 @@ def test_F10_restore_summary_rejects_duplicate_volume_evidence(monkeypatch):
 def test_F2_F3_preflight_lock_snapshot_and_persistence_gates_precede_creation():
     script = restore.REMOTE_RESTORE
     assert script.index('flock -n 9') < script.index('sha256sum -c SHA256SUMS') < script.index('create --no-build')
+    assert script.index('verify_release_marker "$source_sha" "$release"') < script.index('create --no-build --pull never')
     assert 'database-table-counts.txt' in script
     assert 'database_size_bytes' in script
     assert 'runtime_env_sha256' in script
     assert 'runtime_source_fingerprint' in script
     assert 'find "$backup" -type f ! -perm 0600' in script
+    assert 'verify_release_marker "$source_sha" "$release"' in script
     assert 'project_fingerprint yunan-persist 5 3' in script
     assert 'project_fingerprint cnz-weknora 6 5' in script
     assert 'yunan-persist-app-1 yunan-persist-frontend-1 yunan-persist-docreader-1 yunan-persist-postgres-1 yunan-persist-redis-1' in script
