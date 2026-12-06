@@ -1,12 +1,11 @@
 Subject: Prevent API key list disclosure and deliver secrets only once
 
 F1: tenant list/update metadata omits plaintext API keys.
-
 F2: create metadata omits the key while the token field remains one-time.
-
-F3: UI removes copy/reload fallback for historical keys and clears page memory on unmount.
-
+F3: historical keys cannot be copied or reloaded from the UI; page memory clears on unmount.
 F4: malformed create responses without a token fail closed.
+F5: closing the delivery dialog or copy failure clears the one-time token.
+F6: component teardown destroys the dialog and clears retained secret state.
 
 diff --git a/frontend/src/api/tenant/index.ts b/frontend/src/api/tenant/index.ts
 index ae5baf1..120362d 100644
@@ -48,7 +47,7 @@ index 7f5ee75..9d54af0 100644
        createApiKey: '创建 API Key',
        createApiKeyDialogDesc: '选择该 API Key 可用的能力和知识库范围。',
 diff --git a/frontend/src/views/integrations/ApiIntegrationSettings.vue b/frontend/src/views/integrations/ApiIntegrationSettings.vue
-index 0181971..e38d87f 100644
+index 0181971..466dbe5 100644
 --- a/frontend/src/views/integrations/ApiIntegrationSettings.vue
 +++ b/frontend/src/views/integrations/ApiIntegrationSettings.vue
 @@ -118,7 +118,6 @@
@@ -85,15 +84,19 @@ index 0181971..e38d87f 100644
                            <t-button
                              shape="square"
                              variant="text"
-@@ -709,6 +696,7 @@ import {
+@@ -709,6 +696,11 @@ import {
    type ApiKeyCapabilityGroup,
  } from '@/config/apiKeyCapabilities'
  import { normalizeAPIKeyKnowledgeBaseIDs } from './apiKeyScope'
-+import { oneTimeAPIKeyToken } from './apiKeyDelivery'
++import {
++  clearOneTimeAPIKeyOnUnmount,
++  oneTimeAPIKeyDeliveryCallbacks,
++  oneTimeAPIKeyToken,
++} from './apiKeyDelivery'
  import { isCnzApiSettingsSurfaceEnabled, isCnzTenantAPIKeyCapabilityAllowed } from '@/config/cnzFeatureProfile'
  import { consumeApiPlaygroundSSE } from './apiPlaygroundSSE'
  import { docsUrl } from '@/utils/docsUrl'
-@@ -1190,9 +1178,6 @@ async function loadAPIKeys() {
+@@ -1190,9 +1182,6 @@ async function loadAPIKeys() {
        throw new Error(resp.message || t('integrations.api.loadApiKeysFailed'))
      }
      apiKeys.value = resp.data || []
@@ -103,7 +106,7 @@ index 0181971..e38d87f 100644
    } catch (err: any) {
      MessagePlugin.error(err?.message || t('integrations.api.loadApiKeysFailed'))
    } finally {
-@@ -1485,12 +1470,14 @@ async function createScopedAPIKey() {
+@@ -1485,12 +1474,14 @@ async function createScopedAPIKey() {
        // Capabilities only matter below full access; full access already covers them all.
        capabilities: apiKeyFullAccessEnabled.value ? [] : selectedCapabilities(),
      })
@@ -120,29 +123,43 @@ index 0181971..e38d87f 100644
      await loadAPIKeys()
    } catch (err: any) {
      MessagePlugin.error(err?.message || t('integrations.api.createApiKeyFailed'))
-@@ -1499,6 +1486,21 @@ async function createScopedAPIKey() {
-   }
+@@ -1500,6 +1491,35 @@ async function createScopedAPIKey() {
  }
  
-+// F1 list/update responses contain no recoverable key; F2 malformed create responses fail closed.
-+// F3 the secret is shown only in this dialog and remains only in page memory for the built-in playground.
+ // 打开编辑器时复制服务端配置，取消操作不会污染列表中的原始数据。
++// F1 list/update responses contain no recoverable key; F2 an incomplete create response fails closed.
++// F3 closing the delivery dialog clears the one-time token from retained UI state.
++let destroyCreatedAPIKeyDialog: (() => void) | undefined
++
 +function showCreatedAPIKeyOnce(token: string) {
-+  const dialog = DialogPlugin.confirm({
++  let dialog: ReturnType<typeof DialogPlugin.confirm> | undefined
++  const clear = () => {
++    apiKey.value = ''
++    destroyCreatedAPIKeyDialog = undefined
++  }
++  const destroy = () => {
++    const current = dialog
++    dialog = undefined
++    destroyCreatedAPIKeyDialog = undefined
++    current?.destroy()
++  }
++  const callbacks = oneTimeAPIKeyDeliveryCallbacks(
++    token, copy, clear, destroy,
++  )
++  dialog = DialogPlugin.confirm({
 +    header: t('integrations.api.apiKeyCreated'),
 +    body: token,
 +    confirmBtn: { content: t('integrations.api.copy') },
-+    onConfirm: async () => {
-+      await copy(token)
-+      dialog.destroy()
-+    },
-+    onClose: () => dialog.destroy(),
++    onConfirm: callbacks.onConfirm,
++    onClose: callbacks.onClose,
 +  })
++  destroyCreatedAPIKeyDialog = destroy
 +}
 +
- // 打开编辑器时复制服务端配置，取消操作不会污染列表中的原始数据。
  function openEditAPIKeyScope(key: TenantAPIKey) {
    editingAPIKey.value = key
-@@ -1588,17 +1590,6 @@ function formatKeyKnowledgeScope(ids: readonly string[] | null | undefined) {
+   editingAPIKeyForm.name = key.name
+@@ -1588,17 +1608,6 @@ function formatKeyKnowledgeScope(ids: readonly string[] | null | undefined) {
    return names.join(', ')
  }
  
@@ -160,28 +177,34 @@ index 0181971..e38d87f 100644
  function formatDate(value?: string) {
    if (!value) return '-'
    const date = new Date(value)
-@@ -1765,7 +1756,10 @@ onMounted(async () => {
+@@ -1765,7 +1774,11 @@ onMounted(async () => {
    await loadDesktopApiPrefs()
    await load()
  })
 -onBeforeUnmount(stopPlayground)
 +onBeforeUnmount(() => {
 +  stopPlayground()
-+  apiKey.value = ''
++  const closeDialog = destroyCreatedAPIKeyDialog
++  clearOneTimeAPIKeyOnUnmount(() => { apiKey.value = '' }, closeDialog)
 +})
  </script>
  
  <style scoped lang="less">
 diff --git a/frontend/src/views/integrations/apiKeyDelivery.test.ts b/frontend/src/views/integrations/apiKeyDelivery.test.ts
 new file mode 100644
-index 0000000..3b8a811
+index 0000000..dddae0f
 --- /dev/null
 +++ b/frontend/src/views/integrations/apiKeyDelivery.test.ts
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,52 @@
 +import assert from 'node:assert/strict'
 +import test from 'node:test'
 +
-+import { oneTimeAPIKeyToken } from './apiKeyDelivery.ts'
++import {
++  copyAndClearOneTimeAPIKey,
++  oneTimeAPIKeyDeliveryCallbacks,
++  clearOneTimeAPIKeyOnUnmount,
++  oneTimeAPIKeyToken,
++} from './apiKeyDelivery.ts'
 +
 +// F4: malformed, unsuccessful, and legacy api_key-only responses fail closed.
 +test('accepts only a successful one-time token response', () => {
@@ -191,12 +214,46 @@ index 0000000..3b8a811
 +  assert.equal(oneTimeAPIKeyToken({ success: true, data: { api_key: 'legacy-secret' } }), null)
 +  assert.equal(oneTimeAPIKeyToken(null), null)
 +})
++
++// F5: confirm clears the secret even if copying fails, and close clears it too.
++test('clears one-time secret after copy success or failure', async () => {
++  let secret = 'one-time-secret'
++  const clear = () => { secret = '' }
++  await copyAndClearOneTimeAPIKey(secret, async () => {}, clear)
++  assert.equal(secret, '')
++  secret = 'one-time-secret'
++  await assert.rejects(copyAndClearOneTimeAPIKey(secret, async () => { throw Error('copy failed') }, clear))
++  assert.equal(secret, '')
++})
++
++test('closing the one-time delivery clears the secret', () => {
++  let secret = 'one-time-secret'
++  let closed = false
++  const callbacks = oneTimeAPIKeyDeliveryCallbacks(secret, async () => {}, () => { secret = '' }, () => { closed = true })
++  callbacks.onClose()
++  assert.equal(secret, '')
++  assert.equal(closed, false)
++})
++
++// F6: leaving the settings page while the dialog is open clears and destroys it.
++test('unmount clears the one-time secret and closes the dialog', () => {
++  let secret = 'one-time-secret'
++  let closed = false
++  let destroyDialog: (() => void) | undefined = () => { closed = true }
++  const closeDialog = destroyDialog
++  clearOneTimeAPIKeyOnUnmount(() => {
++    secret = ''
++    destroyDialog = undefined
++  }, closeDialog)
++  assert.equal(secret, '')
++  assert.equal(closed, true)
++})
 diff --git a/frontend/src/views/integrations/apiKeyDelivery.ts b/frontend/src/views/integrations/apiKeyDelivery.ts
 new file mode 100644
-index 0000000..978612a
+index 0000000..c3e0c5a
 --- /dev/null
 +++ b/frontend/src/views/integrations/apiKeyDelivery.ts
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,36 @@
 +export interface OneTimeAPIKeyCreateResponse {
 +  success?: boolean
 +  data?: { token?: string; api_key?: string }
@@ -207,8 +264,34 @@ index 0000000..978612a
 +  const token = response?.data?.token
 +  return response?.success === true && typeof token === 'string' && token.trim() ? token : null
 +}
++
++export async function copyAndClearOneTimeAPIKey(
++  token: string,
++  copy: (value: string) => Promise<void>,
++  clear: () => void,
++) {
++  try {
++    await copy(token)
++  } finally {
++    clear()
++  }
++}
++
++export function oneTimeAPIKeyDeliveryCallbacks(
++  token: string,
++  copy: (value: string) => Promise<void>,
++  clear: () => void,
++  close: () => void,
++) {
++  return { onConfirm: () => copyAndClearOneTimeAPIKey(token, copy, () => { clear(); close() }), onClose: clear }
++}
++
++export function clearOneTimeAPIKeyOnUnmount(clear: () => void, close?: () => void) {
++  clear()
++  close?.()
++}
 diff --git a/internal/handler/tenant.go b/internal/handler/tenant.go
-index a947c73..ae46908 100644
+index a947c73..f2ad311 100644
 --- a/internal/handler/tenant.go
 +++ b/internal/handler/tenant.go
 @@ -165,7 +165,7 @@ type tenantAPIKeyResponse struct {
@@ -220,7 +303,7 @@ index a947c73..ae46908 100644
  	FullAccess       bool                  `json:"full_access"`
  	KnowledgeBaseIDs types.StringArray     `json:"knowledge_base_ids"`
  	Capabilities     types.StringArray     `json:"capabilities"`
-@@ -764,7 +764,6 @@ func tenantAPIKeyForResponse(key *types.TenantAPIKey) tenantAPIKeyResponse {
+@@ -764,7 +763,6 @@ func tenantAPIKeyForResponse(key *types.TenantAPIKey) tenantAPIKeyResponse {
  		ID:               key.ID,
  		ScopeType:        types.NormalizeAPIKeyScopeType(key.ScopeType),
  		Name:             key.Name,
@@ -230,10 +313,10 @@ index a947c73..ae46908 100644
  		Capabilities:     types.NormalizeAPIKeyCapabilities(key.Capabilities),
 diff --git a/internal/handler/tenant_api_key_response_test.go b/internal/handler/tenant_api_key_response_test.go
 new file mode 100644
-index 0000000..8354f48
+index 0000000..167219d
 --- /dev/null
 +++ b/internal/handler/tenant_api_key_response_test.go
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,37 @@
 +package handler
 +
 +import (
@@ -252,24 +335,20 @@ index 0000000..8354f48
 +		CreatedAt: time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC),
 +	})
 +	body, err := json.Marshal(response)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
++	if err != nil { t.Fatal(err) }
 +	if strings.Contains(string(body), "secret-token-never-return") || strings.Contains(string(body), `"api_key"`) {
 +		t.Fatalf("API key metadata leaked a credential: %s", body)
 +	}
 +}
 +
-+// F2 creation metadata stays secret-free; F3 the separate one-time token appears exactly once.
++// F2 creation metadata remains secret-free while F3 one-time token delivery remains available.
 +func TestTenantAPIKeyCreateResponseDeliversOnlyOneTimeToken(t *testing.T) {
 +	response := tenantAPIKeyCreateResponse{
 +		tenantAPIKeyResponse: tenantAPIKeyForResponse(&types.TenantAPIKey{ID: 8, Name: "new-key", APIKey: "secret-token"}),
 +		Token: "secret-token",
 +	}
 +	body, err := json.Marshal(response)
-+	if err != nil {
-+		t.Fatal(err)
-+	}
++	if err != nil { t.Fatal(err) }
 +	encoded := string(body)
 +	if strings.Count(encoded, "secret-token") != 1 || !strings.Contains(encoded, `"token":"secret-token"`) || strings.Contains(encoded, `"api_key"`) {
 +		t.Fatalf("create response must expose exactly one token field: %s", encoded)
