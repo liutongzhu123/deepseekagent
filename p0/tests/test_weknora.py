@@ -12,7 +12,9 @@ from app import standard_qa, standard_store, weknora
 # rewrite/search; F3 shared remote IDs across standards refuse, even across
 # hidden projects; F4 citations without an exact allowed ID are discarded; F5
 # scoped rerank and title-only publication reuse fail closed; F6 an authorized
-# remote chunk that cannot map to a local standard must not expose raw content.
+# remote chunk that cannot map to a local standard must not expose raw content;
+# F7 observed paraphrase misses add only the exact local target text to the scoped
+# retrieval query and still refuse if WeKnora returns wrong-only citations.
 
 
 def _record():
@@ -689,6 +691,7 @@ def test_F5_high_confidence_hint_expands_query_and_keeps_only_exact_local_citati
     result = standard_qa.answer_weknora(question, [kb])
     assert captured["knowledge_ids"] == ["kn-synthetic"]
     assert "5.3 阻燃性能 技术要求" in captured["query"]
+    assert target["text"] in captured["query"]
     assert captured["top_k"] == 12
     assert result["found"] is True
     assert [(c["clause"], c["kind"], c["page"]) for c in result["citations"]] == [("5.3", "requirement", 2)]
@@ -715,3 +718,69 @@ def test_F5_missing_confident_local_citation_refuses_wrong_remote_result(monkeyp
     assert result["retrieval"]["local_citation_hint"] == {
         "clause": "5.3", "kind": "method", "item_name": "阻燃性能"
     }
+
+
+@pytest.mark.parametrize(
+    ("case_id", "target", "wrong_clauses"),
+    [
+        ("q09", ("5.3", "requirement"), ("5.2", "5.4", "5.6", "5.1")),
+        ("q11", ("5.5", "requirement"), ("5.4", "5.2", "5.6", "5.1")),
+        ("q14", ("5.3", "method"), ("5.2", "5.4", "5.6", "5.1")),
+    ],
+)
+def test_F7_paraphrase_query_uses_exact_target_text_and_still_refuses_wrong_only_results(
+    monkeypatch, case_id, target, wrong_clauses
+):
+    dataset, kb = _synthetic_eval_kb()
+    question = next(case["question"] for case in dataset["cases"] if case["id"] == case_id)
+    target_chunk = next(
+        chunk for chunk in kb["chunks"]
+        if (chunk["clause"], chunk["kind"]) == target
+    )
+    wrong_chunks = [
+        next(
+            chunk for chunk in kb["chunks"]
+            if chunk["clause"] == clause and chunk["kind"] == "requirement"
+        )
+        for clause in wrong_clauses
+    ]
+    captured = {}
+
+    def fake_search(query, _pool, *, knowledge_ids, **_kwargs):
+        captured.update(query=query, knowledge_ids=knowledge_ids)
+        return {
+            "citations": [
+                {**chunk, "weknora_knowledge_id": "kn-synthetic", "score": 0.9 - index * 0.1}
+                for index, chunk in enumerate(wrong_chunks)
+            ],
+            "top_score": 0.9,
+            "meta": {},
+            "kb_id": "kb-synthetic",
+        }
+
+    _setup_synthetic_weknora_answer(monkeypatch, kb, fake_search)
+    result = standard_qa.answer_weknora(question, [kb])
+
+    assert target_chunk["text"] in captured["query"]
+    assert captured["knowledge_ids"] == ["kn-synthetic"]
+    assert result["found"] is False
+    assert result["citations"] == []
+
+
+def test_F7_query_hint_text_is_whitespace_normalized_bounded_and_optional():
+    full_text = "第一行\n 第二行 " * 100
+    hint = {
+        "standard_no": "Q/DEMO 001-2026",
+        "clause": "5.3",
+        "item_name": "阻燃性能",
+        "kind": "requirement",
+        "text": full_text,
+    }
+    query = standard_qa._weknora_search_query("原始问法", hint)
+    metadata_only = standard_qa._weknora_search_query("原始问法", {**hint, "text": ""})
+    expected_text = " ".join(full_text.split())[:240]
+    assert query == f"{metadata_only} {expected_text}"
+    assert standard_qa._weknora_search_query("原始问法", {**hint, "text": "  \n "}) == (
+        "原始问法 Q/DEMO 001-2026 条款 5.3 阻燃性能 技术要求"
+    )
+    assert standard_qa._weknora_search_query("原始问法", None) == "原始问法"
