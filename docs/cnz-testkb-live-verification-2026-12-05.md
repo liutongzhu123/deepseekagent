@@ -139,6 +139,7 @@ testkb CNZ 栈、持久业务栈和已有快照目前具备继续验收的基础
 - 同一工作树的仓库根目录部署/备份/恢复合同回归 **441 passed、0 failed**（10.93 秒）。
 - 同一四条合成复合块样例做 `origin/main` / head 差异核对：基线 **3/4**、head **4/4**；修复 `q14` 方法引用错配，其余三条保持匹配。此为固定合成块模拟，不替代线上 22 题复测。
 - 只读请求 `https://zhongqi.yunanht.com/p0/health` 返回 HTTP 200、`status=ok`、`version=0.8.4`、`auth=enabled`、`weknora=configured`、`store=json`、`tasks=off`；响应不含提交 SHA，不能证明当前本地 F8 提交已部署。
+- 只读核验 WeKnora 活动 release：`DEPLOYED_FROM_CODE=fb849f72797a99966fe745ac52b14a308206c26a`，app Compose `working_dir` 与 `/app/config/config.yaml` mount 均匹配 active release，image 为 `sha256:1068440b021dce5a97cdb70918627fe1047cc1ac896cee594840ff22e10c2975`；当前运行的是 PR #318 基线，尚未包含本地 F8 提交。
 - 只读回读 `yunan-101`（`101.201.74.10`）：CNZ **6/6 running**，5 个配置 healthcheck 的服务 healthy；`yunan-persist` **5/5 healthy**。Docker 根分区和 `/var/backups` 可用 **24,623,760 KiB**（约 23.5 GiB），使用率 94%。本轮未对服务器、数据库、服务或资料执行写入，也未运行冷恢复。
 - 使用 Docker 定向 inspect 重新核对隔离：CNZ 6 容器/5 卷/1 网络，`yunan-persist` 5 容器/3 卷/1 网络；共享卷 **0**、共享网络 **0**。
 - 对快照 `/var/backups/cnz-weknora/20261204T172332Z-a1e14792e897349ba6f14d25ac0f3cd48faec200.DffYG5` 重新只读验签：SHA-256 **9/9** 通过、目录权限 `0700`、校验清单权限 `0600`，无 `INCOMPLETE` 标记。该检查验证备份完整性，不代表恢复已通过。
