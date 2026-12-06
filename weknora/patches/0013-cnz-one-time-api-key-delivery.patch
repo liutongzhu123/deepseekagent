@@ -1,3 +1,12 @@
+Subject: Prevent API key list disclosure and deliver secrets only once
+
+F1: tenant list/update metadata omits plaintext API keys.
+F2: create metadata omits the key while the token field remains one-time.
+F3: historical keys cannot be copied or reloaded from the UI; page memory clears on unmount.
+F4: malformed create responses without a token fail closed.
+F5: closing the delivery dialog or copy failure clears the one-time token.
+F6: component teardown destroys the dialog and clears retained secret state.
+
 diff --git a/frontend/src/api/tenant/index.ts b/frontend/src/api/tenant/index.ts
 index ae5baf1..120362d 100644
 --- a/frontend/src/api/tenant/index.ts
@@ -12,7 +21,7 @@ index ae5baf1..120362d 100644
    knowledge_base_ids: string[] | null
    capabilities?: TenantAPIKeyCapability[]
 diff --git a/frontend/src/i18n/locales/en-US/datasource.ts b/frontend/src/i18n/locales/en-US/datasource.ts
-index 32df485..b9e5a7a 100644
+index 983542c..34d70e3 100644
 --- a/frontend/src/i18n/locales/en-US/datasource.ts
 +++ b/frontend/src/i18n/locales/en-US/datasource.ts
 @@ -818,7 +818,7 @@ export default {
@@ -21,11 +30,11 @@ index 32df485..b9e5a7a 100644
        apiKeys: 'API Keys',
 -      apiKeysDesc: 'Create separate keys per integration and restrict operation permissions plus knowledge-base access.',
 +      apiKeysDesc: 'Create separate keys per integration and restrict operation permissions plus knowledge-base access. Full keys are shown only once at creation; save them securely.',
+       cnzServerToServerNotice: 'CNZ keys are for server-to-server integration. Never put a key in a browser or mini program. Evaluation keys should only retrieve synthetic data; the P0 service key should be stored in server secrets and limited to the CNZ knowledge base.',
        createApiKey: 'Create API Key',
        createApiKeyDialogDesc: 'Choose capabilities and the knowledge-base scope this key may use.',
-       noApiKeys: 'No API keys',
 diff --git a/frontend/src/i18n/locales/zh-CN/datasource.ts b/frontend/src/i18n/locales/zh-CN/datasource.ts
-index 377afa9..840dcef 100644
+index 7f5ee75..9d54af0 100644
 --- a/frontend/src/i18n/locales/zh-CN/datasource.ts
 +++ b/frontend/src/i18n/locales/zh-CN/datasource.ts
 @@ -324,7 +324,7 @@ export default {
@@ -34,14 +43,14 @@ index 377afa9..840dcef 100644
        apiKeys: 'API Keys',
 -      apiKeysDesc: '为不同集成创建独立 Key，并限制操作权限与可访问知识库范围。',
 +      apiKeysDesc: '为不同集成创建独立 Key，并限制操作权限与可访问知识库范围。完整 Key 仅在创建时显示一次，请妥善保存。',
+       cnzServerToServerNotice: '中汽 Key 仅用于服务器间集成，请勿放入浏览器或小程序。评测 Key 只检索合成资料；P0 服务 Key 应存入服务器密钥配置，并限制在中汽知识库。',
        createApiKey: '创建 API Key',
        createApiKeyDialogDesc: '选择该 API Key 可用的能力和知识库范围。',
-       noApiKeys: '暂无 API Key',
 diff --git a/frontend/src/views/integrations/ApiIntegrationSettings.vue b/frontend/src/views/integrations/ApiIntegrationSettings.vue
-index dac3fbd..2058832 100644
+index 0181971..466dbe5 100644
 --- a/frontend/src/views/integrations/ApiIntegrationSettings.vue
 +++ b/frontend/src/views/integrations/ApiIntegrationSettings.vue
-@@ -113,7 +113,6 @@
+@@ -118,7 +118,6 @@
                    <thead>
                      <tr>
                        <th>{{ $t('integrations.api.apiKeyName') }}</th>
@@ -49,7 +58,7 @@ index dac3fbd..2058832 100644
                        <th>{{ $t('integrations.api.apiKeyAccessMode') }}</th>
                        <th>{{ $t('integrations.api.apiKeyKnowledgeScope') }}</th>
                        <th>{{ $t('integrations.api.createdAt') }}</th>
-@@ -125,9 +124,6 @@
+@@ -130,9 +129,6 @@
                        <td>
                          <span class="api-key-name">{{ key.name }}</span>
                        </td>
@@ -59,11 +68,12 @@ index dac3fbd..2058832 100644
                        <td>
                          <div class="api-key-access-cell" :title="formatApiKeyCapabilitiesTitle(key)">
                            <span
-@@ -165,14 +161,6 @@
+@@ -171,15 +167,6 @@
                            >
                              <t-icon name="edit-1" />
                            </t-button>
 -                          <t-button
+-                            v-if="!key.full_access"
 -                            shape="square"
 -                            variant="text"
 -                            :title="$t('integrations.api.copy')"
@@ -74,7 +84,7 @@ index dac3fbd..2058832 100644
                            <t-button
                              shape="square"
                              variant="text"
-@@ -701,6 +689,11 @@ import {
+@@ -709,6 +696,11 @@ import {
    type ApiKeyCapabilityGroup,
  } from '@/config/apiKeyCapabilities'
  import { normalizeAPIKeyKnowledgeBaseIDs } from './apiKeyScope'
@@ -83,10 +93,10 @@ index dac3fbd..2058832 100644
 +  oneTimeAPIKeyDeliveryCallbacks,
 +  oneTimeAPIKeyToken,
 +} from './apiKeyDelivery'
+ import { isCnzApiSettingsSurfaceEnabled, isCnzTenantAPIKeyCapabilityAllowed } from '@/config/cnzFeatureProfile'
  import { consumeApiPlaygroundSSE } from './apiPlaygroundSSE'
  import { docsUrl } from '@/utils/docsUrl'
- 
-@@ -1175,9 +1168,6 @@ async function loadAPIKeys() {
+@@ -1190,9 +1182,6 @@ async function loadAPIKeys() {
        throw new Error(resp.message || t('integrations.api.loadApiKeysFailed'))
      }
      apiKeys.value = resp.data || []
@@ -96,7 +106,7 @@ index dac3fbd..2058832 100644
    } catch (err: any) {
      MessagePlugin.error(err?.message || t('integrations.api.loadApiKeysFailed'))
    } finally {
-@@ -1465,12 +1455,14 @@ async function createScopedAPIKey() {
+@@ -1485,12 +1474,14 @@ async function createScopedAPIKey() {
        // Capabilities only matter below full access; full access already covers them all.
        capabilities: apiKeyFullAccessEnabled.value ? [] : selectedCapabilities(),
      })
@@ -113,7 +123,7 @@ index dac3fbd..2058832 100644
      await loadAPIKeys()
    } catch (err: any) {
      MessagePlugin.error(err?.message || t('integrations.api.createApiKeyFailed'))
-@@ -1480,6 +1472,35 @@ async function createScopedAPIKey() {
+@@ -1500,6 +1491,35 @@ async function createScopedAPIKey() {
  }
  
  // 打开编辑器时复制服务端配置，取消操作不会污染列表中的原始数据。
@@ -149,7 +159,7 @@ index dac3fbd..2058832 100644
  function openEditAPIKeyScope(key: TenantAPIKey) {
    editingAPIKey.value = key
    editingAPIKeyForm.name = key.name
-@@ -1563,17 +1584,6 @@ function formatKeyKnowledgeScope(ids: readonly string[] | null | undefined) {
+@@ -1588,17 +1608,6 @@ function formatKeyKnowledgeScope(ids: readonly string[] | null | undefined) {
    return names.join(', ')
  }
  
@@ -167,7 +177,7 @@ index dac3fbd..2058832 100644
  function formatDate(value?: string) {
    if (!value) return '-'
    const date = new Date(value)
-@@ -1740,7 +1750,11 @@ onMounted(async () => {
+@@ -1765,7 +1774,11 @@ onMounted(async () => {
    await loadDesktopApiPrefs()
    await load()
  })
@@ -281,7 +291,7 @@ index 0000000..c3e0c5a
 +  close?.()
 +}
 diff --git a/internal/handler/tenant.go b/internal/handler/tenant.go
-index e249d95..8232ba6 100644
+index a947c73..f2ad311 100644
 --- a/internal/handler/tenant.go
 +++ b/internal/handler/tenant.go
 @@ -165,7 +165,6 @@ type tenantAPIKeyResponse struct {
