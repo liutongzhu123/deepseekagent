@@ -8,10 +8,18 @@ Failure paths:
 F7 same main SHA: reuse only the active, verified release; do not stage or
    overwrite its source tree. Reject a preflight release mode inconsistent with
    the current active SHA before starting the frontend switch.
+F8 rollback tag collision: never overwrite a tag that points to a different
+   image; use a tag unique to the old/new release pair.
+F9 staged release after a safe failure: reuse only a complete, source-verified
+   inactive release whose main marker and protected environment file match the
+   active release.
+F10 staged release sidecars: verify the expected checksum manifest and each
+    listed sidecar before reuse and again under the deployment lock.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import re
 import subprocess
@@ -32,13 +40,38 @@ base = importlib.util.module_from_spec(_BASE_SPEC)
 _BASE_SPEC.loader.exec_module(base)
 
 UPGRADE_PREFLIGHT = r'''set -euo pipefail
-sha="$1"; source_fingerprint="$2"; root=/opt/cnz-weknora
+sha="$1"; source_fingerprint="$2"; release_manifest_sha256="$3"; root=/opt/cnz-weknora
 incoming="$root/.incoming-$sha"; release="$root/releases/$sha"
 [[ "$source_fingerprint" =~ ^[0-9a-f]{64}$ ]]
+[[ "$release_manifest_sha256" =~ ^[0-9a-f]{64}$ ]]
 active="$(readlink -f "$root/active-release")"
 case "$active" in "$root"/releases/*/source/WeKnora-0.9.1) ;; *) exit 31 ;; esac
 old_release="$(dirname "$(dirname "$active")")"
 old_sha="$(basename "$old_release")"
+fingerprint_source() {
+  python3 - "$1" <<'PY'
+import hashlib, os, stat, sys
+from pathlib import Path
+root = Path(sys.argv[1]); h = hashlib.sha256()
+for path in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()):
+    rel = path.relative_to(root).as_posix()
+    if rel == ".env" or ".git" in path.relative_to(root).parts: continue
+    mode = stat.S_IMODE(path.lstat().st_mode)
+    if path.is_symlink(): kind, payload = b"L", os.readlink(path).encode()
+    elif path.is_dir(): kind, payload = b"D", b""
+    elif path.is_file(): kind, payload = b"F", path.read_bytes()
+    else: raise SystemExit(f"unsupported source entry: {rel}")
+    h.update(kind + mode.to_bytes(4, "big") + rel.encode() + b"\0")
+    h.update(len(payload).to_bytes(8, "big")); h.update(payload)
+print(h.hexdigest())
+PY
+}
+verify_release_manifest() {
+  release_dir="$1"; expected_manifest_sha256="$2"
+  test -f "$release_dir/CNZ_RELEASE_FILES_SHA256" && test ! -L "$release_dir/CNZ_RELEASE_FILES_SHA256"
+  test "$(sha256sum "$release_dir/CNZ_RELEASE_FILES_SHA256" | awk '{print $1}')" = "$expected_manifest_sha256"
+  (cd "$release_dir" && sha256sum -c CNZ_RELEASE_FILES_SHA256 >/dev/null)
+}
 if [ -f "$old_release/DEPLOYED_FROM_CODE" ]; then
   grep -Fxq "$old_sha" "$old_release/DEPLOYED_FROM_CODE"
 else
@@ -49,6 +82,17 @@ test ! -e "$incoming" && test ! -L "$incoming"
 if [ "$old_sha" = "$sha" ]; then
   test -d "$release" && test "$release" = "$old_release"
   release_mode=refresh
+elif [ -d "$release" ] && [ ! -L "$release" ]; then
+  test -f "$release/DEPLOYED_FROM_MAIN" && test ! -L "$release/DEPLOYED_FROM_MAIN"
+  grep -Fxq "$sha" "$release/DEPLOYED_FROM_MAIN"
+  project="$release/source/WeKnora-0.9.1"
+  test -d "$project" && test ! -L "$project"
+  test -f "$project/.env" && test ! -L "$project/.env"
+  test "$(stat -c %a "$project/.env")" = 600
+  cmp -s "$project/.env" "$active/.env"
+  test "$(fingerprint_source "$project")" = "$source_fingerprint"
+  verify_release_manifest "$release" "$release_manifest_sha256"
+  release_mode=reuse
 else
   test ! -e "$release" && test ! -L "$release"
   release_mode=new
@@ -78,12 +122,15 @@ printf 'UPGRADE_PREFLIGHT_OK\nOLD_SHA=%s\nOLD_IMAGE=%s\nRELEASE_MODE=%s\n' "$old
 '''
 
 CONFIGURE_UPGRADE = r'''set -euo pipefail
-sha="$1"; root=/opt/cnz-weknora; incoming="$root/.incoming-$sha"; release="$root/releases/$sha"
+sha="$1"; release_manifest_sha256="$2"; root=/opt/cnz-weknora; incoming="$root/.incoming-$sha"; release="$root/releases/$sha"
 active="$(readlink -f "$root/active-release")"
 project="$incoming/source/WeKnora-0.9.1"
 test -f "$project/docker-compose.yml"
 test -f "$incoming/docker-compose.testkb.override.yml"
 test -f "$incoming/cnz_oidc_contract.py" && test -f "$incoming/CNZ_OIDC_CONTRACT_SHA256"
+test -f "$incoming/CNZ_RELEASE_FILES_SHA256" && test ! -L "$incoming/CNZ_RELEASE_FILES_SHA256"
+test "$(sha256sum "$incoming/CNZ_RELEASE_FILES_SHA256" | awk '{print $1}')" = "$release_manifest_sha256"
+(cd "$incoming" && sha256sum -c CNZ_RELEASE_FILES_SHA256 >/dev/null)
 (cd "$incoming" && sha256sum -c CNZ_OIDC_CONTRACT_SHA256 >/dev/null)
 grep -Fxq "$sha" "$incoming/DEPLOYED_FROM_MAIN"
 test ! -e "$release" && test ! -L "$release"
@@ -95,13 +142,13 @@ echo FRONTEND_RELEASE_READY
 '''
 
 UPGRADE = r'''set -Eeuo pipefail
-sha="$1"; old_sha="$2"; old_image="$3"; source_fingerprint="$4"; root=/opt/cnz-weknora
+sha="$1"; old_sha="$2"; old_image="$3"; source_fingerprint="$4"; release_manifest_sha256="$5"; root=/opt/cnz-weknora
 exec 9>"$root/.deploy.lock"
 flock -n 9 || { echo CNZ_DEPLOY_LOCKED; exit 40; }
 new_release="$root/releases/$sha"; old_release="$root/releases/$old_sha"
 new_project="$new_release/source/WeKnora-0.9.1"
 old_project="$old_release/source/WeKnora-0.9.1"
-rollback_tag="cnz-weknora-ui:rollback-$old_sha"
+rollback_tag="cnz-weknora-ui:rollback-$old_sha-to-$sha"
 fingerprint_source() {
   python3 - "$1" <<'PY'
 import hashlib, os, stat, sys
@@ -119,6 +166,20 @@ for path in sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix()
     h.update(len(payload).to_bytes(8, "big")); h.update(payload)
 print(h.hexdigest())
 PY
+}
+verify_release_manifest() {
+  release_dir="$1"; expected_manifest_sha256="$2"
+  test -f "$release_dir/CNZ_RELEASE_FILES_SHA256" && test ! -L "$release_dir/CNZ_RELEASE_FILES_SHA256"
+  test "$(sha256sum "$release_dir/CNZ_RELEASE_FILES_SHA256" | awk '{print $1}')" = "$expected_manifest_sha256"
+  (cd "$release_dir" && sha256sum -c CNZ_RELEASE_FILES_SHA256 >/dev/null)
+}
+verify_release_env() {
+  candidate_project="$1"; active_project="$2"
+  test -f "$candidate_project/.env" && test ! -L "$candidate_project/.env"
+  test "$(stat -c %a "$candidate_project/.env")" = 600
+  test -f "$active_project/.env" && test ! -L "$active_project/.env"
+  test "$(stat -c %a "$active_project/.env")" = 600
+  cmp -s "$candidate_project/.env" "$active_project/.env"
 }
 compose_new() { docker compose -p cnz-weknora --project-directory "$new_project" --env-file "$new_project/.env" -f "$new_project/docker-compose.yml" -f "$new_release/docker-compose.testkb.override.yml" "$@"; }
 compose_old() { docker compose -p cnz-weknora --project-directory "$old_project" --env-file "$old_project/.env" -f "$old_project/docker-compose.yml" -f "$old_release/docker-compose.testkb.override.yml" "$@"; }
@@ -160,6 +221,8 @@ rollback() {
 }
 trap rollback EXIT
 test "$(readlink -f "$root/active-release")" = "$old_project" || { echo FRONTEND_ACTIVE_POINTER_CHANGED; exit 1; }
+verify_release_manifest "$new_release" "$release_manifest_sha256"
+verify_release_env "$new_project" "$old_project"
 assert_compose true "$new_release/cnz_oidc_contract.py" compose_new
 assert_compose any "$new_release/cnz_oidc_contract.py" compose_old
 test "$(docker inspect -f '{{.Image}}' cnz-weknora-frontend)" = "$old_image"
@@ -214,12 +277,13 @@ def upgrade(target: str, upstream: Path | None = None) -> None:
             if downloaded.returncode:
                 raise RuntimeError("F2: official source download failed")
         bundle, fingerprint = base.make_bundle(sha, upstream, work)
-        checked = base.remote(target, UPGRADE_PREFLIGHT, sha, 60, fingerprint)
+        release_manifest_sha256 = hashlib.sha256(base.release_files_manifest()).hexdigest()
+        checked = base.remote(target, UPGRADE_PREFLIGHT, sha, 60, fingerprint, release_manifest_sha256)
         if checked.returncode or b"UPGRADE_PREFLIGHT_OK" not in checked.stdout:
             raise RuntimeError("F3: upgrade preflight rejected the target")
         match_sha = re.search(rb"OLD_SHA=([0-9a-f]{40})", checked.stdout)
         match_image = re.search(rb"OLD_IMAGE=(sha256:[0-9a-f]{64})", checked.stdout)
-        match_mode = re.search(rb"RELEASE_MODE=(new|refresh)", checked.stdout)
+        match_mode = re.search(rb"RELEASE_MODE=(new|reuse|refresh)", checked.stdout)
         if not match_sha or not match_image or not match_mode:
             raise RuntimeError("F3: preflight did not return the current release and image")
         old_sha, old_image = match_sha.group(1).decode(), match_image.group(1).decode()
@@ -227,7 +291,7 @@ def upgrade(target: str, upstream: Path | None = None) -> None:
         same_release = old_sha == sha
         if same_release != (release_mode == "refresh"):
             raise RuntimeError("F3: preflight release mode does not match the main SHA")
-        if not same_release:
+        if not same_release and release_mode == "new":
             incoming = f"{TARGET_ROOT}/.incoming-{sha}"
             create = f"set -euo pipefail; test ! -e {incoming!r} && test ! -L {incoming!r}; install -d -m 0755 {incoming!r}"
             if base.remote(target, create, sha, 60).returncode:
@@ -235,11 +299,15 @@ def upgrade(target: str, upstream: Path | None = None) -> None:
             if base.stream_bundle(target, sha, bundle).returncode:
                 base.cleanup_incoming(target, sha)
                 raise RuntimeError("F4: source transfer failed")
-            configured = base.remote(target, CONFIGURE_UPGRADE, sha, 60)
+            configured = base.remote(
+                target, CONFIGURE_UPGRADE, sha, 60, None, release_manifest_sha256
+            )
             if configured.returncode or b"FRONTEND_RELEASE_READY" not in configured.stdout:
                 base.cleanup_incoming(target, sha)
                 raise RuntimeError("F4: release verification or environment copy failed")
-        switched = remote_upgrade(target, sha, old_sha, old_image, fingerprint)
+        switched = remote_upgrade(
+            target, sha, old_sha, old_image, fingerprint, release_manifest_sha256
+        )
         if switched.returncode:
             match = re.search(rb"DEPLOY_FAILED_PHASE=([a-z_]+)", switched.stdout + switched.stderr)
             phase = match.group(1).decode("ascii") if match else "unknown"
@@ -250,10 +318,17 @@ def upgrade(target: str, upstream: Path | None = None) -> None:
         print(f"upgraded frontend main={sha}; previous release and rollback image retained")
 
 
-def remote_upgrade(target: str, sha: str, old_sha: str, old_image: str, fingerprint: str):
+def remote_upgrade(
+    target: str,
+    sha: str,
+    old_sha: str,
+    old_image: str,
+    fingerprint: str,
+    release_manifest_sha256: str,
+):
     args = [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", target,
-        "bash", "-s", "--", sha, old_sha, old_image, fingerprint,
+        "bash", "-s", "--", sha, old_sha, old_image, fingerprint, release_manifest_sha256,
     ]
     return subprocess.run(
         args, input=UPGRADE.encode(), capture_output=True, timeout=900, check=False
