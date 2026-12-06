@@ -294,11 +294,12 @@ diff --git a/internal/handler/tenant.go b/internal/handler/tenant.go
 index a947c73..f2ad311 100644
 --- a/internal/handler/tenant.go
 +++ b/internal/handler/tenant.go
-@@ -165,7 +165,6 @@ type tenantAPIKeyResponse struct {
+@@ -165,7 +165,7 @@ type tenantAPIKeyResponse struct {
  	ID               uint64                `json:"id"`
  	ScopeType        types.APIKeyScopeType `json:"scope_type"`
  	Name             string                `json:"name"`
 -	APIKey           string                `json:"api_key"`
++	APIKey           string                `json:"api_key,omitempty"`
  	FullAccess       bool                  `json:"full_access"`
  	KnowledgeBaseIDs types.StringArray     `json:"knowledge_base_ids"`
  	Capabilities     types.StringArray     `json:"capabilities"`
