@@ -274,11 +274,22 @@ def validate_compose(config: dict) -> None:
     ollama_mounts={(m.get("type"),m.get("source"),m.get("target")) for m in ollama.get("volumes",[])}
     if ollama_mounts!={("volume","ollama-data","/root/.ollama")}: raise ValueError("F6: Ollama must use only its dedicated model volume")
 
-def remote(target,script,sha,timeout=300,source_fingerprint_value=None):
+def remote(target,script,sha,timeout=300,source_fingerprint_value=None,release_manifest_sha256=None):
     args=["ssh","-o","BatchMode=yes","-o","ConnectTimeout=10",target,"bash","-s","--",sha]
     if source_fingerprint_value is not None: args.append(source_fingerprint_value)
+    if release_manifest_sha256 is not None: args.append(release_manifest_sha256)
     return subprocess.run(args,
                           input=script.encode(),capture_output=True,timeout=timeout,check=False)
+
+def release_files_manifest() -> bytes:
+    files = (
+        ("cnz_oidc_contract.py", ROOT / "scripts/cnz_oidc_contract.py"),
+        ("docker-compose.testkb.override.yml", ROOT / "weknora/docker-compose.testkb.override.yml"),
+    )
+    return b"".join(
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n".encode("ascii")
+        for name, path in sorted(files)
+    )
 
 def make_bundle(sha,upstream,work) -> tuple[Path, str]:
     prepared=work/"prepared"
@@ -290,6 +301,8 @@ def make_bundle(sha,upstream,work) -> tuple[Path, str]:
     oidc_contract=ROOT/"scripts/cnz_oidc_contract.py"
     oidc_hash=work/"CNZ_OIDC_CONTRACT_SHA256"
     oidc_hash.write_text(hashlib.sha256(oidc_contract.read_bytes()).hexdigest()+"  cnz_oidc_contract.py\n",encoding="ascii")
+    release_manifest=work/"CNZ_RELEASE_FILES_SHA256"
+    release_manifest.write_bytes(release_files_manifest())
     result=work/"release.tar.gz"
     def exclude_git(entry):
         return None if ".git" in Path(entry.name).parts else entry
@@ -298,6 +311,7 @@ def make_bundle(sha,upstream,work) -> tuple[Path, str]:
         tar.add(ROOT/"weknora/docker-compose.testkb.override.yml",arcname="docker-compose.testkb.override.yml")
         tar.add(oidc_contract,arcname="cnz_oidc_contract.py")
         tar.add(oidc_hash,arcname="CNZ_OIDC_CONTRACT_SHA256")
+        tar.add(release_manifest,arcname="CNZ_RELEASE_FILES_SHA256")
         tar.add(meta,arcname="DEPLOYED_FROM_MAIN")
     return result, source_fingerprint(source)
 
