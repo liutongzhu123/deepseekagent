@@ -125,3 +125,10 @@ testkb CNZ 栈、持久业务栈和已有快照目前具备继续验收的基础
 - 独立回读：活动 release 指向 `fb849f72797a99966fe745ac52b14a308206c26a`；app image 为 `sha256:1068440b021dce5a97cdb70918627fe1047cc1ac896cee594840ff22e10c2975`，frontend image 为 `sha256:562b7a8fc7b7c744f4083a179053b6fb77ffcf12c5482925d381466a24a36eac`。CNZ 6/6 容器运行，5 个配置 healthcheck 的容器均 healthy；schema=`138|f`；API `/health` 为 `{"status":"ok"}`，前端 HTTP 200；CNZ 命名卷为 5 个，部署锁已释放，`/opt` 可用 24,879,584 KiB。
 - 原 `yunan-persist` 的 5/5 容器仍 healthy。部署和验收只使用既有合成资料；没有导入真实客户数据。
 - 这只证明后端和前端 release 已部署并通过基础运行态检查，不代表完整功能验收。尚未在登录态界面实测新 API Key 的“一次显示”交互，尚未用限定合成 knowledge ID 的 API key 重跑 22 条在线检索/引用评测，也未执行隔离冷恢复；双 Web OIDC 仍关闭，等待可信 IdP 与账号映射验收。
+
+### 登录态 API 集成页检查（2026-12-06）
+
+- 在已登录的 testkb 管理员浏览器中，确认「全部设置 → API 集成」可见，页面地址为 `https://zqkb.yunanht.com/platform/settings?section=integration-api`；API 地址显示为 `https://zqkb.yunanht.com/api/v1`。
+- 页面列出 1 个 API Key：名称「中汽零部件」，授权为「检索知识库 / 写入知识库内容」，范围为「中汽零部件合成验收」，创建时间显示为 `2026/12/5 12:13:28`。Key 值在列表中不可见（显示为 `-`）。
+- 本次仅检查页面，没有创建、复制、显示、编辑或删除 API Key。页面可见性已确认；这不证明该 Key 明文仍可取回、凭据有效或已配置到评测执行器，也不证明一次性创建后展示交互已通过。
+- 当前本地执行器的 `P0_WEKNORA_BASE_URL`、`P0_WEKNORA_KB_ID`、`P0_WEKNORA_API_KEY`、`P0_WEKNORA_EVAL_KNOWLEDGE_ID` 均未设置，故本轮未发起线上检索。现有记录同时含知识库写入权限，不能作为“仅检索”评测 Key 的权限验收证据；线上评测仍须使用限定合成资料、仅 `retrieve` 权限的 Key。
