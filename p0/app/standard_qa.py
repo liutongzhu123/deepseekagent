@@ -182,8 +182,6 @@ def _confident_local_hint(question: str, pool: list[dict]) -> dict | None:
     F2: weak or tied local evidence must not narrow a semantic query.
     F3: multiple standards in scope must not be resolved by arbitrary local rank.
     F4: only a uniquely bound, valid local clause/type/item may constrain citations.
-    F7: exact chunk text is optional, whitespace-normalized, and bounded before it
-        is appended to a scoped WeKnora search; missing text is never appended.
     """
     if _clause_candidates(question):
         return None
@@ -229,31 +227,8 @@ def _confident_local_hint(question: str, pool: list[dict]) -> dict | None:
         "kind": best["kind"],
         "item_name": best["item_name"],
         "page": best["page"],
-        "text": best.get("text") if isinstance(best.get("text"), str) else "",
         "score": best_score,
     }
-
-
-def _weknora_search_query(rewritten_question: str, local_hint: dict | None) -> str:
-    """Add bounded text from a unique local citation hint to scoped retrieval."""
-    parts = [rewritten_question.strip()]
-    if local_hint is None:
-        return parts[0]
-    parts.extend(
-        (
-            str(local_hint.get("standard_no") or "").strip(),
-            "条款",
-            str(local_hint.get("clause") or "").strip(),
-            str(local_hint.get("item_name") or "").strip(),
-            "试验方法" if local_hint.get("kind") == "method" else "技术要求",
-        )
-    )
-    text = local_hint.get("text")
-    if isinstance(text, str):
-        bounded_text = re.sub(r"\s+", " ", text).strip()[:240]
-        if bounded_text:
-            parts.append(bounded_text)
-    return " ".join(part for part in parts if part)
 
 
 def _citation_matches_hint(citation: dict, hint: dict) -> bool:
@@ -656,9 +631,16 @@ def answer_weknora(
     # F4: returned citations must have an exact authorized KB ID.
     # F6: a remote chunk without an exact local standard binding is never
     #     surfaced as a citation or raw answer text, even when its KB ID is allowed.
+    # F8: clause-filtered query candidates must not constrain citation mapping;
+    #     WeKnora can return a composite chunk containing adjacent clauses.
     candidate_standard_ids = list(dict.fromkeys(
         str(chunk.get("standard_id") or "").strip() for chunk in pool
     ))
+    candidate_standard_id_set = set(candidate_standard_ids)
+    citation_chunks = [
+        chunk for chunk in all_chunks
+        if str(chunk.get("standard_id") or "").strip() in candidate_standard_id_set
+    ]
     if not candidate_standard_ids or any(not standard_id for standard_id in candidate_standard_ids):
         return _refusal(
             "检索候选缺少稳定的标准标识，已停止跨项目检索。",
@@ -773,16 +755,20 @@ def answer_weknora(
             )
     rewrite = query_rewrite.rewrite(question, cache=cache)
     local_hint = _confident_local_hint(question, pool)
-    search_query = _weknora_search_query(rewrite.query, local_hint)
+    search_query = rewrite.query
     search_top_k = max(1, top_k or DEFAULT_TOP_K)
     if local_hint is not None:
-        # Exact text from the unique local target helps hybrid search distinguish
-        # paraphrases; the scoped knowledge IDs remain unchanged.
+        # The locally verified chunk gives hybrid search discriminative terms
+        # for paraphrases, but the scoped knowledge IDs remain unchanged.
+        search_query = (
+            f"{search_query} {local_hint['standard_no']} 条款 {local_hint['clause']} "
+            f"{local_hint['item_name']} {'试验方法' if local_hint['kind'] == 'method' else '技术要求'}"
+        )
         if top_k is None:
             search_top_k = max(search_top_k, min(12, len(pool)))
     result = weknora.search(
         search_query,
-        pool,
+        citation_chunks,
         knowledge_ids=knowledge_ids,
         top_k=search_top_k,
         rerank=rerank,
