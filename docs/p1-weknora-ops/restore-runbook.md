@@ -1,6 +1,6 @@
 # 中汽 WeKnora 隔离恢复演练操作手册
 
-> 当前状态（2026-12-03）：备份器、恢复执行器和 Compose 合同已合并到 `main`；计数输出修复由 PR #282 合入（`f0bb7be318efcbe3437f061274c9428c002ce735`）。执行器从干净的本地 `main` checkout 经 SSH 运行，不需部署工具代码到 testkb。已生成并独立验证快照 `/var/backups/cnz-weknora/20261202T163547Z-6ab3b4d950324e5f2ac318b3363dd2947480ff44.CbuBj8`：SHA-256 清单全通过、目录 0700、文件 0600、86 张 public 表计数行格式有效、无 `INCOMPLETE`。备份后 CNZ API/前端均返回 HTTP 200，`yunan-persist` 5/5 healthy。冷恢复尚未执行：等待合成 KB ID、knowledge ID、查询和私密环境中的 `P0_WEKNORA_API_KEY`，并确认该全量快照不含真实客户资料；当前不代表恢复验收通过。
+> 当前状态（2026-12-07）：恢复器来自 `main`；最新快照为 `/var/backups/cnz-weknora/20261207T062603Z-fb849f72797a99966fe745ac52b14a308206c26a.bmAHfC`，清单 9/9 校验通过、无 `INCOMPLETE`、目录 0700/文件 0600。快照计数 tenants=1、KB=1、knowledge=1、resource=1、chunks=7、messages=0；唯一 1888 字节文件与仓库合成夹具 MD5 匹配（候选 1/1，未输出路径或正文）。备份后 CNZ 6 个容器运行、5 个健康检查组件 healthy，API/前端 HTTP 200，`yunan-persist` 5/5 healthy。最终版归档校验器接受安全的内部 Ollama 符号链接，整份归档展开量 3,660,664,471 字节；当时恢复所需 7,986,179,359 字节、Docker 可用 18,202,923,008 字节。冷恢复尚未执行：本地私密执行环境尚未配置 `P0_WEKNORA_API_KEY`；当前不代表整栈恢复及合成检索验收通过。
 
 ## 目的与影响范围
 

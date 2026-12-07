@@ -120,7 +120,7 @@ WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切�
 
 2026-12-04 SSH 只读复核确认：CNZ app、PostgreSQL、Redis、Ollama、docreader 均 healthy，前端容器运行；`yunan-persist` 五个容器全部 healthy。`/opt/cnz-weknora/active-release` 指向 `a1e14792e897349ba6f14d25ac0f3cd48faec200`，前端镜像 ID 为 `sha256:a7424edd6ba3f60f5b4e081bb75e33c2e0c792d95f02b5425e1218cecb33b75f`。对当前容器静态 bundle 的只读字符串检查显示，CNZ 白名单仍包含 `integrations.api`，而菜单路由使用 `integration-api`；线上旧包仍有此错误，足以解释设置项不可见。没有改动容器、配置、账号或资料，也没有读取密钥/正文。
 
-首空间初始化已部署并经数据库关系核验。备份器、隔离恢复执行器与 Compose 合同均已合并到 `main`；这些工具从干净的本地 `main` 经 SSH 操作目标机，无需把工具代码部署到 testkb。现有快照 checksum、计数和空间预检已通过；隔离冷恢复未执行。2026-12-05 继续只读回读：CNZ 六个容器运行，五个健康检查通过；`yunan-persist` 5/5 healthy；DockerRootDir 可用约 29.4 GiB。线上 WeKnora 仍为 `OIDC_AUTH_ENABLE=false`。后续工作按以下门禁推进：
+首空间初始化已部署并经数据库关系核验。备份器、隔离恢复执行器与 Compose 合同均已合并到 `main`；这些工具从干净的本地 `main` 经 SSH 操作目标机，无需把工具代码部署到 testkb。2026-12-07 快照 `/var/backups/cnz-weknora/20261207T062603Z-fb849f72797a99966fe745ac52b14a308206c26a.bmAHfC` 独立校验通过，知识计数与唯一合成夹具匹配；CNZ 六个容器运行，五个健康检查通过，API/前端 HTTP 200，`yunan-persist` 5/5 healthy。恢复器安全链接修复分支已推送，94 项专项测试和独立安全复核通过；归档尺寸/磁盘预检通过，但隔离冷恢复和在线检索仍未执行，当前本地运行环境未配置私密评测变量。线上 WeKnora 仍为 `OIDC_AUTH_ENABLE=false`，可信 IdP 尚未配置。后续工作按以下门禁推进：
 
 1. **严格检索验收**：Owner 已报告创建 API key，但当前执行环境没有 `P0_WEKNORA_API_KEY`。在私密执行环境配置仅限合成 KB 的 `retrieve` key 和 KB/knowledge ID，使用当前带 citation audit 的评测器重跑同一 22 题，检查每题 knowledge/chunk/条款/页码/类型/改写元数据；历史报告有 3/14 引用错配，不能作为最新代码验收。
 2. **隔离冷恢复**：执行前重新校验快照、DockerRootDir 容量、镜像 ID、部署锁及 CNZ / `yunan-persist` 指纹；用同一合成限定 key 在恢复副本中做精确 knowledge 检索，逐表和逐卷比较，清理后回读确认本次副本无残留。不能把 `yunan-persist` 纳入停止、挂载或清理范围。
