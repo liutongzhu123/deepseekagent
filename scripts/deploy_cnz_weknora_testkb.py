@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Initial main-only deployment of CNZ WeKnora to the isolated testkb stack.
+"""Initial main-only deployment of CNZ WeKnora to its isolated zqkb runtime.
 
 F1 fetch/main/clean-tree error: no SSH.
 F2 pinned upstream hash, manifest, or patch failure: no SSH.
@@ -369,7 +369,7 @@ def deploy(target,upstream=None):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target",required=True,help="authorized testkb SSH alias")
+    parser.add_argument("--target",required=True,help="authorized CNZ host alias for zqkb.yunanht.com (currently yunan-101)")
     parser.add_argument("--upstream-archive",type=Path)
     args=parser.parse_args()
     try: deploy(args.target,args.upstream_archive)

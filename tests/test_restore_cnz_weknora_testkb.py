@@ -26,7 +26,7 @@ def completed(stdout: str = "", returncode: int = 0, stderr: str = ""):
 @pytest.mark.parametrize(
     ("target", "backup", "kb_id", "knowledge_id", "query", "message"),
     [
-        ("other-host", BACKUP, "kb-synthetic", "kn-synthetic", "q", "authorized testkb"),
+        ("other-host", BACKUP, "kb-synthetic", "kn-synthetic", "q", "authorized CNZ host alias"),
         ("yunan-101", "/var/backups/cnz-weknora/../other", "kb-synthetic", "kn-synthetic", "q", "direct child"),
         ("yunan-101", BACKUP, "bad/id", "kn-synthetic", "q", "unsupported characters"),
         ("yunan-101", BACKUP, "kb-synthetic", "kn-synthetic", "  ", "empty or too long"),

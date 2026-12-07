@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Safely replace only the CNZ WeKnora frontend on the isolated testkb stack.
+"""Safely replace only the CNZ WeKnora frontend on the isolated zqkb runtime.
 
 The existing app, database, Redis, docreader, and named volumes are not
 recreated. The old frontend image and release are retained for rollback.
@@ -337,7 +337,7 @@ def remote_upgrade(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", required=True, help="authorized testkb SSH alias")
+    parser.add_argument("--target", required=True, help="authorized CNZ host alias for zqkb.yunanht.com (currently yunan-101)")
     parser.add_argument("--upstream-archive", type=Path)
     args = parser.parse_args()
     try:

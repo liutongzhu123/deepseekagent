@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Append an isolated Ollama runtime to the existing CNZ testkb stack.
+"""Append an isolated Ollama runtime to the existing CNZ zqkb stack.
 
 F1 wrong target, dirty/stale main, or unsafe backup path: no SSH mutation.
 F2 runtime, backup, schema, topology, health, or disk preflight fails: no upload.
@@ -309,7 +309,7 @@ def install(target: str, backup: str, upstream: Path | None = None) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", required=True, help="authorized testkb SSH alias (yunan-101 only)")
+    parser.add_argument("--target", required=True, help="authorized CNZ host alias for zqkb.yunanht.com (currently yunan-101)")
     parser.add_argument("--backup", required=True, help="verified CNZ backup directory made before install")
     parser.add_argument("--upstream-archive", type=Path)
     args = parser.parse_args()

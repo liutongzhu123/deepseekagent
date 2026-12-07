@@ -25,7 +25,7 @@ def completed(stdout: str = "", returncode: int = 0, stderr: str = ""):
 def test_target_allowlist_refuses_before_ssh(monkeypatch):
     calls = []
     monkeypatch.setattr(backup.base, "remote", lambda *args, **kwargs: calls.append(args))
-    with pytest.raises(ValueError, match="only the explicitly authorized"):
+    with pytest.raises(ValueError, match="only the authorized CNZ host alias"):
         backup.backup("some-other-host")
     assert calls == []
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a temporary, isolated CNZ restore exercise on testkb from a verified snapshot.
+"""Run a temporary, isolated CNZ restore exercise for the zqkb runtime from a verified snapshot.
 
 Failure paths:
 F1 unsupported target/path or non-main local checkout: no remote mutation.
@@ -480,7 +480,7 @@ def build_remote_script(api_key: str, request: dict, contract_source: bytes) -> 
 
 def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query: str) -> int:
     if target not in TARGETS:
-        raise ValueError("F1: only the explicitly authorized testkb alias yunan-101 is supported")
+        raise ValueError("F1: only the authorized CNZ host alias yunan-101 (zqkb.yunanht.com) is supported")
     if not BACKUP_RE.fullmatch(backup_path) or Path(backup_path).name in {".", ".."}:
         raise ValueError("F1: backup must be a direct child of /var/backups/cnz-weknora")
     if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", kb_id) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", knowledge_id):
@@ -535,7 +535,7 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", required=True, help="authorized testkb SSH alias (yunan-101 only)")
+    parser.add_argument("--target", required=True, help="authorized CNZ host alias for zqkb.yunanht.com (currently yunan-101)")
     parser.add_argument("--backup-path", required=True, help="verified CNZ snapshot direct child path")
     parser.add_argument("--kb-id", required=True, help="synthetic knowledge base ID")
     parser.add_argument("--knowledge-id", required=True, help="single synthetic knowledge ID to query")
