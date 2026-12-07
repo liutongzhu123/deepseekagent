@@ -312,9 +312,22 @@ def test_f26_backup_target_quotes_archive_path(monkeypatch):
 
     assert dep.backup_target(tag) == backup
     assert shlex.split(captured["command"]) == [
-        "tar", "czf", backup, "--exclude=cq-ai-p0/data", "-C", "/opt", "cq-ai-p0",
-        "&&", "ls", "-l", backup,
+        "umask", "077", "&&", "tar", "czf", backup, "--exclude=cq-ai-p0/data", "-C", "/opt", "cq-ai-p0",
+        "&&", "chmod", "0600", backup, "&&", "ls", "-l", backup,
     ]
+
+
+def test_f27_backup_archives_are_private(monkeypatch):
+    """F27：备份必须在成功返回前被限制为 root-only 模式 0600。"""
+    captured = {}
+    monkeypatch.setattr(dep, "ssh", lambda command, timeout=300: captured.update(command=command) or
+                        type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+
+    assert dep.backup_target("safe-tag") == "/root/backup-cq-p0-safe-tag.tgz"
+    tokens = shlex.split(captured["command"])
+    assert tokens[:2] == ["umask", "077"]
+    chmod_at = tokens.index("chmod")
+    assert tokens[chmod_at + 1:chmod_at + 3] == ["0600", "/root/backup-cq-p0-safe-tag.tgz"]
 
 
 def test_f26_rollback_quotes_backup_and_service(monkeypatch):

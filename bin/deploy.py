@@ -19,6 +19,7 @@
       （2026-11-08 真实发生：日志显示 16:10:51 重启、16:10:55 返回 200，而检查在 16:10:51 就打了 000）
   F25 SSH 主机密钥校验关闭 → 可能连接到冒充目标机的主机；保留 OpenSSH 默认校验，未知主机必须失败关闭
   F26 仓库/密钥/主机/目标路径/服务名/健康 URL 含空格或 shell 元字符 → 参数被拆分或注入；所有远端命令插值都必须安全引用
+  F27 回滚归档包含运行配置/凭据，服务器默认 umask 可能留下过宽权限 → 创建时 umask 077，并显式 chmod 0600 后才报告备份成功
 
 状态文件：/opt/dsh-agent/state/deploy.json
   {"deployed_sha": "...", "deployed_at": "...", "status": "ok|failed|unreachable", "history": [...]}
@@ -162,7 +163,8 @@ def backup_target(tag: str) -> str | None:
     path = f"/root/backup-cq-p0-{tag}.tgz"
     try:
         quoted_path = shlex.quote(path)
-        proc = ssh(f"tar czf {quoted_path} --exclude='cq-ai-p0/data' -C /opt cq-ai-p0 && ls -l {quoted_path}", 600)
+        proc = ssh(f"umask 077 && tar czf {quoted_path} --exclude='cq-ai-p0/data' -C /opt cq-ai-p0 "
+                   f"&& chmod 0600 {quoted_path} && ls -l {quoted_path}", 600)
         return path if proc.returncode == 0 else None
     except Exception:
         return None
