@@ -964,7 +964,7 @@ tasks:
 
   # ========== 基础设施：目标模式 ==========
   - id: KB_IDENTITY_STACK
-    title: 中汽专属 WeKnora v0.9.1 身份适配与 testkb 隔离部署
+    title: 中汽专属 WeKnora v0.9.1 身份适配与 CNZ/zqkb 隔离部署
     status: doing
     pr: 263
     size: L
@@ -998,6 +998,7 @@ tasks:
       2026-12-03 只读复核 testkb：活动源码仍为 `6ab3b4d950324e5f2ac318b3363dd2947480ff44`；CNZ 六容器中五个带 healthcheck 的服务 healthy，frontend 运行中，CNZ 一网络/五卷与 yunan-persist 一网络/三卷无交集，CNZ 发布端口仅绑定 `127.0.0.1`。yunan-persist 5/5 healthy，API/UI 均 HTTP 200。schema=`138|f`；仅回读计数：tenants=1、system_admins=1、knowledge_bases=1、knowledges=1、resources=1、chunks=7、messages=0；注册关闭、OIDC=false、PKCE=true、profile=`cnz-knowledge-admin`。当前唯一知识的 KB/knowledge ID、DB 文件大小与 MD5 均与仓库合成夹具相符；CNZ 文件卷唯一一个同大小候选文件也匹配同一哈希，未输出文件名、路径或正文，已确认可作为合成资料。快照目录/文件权限、SHA256SUMS、数据库关键计数通过；文件归档 4 项中唯一 1888 字节文件 MD5 与夹具一致，可作为隔离恢复演练输入。当前执行器缺少私密 WeKnora 评测变量/API key，故尚未执行真实检索/引用评测或隔离恢复。明确 keyword 模式复跑 22 条本地问答得到 9/14 库内命中、8/8 库外拒答、64.3% 引用准确率；这不是 WeKnora API 结果。根目录 tests 为 424 passed；当前分支完整 P0 回归为 1207 passed、42 skipped、5 warnings（3 个 loopback mock 在受限沙箱初次失败，放行本地回环后复跑通过）。安全修复经独立复核；文档证据已更新。本轮没有部署、改库或上传资料。合成知识检索/引用和整栈恢复一致性仍需专门验收。后续状态（2026-12-03）：PR #289 已合并到 main（merge commit `70621ed4d322427579cb3c24b9d7914f81a9bbe7`），仅 CNZ app 部署到 testkb 并完成线上回读：schema `138|false`、UI/API HTTP 200、`yunan-persist` 5/5 healthy、5 个 CNZ 数据卷保持。当前前端仍与 main 有两个文件差异；前端-only 升级待用户明确批准。严格 WeKnora 检索和隔离恢复仍待当前执行器可读取的 `P0_WEKNORA_*` 私密配置后验收。详见 `docs/cnz-testkb-deployment-2026-12-03.md`。
       2026-12-05 状态续记：PR #295（`7aa9fa20d9ea40298da099b448e616780a181088`）和前端 PR #298（`ca9fefccc15b3b07fbefbf54c164a365b606b36a`）已合并并部署；testkb app 实际挂载 #295 源码，CNZ profile 已启用，OIDC 关闭、PKCE 开启。PR #300 引用映射修复及 PR #301 citation audit 字段已合并，但公开 P0 health 仅返回 0.8.4，不能证明该线上进程的提交 SHA。当前只读复核为 CNZ 6/6 running、五个 healthcheck 均 healthy、yunan-persist 5/5 healthy，DockerRootDir 可用 30,824,664 KiB；未修改服务器。历史 WeKnora 在线报告为库内 11/14、库外拒答 8/8，因缺逐题引用审计且评测 key 当前未配置，不作为最新验收；同一 22 题本地 keyword 对照为 9/14、8/8，明确不是线上指标。恢复器尚未执行；双 Web OIDC 仍等待可信 IdP 配置及逐账号身份绑定。
       2026-12-06 发布指纹续记：PR #314/#315 已合并，main=`b9ffaa1f58708889fe78f3461aa153dc73c90f81`。从干净 main 构建的 P0 发布包为 261 个文件，SHA-256 `14d099ee6590c0caa95a26b20ce4b4720a86c0ff9002b0c1a3cd6b8080fc9c14`，清单校验通过；公开 `/p0/health` 仍为 0.8.4 且没有 `git_commit`，因此不能证明新指纹代码已部署。testkb 最近只读回读为 CNZ 6/6 running、5/5 healthcheck healthy、yunan-persist 5/5 healthy，DockerRootDir 可用 30,855,024 KiB（文件系统 93% 已用）；未执行写入、清理或部署。当前仓库无 P0 部署 workflow，仓库级 Actions secret/variable 清单为空；本机现有 SSH 身份连接 P0 被拒，禁止改走 SCP。WeKnora 在线逐题引用评测、隔离冷恢复、真实 IdP 双 Web 联登仍未完成。
+      2026-12-07 CNZ 目标复核：当前中汽入口为 `https://zqkb.yunanht.com`，授权 SSH alias 为 `yunan-101`；只读检查确认 CNZ 容器 6/6 running、配置 healthcheck 的服务 5/5 healthy、`yunan-persist` 5/5 healthy。app 配置为 `OIDC_AUTH_ENABLE=false`、`OIDC_AUTH_PKCE_ENABLED=true`、`FRONTEND_BASE_URL=https://zqkb.yunanht.com`。匿名访问 `/api/v1/auth/providers` 返回 401，仅说明该接口要求认证，不作为健康或 OIDC 状态证据。当前执行器缺少 `P0_WEKNORA_BASE_URL`、`P0_WEKNORA_KB_ID`、`P0_WEKNORA_API_KEY`、`P0_WEKNORA_EVAL_KNOWLEDGE_ID`；PR #324 仍为 297 行草稿、2 项 CI 通过，但明确要求完成 22 条 WeKnora 实时检索/引用评测后再合并。隔离恢复和可信 IdP 双 Web 联登仍未验收。历史脚本名中的 `testkb` 不代表当前部署目标。PR #329 已于 2026-12-07 合并到 main（merge commit `4d5a2f66e84ed2a256af9bf4f940ae9ba3cb1d04`）。
   - id: INFRA_BACKLOG
     title: 需求清单 + 任务台账（机器可读）
     status: done
