@@ -307,46 +307,105 @@ project_fingerprint yunan-persist 5 0
 def test_F4_F5_compose_and_archive_contract_run_before_any_resource_creation():
     script = restore.REMOTE_RESTORE
     assert script.index('python3 "$contract_source"') < script.index('create --no-build')
-    assert script.index('tarfile.open(path, "r:gz")') < script.index('create --no-build')
+    assert script.index('module.validate_archive(str(path))') < script.index('create --no-build')
+    assert script.index('phase=archive_preflight') < script.index('create --no-build')
     assert script.index('required = expanded + database + dump + 4294967296') < script.index('create --no-build')
     assert 'docker info --format' in script
     assert 'df -Pk "$docker_root"' in script
     assert 'df -Pk "$backup"' in script
     assert 'df -Pk "$temp_dir"' in script
     assert 'F5_DISK_SPACE' in script
-    assert 'member.issym() or member.islnk()' in script
+    assert '__VOLUME_VERIFIER_B64__' in script
+    assert 'module.validate_archive' in script
     assert 'network none' in script
 
 
-@pytest.mark.parametrize(("entry_kind", "expected_code"), [("traversal", 11), ("symlink", 11), ("duplicate", 12)])
-def test_F5_archive_preflight_rejects_unsafe_or_ambiguous_members(tmp_path, entry_kind, expected_code):
-    script = restore.REMOTE_RESTORE
-    marker = 'expanded_bytes="$(python3 - "$backup" <<\'PY\'\n'
-    start = script.index(marker) + len(marker)
-    end = script.index("\nPY\n)\"", start)
-    validator = script[start:end]
-    for archive_name in ("files.tar.gz", "docreader-tmp.tar.gz", "redis-volume.tar.gz", "ollama-data.tar.gz"):
-        with tarfile.open(tmp_path / archive_name, "w:gz") as archive:
-            if archive_name != "files.tar.gz":
-                continue
-            if entry_kind == "traversal":
-                member = tarfile.TarInfo("../../outside")
-                member.size = 1
-                import io
-                archive.addfile(member, io.BytesIO(b"x"))
-            elif entry_kind == "symlink":
-                member = tarfile.TarInfo("inside/link")
+def _archive_bytes(entries):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        root = tarfile.TarInfo("./")
+        root.type = tarfile.DIRTYPE
+        archive.addfile(root)
+        for kind, name, value in entries:
+            member = tarfile.TarInfo(name)
+            if kind == "file":
+                content = value
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+            elif kind == "symlink":
                 member.type = tarfile.SYMTYPE
-                member.linkname = "../../outside"
+                member.linkname = value
+                archive.addfile(member)
+            elif kind == "hardlink":
+                member.type = tarfile.LNKTYPE
+                member.linkname = value
+                archive.addfile(member)
+            elif kind == "directory":
+                member.type = tarfile.DIRTYPE
                 archive.addfile(member)
             else:
-                for _ in range(2):
-                    member = tarfile.TarInfo("inside/file")
-                    member.size = 1
-                    import io
-                    archive.addfile(member, io.BytesIO(b"x"))
-    result = subprocess.run(["python3", "-c", validator, str(tmp_path)], capture_output=True)
-    assert result.returncode == expected_code
+                member.type = tarfile.FIFOTYPE
+                archive.addfile(member)
+    return stream.getvalue()
+
+
+def test_F5_accepts_only_internal_direct_symlinks_and_counts_regular_data(tmp_path):
+    source = tmp_path / "safe.tar.gz"
+    source.write_bytes(_archive_bytes([
+        ("directory", "cache", ""),
+        ("directory", "cache/models", ""),
+        ("file", "model.bin", b"1234"),
+        ("symlink", "cache/models/current", "../../model.bin"),
+    ]))
+    assert cnz_volume_archive.validate_archive(str(source)) == 4
+
+
+@pytest.mark.parametrize("case", [
+    "member_traversal", "member_absolute", "duplicate_normalized", "absolute_link", "escaping_link",
+    "dangling_link", "link_chain", "member_under_link", "member_under_link_after_child",
+    "non_directory_ancestor", "hardlink", "special",
+])
+def test_F5_rejects_unsafe_archive_members_and_symlink_relationships(tmp_path, case):
+    if case == "member_traversal":
+        entries = [("file", "../../outside", b"x")]
+    elif case == "member_absolute":
+        entries = [("file", "/absolute/path", b"x")]
+    elif case == "duplicate_normalized":
+        entries = [("file", "same.txt", b"x"), ("file", "./same.txt", b"y")]
+    elif case == "absolute_link":
+        entries = [("file", "target", b"x"), ("symlink", "link", "/target")]
+    elif case == "escaping_link":
+        entries = [("symlink", "dir/link", "../../../outside")]
+    elif case == "dangling_link":
+        entries = [("symlink", "link", "missing")]
+    elif case == "link_chain":
+        entries = [
+            ("file", "target", b"x"),
+            ("symlink", "first", "second"),
+            ("symlink", "second", "target"),
+        ]
+    elif case == "member_under_link":
+        entries = [
+            ("file", "target", b"x"),
+            ("symlink", "link", "target"),
+            ("file", "link/child", b"y"),
+        ]
+    elif case == "member_under_link_after_child":
+        entries = [
+            ("file", "target", b"x"),
+            ("file", "link/child", b"y"),
+            ("symlink", "link", "target"),
+        ]
+    elif case == "non_directory_ancestor":
+        entries = [("file", "ancestor", b"x"), ("file", "ancestor/child", b"y")]
+    elif case == "hardlink":
+        entries = [("file", "target", b"x"), ("hardlink", "alias", "target")]
+    else:
+        entries = [("special", "pipe", "")]
+    source = tmp_path / f"{case}.tar.gz"
+    source.write_bytes(_archive_bytes(entries))
+    with pytest.raises((ValueError, tarfile.TarError)):
+        cnz_volume_archive.validate_archive(str(source))
 
 
 @pytest.mark.parametrize(("expanded", "docker_kib", "backup_kib", "temp_kib", "expected_code"), [
@@ -469,7 +528,9 @@ def test_F7_database_and_single_knowledge_retrieval_gates_are_required():
     assert 'http://app:8080/health' not in script
 
 
-def _volume_tar(members: dict[str, bytes], *, unsafe: bool = False) -> bytes:
+def _volume_tar(
+    members: dict[str, bytes], *, unsafe: bool = False, links: dict[str, str] | None = None
+) -> bytes:
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w:gz") as archive:
         root = tarfile.TarInfo("./")
@@ -479,6 +540,11 @@ def _volume_tar(members: dict[str, bytes], *, unsafe: bool = False) -> bytes:
             member = tarfile.TarInfo("../outside" if unsafe else name)
             member.size = len(content)
             archive.addfile(member, io.BytesIO(content))
+        for name, linkname in (links or {}).items():
+            member = tarfile.TarInfo(name)
+            member.type = tarfile.SYMTYPE
+            member.linkname = linkname
+            archive.addfile(member)
     return stream.getvalue()
 
 
@@ -496,6 +562,25 @@ def test_F10_volume_archive_manifest_detects_changed_missing_and_extra_files(
     source.write_bytes(_volume_tar(expected))
     actual = io.BytesIO(_volume_tar(restored))
     assert cnz_volume_archive.verify(str(source), actual) == result
+    output = capsys.readouterr()
+    assert marker in (output.out if result == 0 else output.err)
+
+
+@pytest.mark.parametrize(("actual_links", "result", "marker"), [
+    ({"links/current": "../data/file"}, 0, "CNZ_VOLUME_CONTENTS_OK"),
+    ({"links/current": "../data/other"}, 1, "changed=1"),
+    ({}, 1, "missing=1 extra=0"),
+    ({"links/current": "../data/file", "links/extra": "../data/other"}, 1, "missing=0 extra=1"),
+])
+def test_F10_volume_manifest_compares_symlink_targets_and_presence(
+    tmp_path, capsys, actual_links, result, marker
+):
+    files = {"data/file": b"one", "data/other": b"two"}
+    expected = _volume_tar(files, links={"links/current": "../data/file"})
+    actual = _volume_tar(files, links=actual_links)
+    source = tmp_path / "source-links.tar.gz"
+    source.write_bytes(expected)
+    assert cnz_volume_archive.verify(str(source), io.BytesIO(actual)) == result
     output = capsys.readouterr()
     assert marker in (output.out if result == 0 else output.err)
 
@@ -522,7 +607,6 @@ def test_F10_duplicate_volume_archive_paths_fail_closed(tmp_path, capsys):
 
 
 @pytest.mark.parametrize(("member_type", "name", "linkname"), [
-    (tarfile.SYMTYPE, "link", "target"),
     (tarfile.LNKTYPE, "hardlink", "target"),
     (tarfile.FIFOTYPE, "pipe", ""),
     (tarfile.REGTYPE, "/absolute/path", ""),
@@ -542,7 +626,7 @@ def test_F10_special_or_absolute_volume_members_fail_closed(tmp_path, capsys, me
 
 def test_F10_volume_verification_precedes_database_and_service_start():
     script = restore.REMOTE_RESTORE
-    assert "F10 restored file/Redis/Ollama volume content differs" in restore.__doc__
+    assert "F10 restored file/Redis/Ollama volume content or symlink target differs" in restore.__doc__
     assert "__VOLUME_VERIFIER_B64__" in script
     assert script.count("verify_restored_volume ") == 4
     assert script.index("verify_restored_volume app data-files") < script.index("docker start \"$restore_project-postgres\"")
