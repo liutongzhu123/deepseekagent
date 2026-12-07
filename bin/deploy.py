@@ -18,7 +18,7 @@
   F24 重启后立刻做健康检查会把"还没起来"当成"部署失败" → 必须重试等待
       （2026-11-08 真实发生：日志显示 16:10:51 重启、16:10:55 返回 200，而检查在 16:10:51 就打了 000）
   F25 SSH 主机密钥校验关闭 → 可能连接到冒充目标机的主机；保留 OpenSSH 默认校验，未知主机必须失败关闭
-  F26 仓库/密钥/目标路径含空格或 shell 元字符 → 参数被拆分或注入；所有插入 shell 的参数都必须安全引用
+  F26 仓库/密钥/主机/目标路径/服务名/健康 URL 含空格或 shell 元字符 → 参数被拆分或注入；所有远端命令插值都必须安全引用
 
 状态文件：/opt/dsh-agent/state/deploy.json
   {"deployed_sha": "...", "deployed_at": "...", "status": "ok|failed|unreachable", "history": [...]}
@@ -129,7 +129,7 @@ def clean_junk() -> None:
     其中 config/templates/._byd_odor.yaml 让配置加载抛 UnicodeDecodeError，
     177 个测试失败、部署连续回滚。
     """
-    cmd = (f"cd {TARGET_DIR} && find . -name '._*' -delete 2>/dev/null; "
+    cmd = (f"cd {shlex.quote(str(TARGET_DIR))} && find . -name '._*' -delete 2>/dev/null; "
            f"find . -name '.DS_Store' -delete 2>/dev/null; "
            f"find . -name '__pycache__' -type d -prune -exec rm -rf {{}} + 2>/dev/null; "
            f"echo cleaned")
@@ -161,7 +161,8 @@ def backup_target(tag: str) -> str | None:
     """F18：部署前必备份，返回备份路径。"""
     path = f"/root/backup-cq-p0-{tag}.tgz"
     try:
-        proc = ssh(f"tar czf {path} --exclude='cq-ai-p0/data' -C /opt cq-ai-p0 && ls -l {path}", 600)
+        quoted_path = shlex.quote(path)
+        proc = ssh(f"tar czf {quoted_path} --exclude='cq-ai-p0/data' -C /opt cq-ai-p0 && ls -l {quoted_path}", 600)
         return path if proc.returncode == 0 else None
     except Exception:
         return None
@@ -175,7 +176,7 @@ def wait_healthy(retries: int = 20, delay: int = 2) -> tuple[bool, str]:
     last = ""
     for _ in range(retries):
         try:
-            proc = ssh(f"curl -s -m 5 -o /dev/null -w '%{{http_code}}' {HEALTH}", 30)
+            proc = ssh(f"curl -s -m 5 -o /dev/null -w '%{{http_code}}' {shlex.quote(HEALTH)}", 30)
             last = (proc.stdout or "").strip()
             if last == "200":
                 return True, "200"
@@ -194,7 +195,7 @@ def tree_manifest() -> str | None:
     只算版本库跟踪的四个目录，排除 __pycache__ 与 data/venv。
     指纹不一致 = 有人手工改过，或者部署没真正落地。
     """
-    cmd = (f"cd {TARGET_DIR} && find {TREE_PATHS} -type f -not -path '*__pycache__*' "
+    cmd = (f"cd {shlex.quote(str(TARGET_DIR))} && find {TREE_PATHS} -type f -not -path '*__pycache__*' "
            f"-not -name '*.pyc' -print0 2>/dev/null | sort -z | xargs -0 sha256sum 2>/dev/null "
            f"| sha256sum | cut -c1-64")
     try:
@@ -208,12 +209,12 @@ def tree_manifest() -> str | None:
 def restart_and_check() -> tuple[bool, str]:
     """重启 + 健康检查（重试等待）+ 测试。任何一步失败都算失败（F17：跑不起来≠通过）。"""
     try:
-        if ssh(f"systemctl restart {SERVICE}", 120).returncode != 0:
+        if ssh(f"systemctl restart {shlex.quote(SERVICE)}", 120).returncode != 0:
             return False, "重启命令失败"
         healthy, code = wait_healthy()
         if not healthy:
             return False, f"健康检查返回 {code or '空'}"
-        tests = ssh(f"cd {TARGET_DIR} && .venv/bin/python -m pytest -q 2>&1 | grep -E 'passed|failed|error' | tail -1", 600)
+        tests = ssh(f"cd {shlex.quote(str(TARGET_DIR))} && .venv/bin/python -m pytest -q 2>&1 | grep -E 'passed|failed|error' | tail -1", 600)
         tail = (tests.stdout or "").strip()
         if "failed" in tail.lower() or "error" in tail.lower():
             return False, f"测试未通过：{tail[:120]}"
@@ -227,7 +228,7 @@ def restart_and_check() -> tuple[bool, str]:
 def rollback(backup: str) -> bool:
     """F18：回滚后同样要等健康检查，不能因为"还没起来"就报回滚失败。"""
     try:
-        proc = ssh(f"tar xzf {backup} -C /opt && systemctl restart {SERVICE}", 600)
+        proc = ssh(f"tar xzf {shlex.quote(backup)} -C /opt && systemctl restart {shlex.quote(SERVICE)}", 600)
         if proc.returncode != 0:
             return False
         healthy, _ = wait_healthy()

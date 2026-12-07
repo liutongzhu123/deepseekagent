@@ -23,6 +23,7 @@ def load_deploy():
 
 
 dep = load_deploy()
+CLEAN_JUNK_IMPL = dep.clean_junk
 
 
 @pytest.fixture(autouse=True)
@@ -247,6 +248,74 @@ def test_f26_payload_shell_arguments_preserve_spaces_and_metacharacters(monkeypa
     assert pipeline_args[pipeline_args.index("-i") + 1] == key
     assert pipeline_args[pipeline_args.index("-i") + 2] == target
     assert shlex.split(pipeline_args[-1]) == ["tar", "xzf", "-", "-C", target_dir, "--strip-components=1"]
+
+
+def test_f26_clean_junk_quotes_target_directory(monkeypatch):
+    target_dir = "/opt/cq-ai p0; id #"
+    captured = {}
+    monkeypatch.setattr(dep, "TARGET_DIR", target_dir)
+    monkeypatch.setattr(dep, "clean_junk", CLEAN_JUNK_IMPL)
+    monkeypatch.setattr(dep, "ssh", lambda command, timeout=300: captured.update(command=command) or
+                        type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+
+    dep.clean_junk()
+
+    assert shlex.split(captured["command"])[:3] == ["cd", target_dir, "&&"]
+
+
+def test_f26_tree_manifest_quotes_target_directory(monkeypatch):
+    target_dir = "/opt/cq-ai p0; id #"
+    captured = {}
+    monkeypatch.setattr(dep, "TARGET_DIR", target_dir)
+    monkeypatch.setattr(dep, "ssh", lambda command, timeout=300: captured.update(command=command) or
+                        type("R", (), {"returncode": 0, "stdout": "0" * 64, "stderr": ""})())
+
+    assert dep.tree_manifest() == "0" * 64
+    assert shlex.split(captured["command"])[:3] == ["cd", target_dir, "&&"]
+
+
+def test_f26_health_check_quotes_health_url(monkeypatch):
+    health = "https://health.example/p0?probe=1; id #"
+    captured = {}
+    monkeypatch.setattr(dep, "HEALTH", health)
+    monkeypatch.setattr(dep, "ssh", lambda command, timeout=300: captured.update(command=command) or
+                        type("R", (), {"returncode": 0, "stdout": "200", "stderr": ""})())
+
+    assert dep.wait_healthy(retries=1, delay=0) == (True, "200")
+    assert shlex.split(captured["command"])[-1] == health
+
+
+def test_f26_restart_quotes_service_and_working_directory(monkeypatch):
+    service = "cq-p0-api.service; id #"
+    target_dir = "/opt/cq-ai p0; id #"
+    captured = []
+    responses = iter([
+        type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})(),
+        type("R", (), {"returncode": 0, "stdout": "385 passed", "stderr": ""})(),
+    ])
+    monkeypatch.setattr(dep, "SERVICE", service)
+    monkeypatch.setattr(dep, "TARGET_DIR", target_dir)
+    monkeypatch.setattr(dep, "ssh", lambda command, timeout=300: captured.append(command) or next(responses))
+    monkeypatch.setattr(dep, "wait_healthy", lambda: (True, "200"))
+
+    assert dep.restart_and_check() == (True, "385 passed")
+    assert shlex.split(captured[0]) == ["systemctl", "restart", service]
+    assert shlex.split(captured[1])[:3] == ["cd", target_dir, "&&"]
+
+
+def test_f26_rollback_quotes_backup_and_service(monkeypatch):
+    backup = "/root/backup file; id #.tgz"
+    service = "cq-p0-api.service; id #"
+    captured = {}
+    monkeypatch.setattr(dep, "SERVICE", service)
+    monkeypatch.setattr(dep, "ssh", lambda command, timeout=300: captured.update(command=command) or
+                        type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    monkeypatch.setattr(dep, "wait_healthy", lambda: (True, "200"))
+
+    assert dep.rollback(backup) is True
+    assert shlex.split(captured["command"]) == [
+        "tar", "xzf", backup, "-C", "/opt", "&&", "systemctl", "restart", service,
+    ]
 
 
 def test_f24_health_retries_until_ready(monkeypatch):
