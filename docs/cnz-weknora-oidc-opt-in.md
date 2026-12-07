@@ -1,6 +1,6 @@
 # CNZ WeKnora OIDC opt-in contract
 
-OIDC remains disabled in the current testkb runtime. This contract only permits a future backend upgrade to carry an explicit, fully configured OIDC mode; it does not provision an IdP, bind users, enable OIDC, or perform deployment.
+OIDC remains disabled in the current CNZ runtime at `https://zqkb.yunanht.com`. This contract only permits a future backend upgrade to carry an explicit, fully configured OIDC mode; it does not provision an IdP, bind users, enable OIDC, or perform deployment.
 
 ## Gate
 
@@ -26,6 +26,6 @@ The locked WeKnora v0.9.1 handler uses `frontendBaseURLFor` when deriving the OI
 
 Never put client secrets in chat, PRs, command arguments, diagnostics, or deployment output. Configure credentials through the protected runtime environment, then run the reviewed backend upgrade path. User bindings remain explicit `(issuer, subject)` mappings; matching email addresses do not grant access.
 
-## Live testkb baseline
+## Current CNZ runtime baseline
 
-Read-only check on 2026-12-03: the public endpoint returned `enabled=false` with normal TLS certificate verification, and the loopback API returned the same state; the running app reports `OIDC_AUTH_ENABLE=false`, `OIDC_AUTH_PKCE_ENABLED=true`, and an empty `FRONTEND_BASE_URL`. The testkb Nginx TLS vhost proxies to `127.0.0.1:18082` and forwards `Host` and `X-Forwarded-Proto`. This branch's fixed callback-origin overlay has not been deployed; no IdP flow or credentials were used.
+Read-only container inspection on 2026-12-07 at SSH alias `yunan-101` confirmed `OIDC_AUTH_ENABLE=false`, `OIDC_AUTH_PKCE_ENABLED=true`, and `FRONTEND_BASE_URL=https://zqkb.yunanht.com`. The six `cnz-weknora-*` containers were running; five configured healthchecks were healthy. The `yunan-persist` stack was independently observed at 5/5 healthy. An unauthenticated request to `/api/v1/auth/providers` returned HTTP 401; this is an authentication gate, not evidence of OIDC configuration or overall service health. No IdP credentials or customer data were used. Earlier `testkb` observations in this document are historical and do not select the current deployment target.

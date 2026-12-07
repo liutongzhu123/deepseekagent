@@ -4,7 +4,9 @@
 
 ## 目的与影响范围
 
-从 testkb 上一份经验证且已确认只含系统数据与合成资料的 CNZ-only 备份创建短期隔离副本，验证数据库、文件/Redis/Ollama 卷、应用健康和指定合成知识检索，然后删除本次副本。快照包含整个 CNZ 数据库和文件卷；若无法确认快照不含真实客户资料，则不得恢复该快照。原 `cnz-weknora` 与 `yunan-persist` 服务不得停止或挂载；禁止使用真实客户资料。
+从当前中汽 CNZ 栈（入口 `https://zqkb.yunanht.com`，SSH alias `yunan-101`）的一份经验证且已确认只含系统数据与合成资料的 CNZ-only 备份创建短期隔离副本，验证数据库、文件/Redis/Ollama 卷、应用健康和指定合成知识检索，然后删除本次副本。快照包含整个 CNZ 数据库和文件卷；若无法确认快照不含真实客户资料，则不得恢复该快照。原 `cnz-weknora` 与 `yunan-persist` 服务不得停止或挂载；禁止使用真实客户资料。
+
+> 目标环境校验：历史脚本名 `backup_cnz_weknora_testkb.py` / `restore_cnz_weknora_testkb.py` 保留了旧命名；它们不是选择目标环境的依据。每次运行前都要重新确认 `yunan-101` 指向预期主机、CNZ Compose project 和容器名匹配本手册，并确认 `yunan-persist` 不在停机/恢复范围。不要把该任务切换到 `testkb` 名称所暗示的其他环境。
 
 备份命令会短暂停止 CNZ app、docreader 和 Redis 来冻结写入；PostgreSQL 保持运行。操作窗口内 CNZ 问答与资料写入可能暂不可用。`yunan-persist` 不在停机范围。恢复副本不发布 host port、使用无外部路由的 internal bridge 和独立命名的卷。该 Compose 边界不代表宿主机网络隔离：宿主机桥接地址或其非 loopback 监听端口的可达性尚未动态验证。
 
