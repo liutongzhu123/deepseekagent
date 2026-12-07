@@ -1,6 +1,8 @@
 # P1-3 WeKnora 运营与评测
 
-> 状态（2026-12-04）：发布幂等/元数据对齐、收窄后的 status/cleanup 脚本、22 条问答评测集与本地基线已完成。testkb 只读聚合为 1 个知识库、1 条知识、1 个资源和 7 个分块；2026-12-03 读取资源 ID、KB ID、大小和文件哈希与仓库合成夹具相符，确认当前资源为合成验收资料；未读取正文。服务器上的知识清理、摘要模型配置和 WeKnora 实时检索评测仍未执行；合成评测 key 尚未配置。P0 在线 key 只需 KB 限定 `retrieve + ingest`；模型目录和 KB 模型设置由 WeKnora Owner UI 管理。
+> 当前状态（2026-12-07）：中汽专属运行栈以 `https://zqkb.yunanht.com` 为入口，SSH 目标为 `yunan-101`。只读检查确认 CNZ 6/6 容器运行、5/5 配置 healthcheck 的容器 healthy，`yunan-persist` 5/5 healthy；WeKnora app 配置为 `OIDC_AUTH_ENABLE=false`、`OIDC_AUTH_PKCE_ENABLED=true`、`FRONTEND_BASE_URL=https://zqkb.yunanht.com`。未登录访问认证提供方接口返回 401，只能说明该接口要求认证，不作为服务健康或 OIDC 状态证据。当前评测执行器没有 `P0_WEKNORA_BASE_URL`、`P0_WEKNORA_KB_ID`、`P0_WEKNORA_API_KEY`、`P0_WEKNORA_EVAL_KNOWLEDGE_ID`，因此 22 条线上检索/引用评测与隔离恢复尚未完成。
+
+> 环境命名：历史段落及脚本文件名中的 `testkb` 是此前沿用的运维命名，不是当前部署目标。新的只读检查、备份、升级或恢复任务必须显式使用 `yunan-101`，并在操作前核对 `cnz-weknora-*` 容器；不得据旧文档名称切换到其他环境。2026-12-03 的知识数量与合成夹具比对仍是历史数据证据，不代表本次重新读取了知识正文。
 
 > 历史记录：2026-11-29 testkb 门禁检查曾记录 1 个管理员、0 个工作区、0 个知识库。该状态未经本轮复查，不代表当前线上状态。部署或评测前须重新只读检查实际工作区、知识库和成员权限。
 
