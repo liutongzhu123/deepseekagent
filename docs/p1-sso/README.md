@@ -38,6 +38,7 @@ IdP 侧回调地址必须与 `redirect_uri` 完全一致（含 `/p0` 前缀）�
 - state/nonce/verifier 在 HMAC 签名的 HttpOnly cookie 中，state 有效期 10 分钟；
 - PKCE（S256）+ state 防 CSRF/授权码拦截；`next` 禁止 `http(s)://`、`//` 和反斜杠；
 - ID token 签名用 IdP JWKS 验证（缓存 1 小时，未知 kid 时刷新一次）；只接受 RS256；
+- `aud` 必须是唯一的 `P0_OIDC_CLIENT_ID`；本项目没有额外可信 audience 白名单，因此任何附加 audience 都拒绝。IdP 应为 P0 注册独立 client；`azp` 若存在必须精确匹配该 client id；
 - 不自动创建账号、不信任 IdP 传来的角色；角色和 `(issuer, sub)` 绑定均由本地管理员维护；
 - 会话仍是本地签名 8 小时。退出会撤销当前 P0 会话令牌并清除 Cookie，重放被拒；不会退出其他设备，也暂不调用 IdP `end_session_endpoint`，不会撤销 WeKnora 独立会话。
 - JSON 存储使用本地认证目录中的撤销清单；数据库模式写入撤销表。真实 PostgreSQL 专项已在隔离的一次性本机集群通过；客户 IdP 联调仍待完成。

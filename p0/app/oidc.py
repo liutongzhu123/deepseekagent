@@ -285,6 +285,12 @@ def _verify_signature(header: dict, signing_input: bytes, signature: bytes, docu
     raise OidcError("ID token signature is invalid")
 
 
+# ID-token audience failure cases (must stay paired with tests in tests/test_oidc.py):
+# F1: missing, empty, or non-string/non-array `aud` -> reject before issuing a session.
+# F2: `aud` does not contain this client -> reject.
+# F3: extra audience values are untrusted because this RP has no extra-audience allowlist -> reject.
+# F4: a present `azp` that is not this client (including a non-string value) -> reject.
+# F5: accept only this client as the sole audience (string or one-item string array).
 def validate_id_token(
     cfg: OidcConfig, document: dict, token: str, nonce: str, client: httpx.Client | None = None
 ) -> dict:
@@ -301,10 +307,21 @@ def validate_id_token(
     if str(claims.get("iss", "")).rstrip("/") != cfg.issuer:
         raise OidcError("ID token issuer mismatch")
     audience = claims.get("aud")
-    audiences = [audience] if isinstance(audience, str) else list(audience or [])
+    if isinstance(audience, str):
+        audiences = [audience]
+    elif isinstance(audience, list) and all(isinstance(item, str) and item for item in audience):
+        audiences = audience
+    else:
+        raise OidcError("ID token audience is invalid")
+    if not audiences:
+        raise OidcError("ID token audience is invalid")
     if cfg.client_id not in audiences:
         raise OidcError("ID token audience mismatch")
-    if claims.get("azp") and claims["azp"] != cfg.client_id:
+    if len(audiences) != 1:
+        raise OidcError("ID token contains an untrusted additional audience")
+    if "azp" in claims and (
+        not isinstance(claims["azp"], str) or claims["azp"] != cfg.client_id
+    ):
         raise OidcError("ID token authorized party mismatch")
     if int(claims.get("exp", 0)) < now - 60:
         raise OidcError("ID token expired")

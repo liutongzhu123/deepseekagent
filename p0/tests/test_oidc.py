@@ -228,6 +228,60 @@ def test_validate_id_token_accepts_valid_token(rsa_key, jwks):
     assert claims["preferred_username"] == "alice"
 
 
+@pytest.mark.parametrize("audience", [None, 12, {}, [], [""], ["p0-client", 12]])
+def test_validate_id_token_rejects_invalid_audience_shape(rsa_key, jwks, audience):
+    cfg = oidc.OidcConfig("https://idp.example", "p0-client", "", "openid", "https://p0/cb")
+    token = _token(rsa_key, _claims(aud=audience))
+    with pytest.raises(oidc.OidcError, match="audience"):
+        oidc.validate_id_token(cfg, _document(), token, "nonce-1", client=_jwks_client(jwks))
+
+
+def test_validate_id_token_rejects_audience_without_this_client(rsa_key, jwks):
+    cfg = oidc.OidcConfig("https://idp.example", "p0-client", "", "openid", "https://p0/cb")
+    token = _token(rsa_key, _claims(aud="other-client"))
+    with pytest.raises(oidc.OidcError, match="audience mismatch"):
+        oidc.validate_id_token(cfg, _document(), token, "nonce-1", client=_jwks_client(jwks))
+
+
+def test_validate_id_token_rejects_missing_audience_claim(rsa_key, jwks):
+    cfg = oidc.OidcConfig("https://idp.example", "p0-client", "", "openid", "https://p0/cb")
+    claims = _claims()
+    del claims["aud"]
+    token = _token(rsa_key, claims)
+    with pytest.raises(oidc.OidcError, match="audience"):
+        oidc.validate_id_token(cfg, _document(), token, "nonce-1", client=_jwks_client(jwks))
+
+
+@pytest.mark.parametrize("claims", [
+    {"aud": ["p0-client", "untrusted-client"]},
+    {"aud": ["p0-client", "untrusted-client"], "azp": "p0-client"},
+])
+def test_validate_id_token_rejects_untrusted_additional_audience(rsa_key, jwks, claims):
+    cfg = oidc.OidcConfig("https://idp.example", "p0-client", "", "openid", "https://p0/cb")
+    token = _token(rsa_key, _claims(**claims))
+    with pytest.raises(oidc.OidcError, match="untrusted additional audience"):
+        oidc.validate_id_token(cfg, _document(), token, "nonce-1", client=_jwks_client(jwks))
+
+
+@pytest.mark.parametrize("authorized_party", [None, "", "other-client", 12])
+def test_validate_id_token_rejects_invalid_authorized_party(rsa_key, jwks, authorized_party):
+    cfg = oidc.OidcConfig("https://idp.example", "p0-client", "", "openid", "https://p0/cb")
+    token = _token(rsa_key, _claims(azp=authorized_party))
+    with pytest.raises(oidc.OidcError, match="authorized party"):
+        oidc.validate_id_token(cfg, _document(), token, "nonce-1", client=_jwks_client(jwks))
+
+
+@pytest.mark.parametrize("aud_claim", [
+    {"aud": ["p0-client"]},
+    {"aud": ["p0-client"], "azp": "p0-client"},
+])
+def test_validate_id_token_accepts_single_item_audience_array(rsa_key, jwks, aud_claim):
+    cfg = oidc.OidcConfig("https://idp.example", "p0-client", "", "openid", "https://p0/cb")
+    token = _token(rsa_key, _claims(**aud_claim))
+    claims = oidc.validate_id_token(cfg, _document(), token, "nonce-1", client=_jwks_client(jwks))
+    assert claims["aud"] == ["p0-client"]
+
+
 @pytest.mark.parametrize(
     "mutator",
     [
