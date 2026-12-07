@@ -14,6 +14,8 @@ F9 yunan-persist identity or health drift: stop the run and report protection fa
 F10 restored file/Redis/Ollama volume content differs from its snapshot: do not start services.
 F11 Docker data-root discovery fails, or an inspected filesystem has insufficient free space: do not create restore resources.
 F12 missing, conflicting, symlinked, or mismatched deployment-source markers: do not restore from an unproven release.
+F13 an archive symlink is accepted only when relative, internal, target-present,
+    non-chained, and no archive member descends through the link path.
 
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
@@ -251,29 +253,12 @@ cnz_before="$(project_fingerprint cnz-weknora 6 5)"
 test "$(docker ps --filter "label=cnz.restore.project=$restore_project" -q | wc -l)" -eq 0
 test "$(docker volume ls --filter "label=cnz.restore.project=$restore_project" -q | wc -l)" -eq 0
 test "$(docker network ls --filter "label=cnz.restore.project=$restore_project" -q | wc -l)" -eq 0
+volume_verifier="$temp_dir/cnz_volume_archive.py"
+printf '%s' '__VOLUME_VERIFIER_B64__' | base64 -d > "$volume_verifier"
+chmod 0600 "$volume_verifier"
 phase=archive_preflight
-expanded_bytes="$(python3 - "$backup" <<'PY'
-import pathlib, sys, tarfile
-root=pathlib.Path(sys.argv[1]); total=0
-for name in ("files.tar.gz", "docreader-tmp.tar.gz", "redis-volume.tar.gz", "ollama-data.tar.gz"):
-    path=root/name
-    if not path.exists():
-        if name == "ollama-data.tar.gz": continue
-        raise SystemExit(10)
-    with tarfile.open(path, "r:gz") as archive:
-        seen=set()
-        for member in archive:
-            item=pathlib.PurePosixPath(member.name)
-            parts=[p for p in item.parts if p not in ("", ".")]
-            if item.is_absolute() or ".." in parts or member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
-                raise SystemExit(11)
-            normalized="/".join(parts)
-            if normalized in seen: raise SystemExit(12)
-            seen.add(normalized)
-            total += member.size
-print(total)
-PY
-)"
+expanded_bytes="$(python3 "$volume_verifier" --validate-all "$backup")" || { echo F5_ARCHIVE_INVALID; exit 51; }
+[[ "$expanded_bytes" =~ ^[0-9]+$ ]] || { echo F5_ARCHIVE_INVALID; exit 51; }
 dump_bytes="$(stat -c %s "$backup/database.dump")"
 database_size_bytes="$(awk -F= '$1=="database_size_bytes" {print $2}' "$backup/METADATA.txt")"
 [[ "$database_size_bytes" =~ ^[0-9]+$ ]]
@@ -310,8 +295,6 @@ contract_source="$(mktemp "$temp_dir/contract.XXXXXX")"
 printf '%s' '__CONTRACT_SOURCE_B64__' | base64 -d > "$contract_source"
 chmod 0600 "$contract_source"
 volume_verifier="$temp_dir/cnz_volume_archive.py"
-printf '%s' '__VOLUME_VERIFIER_B64__' | base64 -d > "$volume_verifier"
-chmod 0600 "$volume_verifier"
 printf '%s' '__API_KEY_B64__' | base64 -d > "$temp_dir/api-key"
 printf '%s' '__RETRIEVAL_REQUEST_B64__' | base64 -d > "$temp_dir/retrieval-request.json"
 chmod 0600 "$temp_dir/api-key" "$temp_dir/retrieval-request.json"
