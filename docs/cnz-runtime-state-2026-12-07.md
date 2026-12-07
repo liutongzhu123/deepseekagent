@@ -8,8 +8,9 @@
 
 - `https://zqkb.yunanht.com/` 返回 **HTTP 200**，TLS 校验结果为 **0**。
 - CNZ Compose 项目名为 `cnz-weknora`，共 **6/6 容器运行**：app、Ollama、Redis、PostgreSQL、docreader 均报告 healthy，frontend 正常运行但未配置 Docker healthcheck。
-- `yunan-persist` 共 **5/5 容器运行**：app、docreader、PostgreSQL、Redis 均报告 healthy，frontend 正常运行但未配置 Docker healthcheck。
-- CNZ app 当前由目录 `/opt/cnz-weknora/releases/fb849f72797a99966fe745ac52b14a308206c26a/...` 的 Compose 配置启动，项目标签为 `cnz-weknora`。配置文件名仍包含历史名称 `docker-compose.testkb.override.yml`；该文件名不代表当前对外目标应称为 testkb，面向项目的环境名是 **zqkb / CNZ WeKnora**。
+- `yunan-persist` 共 **5/5 容器运行且 5/5 报告 healthy**：frontend、app、docreader、PostgreSQL、Redis。
+- `active-release` 当前解析到 `/opt/cnz-weknora/releases/fb849f72797a99966fe745ac52b14a308206c26a/source/WeKnora-0.9.1`；该 release 的 `DEPLOYED_FROM_CODE` 标记为 `fb849f72797a99966fe745ac52b14a308206c26a`，没有 `DEPLOYED_FROM_MAIN` 标记。frontend 与 app 容器的 Compose metadata 均指向该 release 目录，项目标签为 `cnz-weknora`。
+- Compose 文件名仍包含历史名称 `docker-compose.testkb.override.yml`；该文件名不代表当前对外目标应称为 testkb，面向项目的环境名是 **zqkb / CNZ WeKnora**。
 
 ## 隔离边界
 
