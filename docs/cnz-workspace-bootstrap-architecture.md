@@ -1,7 +1,7 @@
 # 中汽 WeKnora 首工作空间引导架构
 
-日期：2026-11-30（北京时间），运行态复核更新于 2026-12-05。
-状态：首空间与管理员 Owner 已就绪；CNZ 服务端功能档及 API key 策略代码已部署，前端设置版本已更新。最新严格 WeKnora 检索评测、整栈隔离冷恢复和真实 IdP 双 Web 联调仍未完成。
+日期：2026-11-30（北京时间），运行态复核更新于 2026-12-07。
+状态：首空间与管理员 Owner 已就绪；CNZ 服务端功能档及 API key 策略代码已部署，前端设置版本已更新。CNZ 知识库入口为 `https://zqkb.yunanht.com`，P0 业务端为 `https://zhongqi.yunanht.com`；脚本和 Compose 文件中的 `testkb` 是历史命名，不代表当前入口应使用 testkb 域名。最新严格 WeKnora 检索评测、整栈隔离冷恢复和真实 IdP 双 Web 联调仍未完成。
 
 ## 结论
 
@@ -126,3 +126,15 @@ WeKnora 上游“API 集成”整页超出中汽需求：包含主体模式切�
 2. **隔离冷恢复**：执行前重新校验快照、DockerRootDir 容量、镜像 ID、部署锁及 CNZ / `yunan-persist` 指纹；用同一合成限定 key 在恢复副本中做精确 knowledge 检索，逐表和逐卷比较，清理后回读确认本次副本无残留。不能把 `yunan-persist` 纳入停止、挂载或清理范围。
 3. **双 Web 身份**：可信 IdP issuer、client、回调和账号 `(issuer, subject)` 显式绑定尚未配置；在取得这些信息前保持 OIDC 关闭。配置后验证四角色授权、管理员跳转、未绑定账号拒绝，以及 P0/WeKnora 两端的登录与登出边界。
 4. **交付收尾**：以实际 PR、testkb 运行态、评测报告和恢复器终态更新交付文档；明确标注已实现、本地已验证、线上已验证及外部待提供事项。
+
+## 2026-12-07 运行态与交付门禁复核
+
+本节只记录本日实际读取到的状态，不把健康探测当作功能验收：
+
+- **发布来源**：经 SSH alias `yunan-101` 读取，`/opt/cnz-weknora/active-release` 指向 release `a72ad65f3443de0d6ee01793d10f47692fbc2fbe` 下的 `WeKnora-0.9.1`；release 根目录的 `DEPLOYED_FROM_MAIN` 与该提交一致。WeKnora 容器没有可读的 OCI revision 标签；P0 `/p0/health` 返回版本 `0.8.4`，但 `git_commit` 为空，所以这两个信号不能证明 P0 生产代码包含特定 PR。
+- **服务隔离**：CNZ 六个容器均处于运行状态，其中五个报告 healthy，前端容器运行但没有 healthcheck 状态；`yunan-persist` 五个容器均 healthy。本次没有停止、重建、挂载或清理 `yunan-persist`。
+- **备份**：最新只读复核快照为 `20261207T085627Z-fb849f72797a99966fe745ac52b14a308206c26a.4M5O6O`。`SHA256SUMS` 的 9 项全部通过，目录权限 `0700`，文件权限异常数为 0。这证明快照文件与其清单一致，不等于已完成恢复演练。
+- **登录与在线评测**：Chrome 中 zqkb 当前停在 `/login`，所以管理员 UI 操作及待补建的 ID 12 尚未验收。本机在线评测执行环境中的 `P0_WEKNORA_BASE_URL`、`P0_WEKNORA_API_KEY`、`P0_WEKNORA_KB_ID`、`P0_WEKNORA_KNOWLEDGE_ID` 四项均未设置；这只说明当前环境无法执行 22 题在线评测，不说明服务器或密码管理器里不存在密钥。不得将真实资料用于替代合成题集。
+- **恢复代码发布**：安全内部符号链接恢复修复当前保存在本地提交 `e69a81211dc55b5577ff9b82fb11858d1607c7eb`，基于本节所列的 main 提交，4 个文件净增 282 行，94 条恢复专项测试通过；尚未推送、创建 PR 或部署。复核时 `gh auth status` 报令牌无效，HTTPS 代理 `127.0.0.1:7897` 无监听进程，因此远端发布状态仍未完成。
+
+**本次复核结论**：备份完整性、CNZ 与 `yunan-persist` 当前运行状态有直接证据；在线检索质量、恢复端到端行为、管理员 ID 12、P0 生产提交 SHA 和双 Web 身份认证仍需单独验收。不能用运行健康或备份 checksum 替代这些验收。
