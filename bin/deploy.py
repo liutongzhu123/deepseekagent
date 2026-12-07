@@ -17,6 +17,8 @@
       不一致就记 drift 并强制重部署（**不再相信"上次部署成功"**）。
   F24 重启后立刻做健康检查会把"还没起来"当成"部署失败" → 必须重试等待
       （2026-11-08 真实发生：日志显示 16:10:51 重启、16:10:55 返回 200，而检查在 16:10:51 就打了 000）
+  F25 SSH 主机密钥校验关闭 → 可能连接到冒充目标机的主机；保留 OpenSSH 默认校验，未知主机必须失败关闭
+  F26 仓库/密钥/目标路径含空格或 shell 元字符 → 参数被拆分或注入；所有插入 shell 的参数都必须安全引用
 
 状态文件：/opt/dsh-agent/state/deploy.json
   {"deployed_sha": "...", "deployed_at": "...", "status": "ok|failed|unreachable", "history": [...]}
@@ -32,6 +34,7 @@ import argparse
 import fcntl
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -85,8 +88,10 @@ def sh(args: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
 
 
 def ssh(command: str, timeout: int = 300) -> subprocess.CompletedProcess:
-    return sh(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
-               "-o", "ConnectTimeout=10", "-i", KEY, TARGET_HOST, command], timeout=timeout)
+    # F25：强制 OpenSSH 主机密钥校验；未知/变更的目标主机必须失败关闭。
+    return sh(["ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+               "-o", "ConnectTimeout=10",
+               "-i", KEY, TARGET_HOST, command], timeout=timeout)
 
 
 def target_reachable() -> bool:
@@ -141,9 +146,12 @@ def deploy_payload(sha: str) -> bool:
     那样会部署错的代码。data/ 是运行时目录、不在版本库里，因此不会被覆盖。
     """
     try:
-        cmd = (f"git -C {REPO} archive --format=tar.gz {sha} p0 | "
-               f"ssh -o BatchMode=yes -o StrictHostKeyChecking=no -i {KEY} {TARGET_HOST} "
-               f"'tar xzf - -C {TARGET_DIR} --strip-components=1'")
+        # F25: require OpenSSH's known_hosts verification. F26: quote every value
+        # interpolated into this shell pipeline; deployment paths can contain spaces.
+        remote_command = f"tar xzf - -C {shlex.quote(str(TARGET_DIR))} --strip-components=1"
+        cmd = (f"git -C {shlex.quote(str(REPO))} archive --format=tar.gz {shlex.quote(sha)} p0 | "
+               f"ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -i {shlex.quote(KEY)} "
+               f"{shlex.quote(TARGET_HOST)} {shlex.quote(remote_command)}")
         return sh(["bash", "-c", cmd], 600).returncode == 0
     except Exception:
         return False

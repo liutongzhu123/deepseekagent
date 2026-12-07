@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import importlib.util
+import shlex
 from pathlib import Path
 
 import pytest
@@ -200,6 +201,52 @@ def test_f23_payload_uses_target_sha(monkeypatch):
     assert "git -C" in captured["cmd"] and "archive" in captured["cmd"]
     assert "deadbeef" in captured["cmd"]
     assert "strip-components=1" in captured["cmd"]
+
+
+# ---------- F25/F26：SSH 主机身份校验与 shell 参数引用 ----------
+
+def test_f25_ssh_keeps_host_key_verification_enabled(monkeypatch):
+    """F25：单条 SSH 与部署管道均不得关闭主机密钥校验。"""
+    captured = {}
+    monkeypatch.setattr(dep, "sh", lambda args, timeout=300: captured.update(args=args) or
+                        type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    dep.ssh("echo ok")
+    assert "StrictHostKeyChecking=no" not in captured["args"]
+    assert "StrictHostKeyChecking=yes" in captured["args"]
+    assert "BatchMode=yes" in captured["args"]
+
+    pipeline = {}
+    monkeypatch.setattr(dep, "sh", lambda args, timeout=300: pipeline.update(args=args) or
+                        type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+    assert dep.deploy_payload("deadbeef") is True
+    assert "StrictHostKeyChecking=no" not in pipeline["args"][-1]
+    assert "StrictHostKeyChecking=yes" in pipeline["args"][-1]
+
+
+def test_f26_payload_shell_arguments_preserve_spaces_and_metacharacters(monkeypatch, tmp_path):
+    """F26：解析 shell 命令后，含空格/元字符的配置必须仍是单一参数。"""
+    repo = tmp_path / "repo ; echo injected"
+    key = str(tmp_path / "private key ; echo injected.pem")
+    target = "root@host name"
+    target_dir = "/opt/cq-ai p0; echo injected"
+    monkeypatch.setattr(dep, "REPO", repo)
+    monkeypatch.setattr(dep, "KEY", key)
+    monkeypatch.setattr(dep, "TARGET_HOST", target)
+    monkeypatch.setattr(dep, "TARGET_DIR", target_dir)
+    captured = {}
+
+    def fake_sh(args, timeout=300):
+        captured["args"] = args
+        return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(dep, "sh", fake_sh)
+    assert dep.deploy_payload("deadbeef") is True
+    assert captured["args"][:2] == ["bash", "-c"]
+    pipeline_args = shlex.split(captured["args"][2])
+    assert pipeline_args[:5] == ["git", "-C", str(repo), "archive", "--format=tar.gz"]
+    assert pipeline_args[pipeline_args.index("-i") + 1] == key
+    assert pipeline_args[pipeline_args.index("-i") + 2] == target
+    assert shlex.split(pipeline_args[-1]) == ["tar", "xzf", "-", "-C", target_dir, "--strip-components=1"]
 
 
 def test_f24_health_retries_until_ready(monkeypatch):
