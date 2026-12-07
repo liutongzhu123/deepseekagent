@@ -13,7 +13,7 @@ from app import standard_qa, standard_store, weknora
 # hidden projects; F4 citations without an exact allowed ID are discarded; F5
 # scoped rerank and title-only publication reuse fail closed; F6 an authorized
 # remote chunk that cannot map to a local standard must not expose raw content;
-# F8 composite remote chunks map every uniquely bound exact local paragraph, while
+# F8 maps exact composite paragraphs, F9 rejects near-tie fuzzy citations, and
 # clause-filtered requests never narrow the local mapping corpus.
 
 
@@ -224,6 +224,15 @@ def test_weknora_search_maps_citations(monkeypatch):
     assert citation["page"] == 2
     assert citation["standard_no"] == "Q/TEST 123-2024"
     assert citation["quote"] == "外观应无缺陷。"
+
+
+def test_F9_near_tie_without_exact_text_stays_unmapped():
+    chunks = [{"text": text} for text in (
+        "外观应无裂纹、气泡、划痕等缺陷。", "外观应无裂纹、气泡、变形等缺陷。"
+    )]
+    remote = "外观不得存在裂纹、气泡、划痕、变形等缺陷。"
+    assert weknora._exact_local_matches(remote, chunks) == ([], True)
+    assert weknora.match_local_chunk(remote, chunks) is None
 
 
 def test_weknora_search_splits_composite_remote_chunk_into_exact_local_citations(monkeypatch):
