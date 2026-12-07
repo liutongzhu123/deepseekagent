@@ -6,12 +6,14 @@ F1 unsupported target/path or non-main local checkout: no remote mutation.
 F2 lock, live-stack, or yunan-persist preflight failure: create no restore resources.
 F3 missing/incomplete/invalid snapshot or archive: do not import data.
 F4 rendered Compose contract failure: create no containers, volumes, or network.
-F5 unsafe archive member or insufficient disk: do not start the restore stack.
+F5.1 absolute/escaping member paths, duplicate normalized paths, non-directory path ancestors, hard links, or special files: do not create restore resources.
+F5.2 symlink is absolute, escapes the archive root, is dangling, targets another symlink, or has archive members nested beneath it: reject before resource creation.
+F5.3 disk-space discovery fails or any inspected filesystem lacks the required margin: do not create restore resources.
 F6 post-create image ID mismatch: do not start services; remove only tagged resources.
 F7 import/count/health/synthetic-query failure: remove only tagged resources.
 F8 cleanup failure: return failure and report only resources with this run's label.
 F9 yunan-persist identity or health drift: stop the run and report protection failure.
-F10 restored file/Redis/Ollama volume content differs from its snapshot: do not start services.
+F10 restored file/Redis/Ollama volume content or symlink target differs from its snapshot: do not start services.
 F11 Docker data-root discovery fails, or an inspected filesystem has insufficient free space: do not create restore resources.
 F12 missing, conflicting, symlinked, or mismatched deployment-source markers: do not restore from an unproven release.
 
@@ -251,26 +253,22 @@ cnz_before="$(project_fingerprint cnz-weknora 6 5)"
 test "$(docker ps --filter "label=cnz.restore.project=$restore_project" -q | wc -l)" -eq 0
 test "$(docker volume ls --filter "label=cnz.restore.project=$restore_project" -q | wc -l)" -eq 0
 test "$(docker network ls --filter "label=cnz.restore.project=$restore_project" -q | wc -l)" -eq 0
+volume_verifier="$temp_dir/cnz_volume_archive.py"
+printf '%s' '__VOLUME_VERIFIER_B64__' | base64 -d > "$volume_verifier"
+chmod 0600 "$volume_verifier"
 phase=archive_preflight
-expanded_bytes="$(python3 - "$backup" <<'PY'
-import pathlib, sys, tarfile
-root=pathlib.Path(sys.argv[1]); total=0
+expanded_bytes="$(python3 - "$volume_verifier" "$backup" <<'PY'
+import importlib.util, pathlib, sys
+module_path=pathlib.Path(sys.argv[1])
+spec=importlib.util.spec_from_file_location("cnz_volume_archive", module_path)
+module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+root=pathlib.Path(sys.argv[2]); total=0
 for name in ("files.tar.gz", "docreader-tmp.tar.gz", "redis-volume.tar.gz", "ollama-data.tar.gz"):
     path=root/name
     if not path.exists():
         if name == "ollama-data.tar.gz": continue
         raise SystemExit(10)
-    with tarfile.open(path, "r:gz") as archive:
-        seen=set()
-        for member in archive:
-            item=pathlib.PurePosixPath(member.name)
-            parts=[p for p in item.parts if p not in ("", ".")]
-            if item.is_absolute() or ".." in parts or member.issym() or member.islnk() or not (member.isfile() or member.isdir()):
-                raise SystemExit(11)
-            normalized="/".join(parts)
-            if normalized in seen: raise SystemExit(12)
-            seen.add(normalized)
-            total += member.size
+    total += module.validate_archive(str(path))
 print(total)
 PY
 )"
@@ -309,9 +307,6 @@ YAML
 contract_source="$(mktemp "$temp_dir/contract.XXXXXX")"
 printf '%s' '__CONTRACT_SOURCE_B64__' | base64 -d > "$contract_source"
 chmod 0600 "$contract_source"
-volume_verifier="$temp_dir/cnz_volume_archive.py"
-printf '%s' '__VOLUME_VERIFIER_B64__' | base64 -d > "$volume_verifier"
-chmod 0600 "$volume_verifier"
 printf '%s' '__API_KEY_B64__' | base64 -d > "$temp_dir/api-key"
 printf '%s' '__RETRIEVAL_REQUEST_B64__' | base64 -d > "$temp_dir/retrieval-request.json"
 chmod 0600 "$temp_dir/api-key" "$temp_dir/retrieval-request.json"
