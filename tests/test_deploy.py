@@ -303,6 +303,20 @@ def test_f26_restart_quotes_service_and_working_directory(monkeypatch):
     assert shlex.split(captured[1])[:3] == ["cd", target_dir, "&&"]
 
 
+def test_f26_backup_target_quotes_archive_path(monkeypatch):
+    tag = "x; id #"
+    backup = f"/root/backup-cq-p0-{tag}.tgz"
+    captured = {}
+    monkeypatch.setattr(dep, "ssh", lambda command, timeout=300: captured.update(command=command) or
+                        type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})())
+
+    assert dep.backup_target(tag) == backup
+    assert shlex.split(captured["command"]) == [
+        "tar", "czf", backup, "--exclude=cq-ai-p0/data", "-C", "/opt", "cq-ai-p0",
+        "&&", "ls", "-l", backup,
+    ]
+
+
 def test_f26_rollback_quotes_backup_and_service(monkeypatch):
     backup = "/root/backup file; id #.tgz"
     service = "cq-p0-api.service; id #"
