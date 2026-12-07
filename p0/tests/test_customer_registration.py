@@ -279,7 +279,8 @@ def test_registration_review_holds_config_file_lock_through_decision(monkeypatch
 
     def pause_during_review(region, snapshot=None):
         in_review.set()
-        assert release_review.wait(timeout=10)
+        # Keep the config lock held while a spawned worker imports the app.
+        assert release_review.wait(timeout=45)
         return original_assignment_preview(region, snapshot)
 
     monkeypatch.setattr(main, "_registration_assignment_preview", pause_during_review)
@@ -304,7 +305,9 @@ def test_registration_review_holds_config_file_lock_through_decision(monkeypatch
                 args=(writer_started, writer_blocked, writer_finished, str(config_path), config_after),
             )
             writer.start()
-            assert writer_started.wait(timeout=5)
+            # macOS spawn must import the test and app modules in a fresh
+            # interpreter before the worker can signal readiness.
+            assert writer_started.wait(timeout=30)
             assert writer_blocked.wait(timeout=5), "配置写进程未观察到审核持有的文件锁"
             assert not writer_finished.is_set(), "配置写进程不应在登记审核提交前写入"
             # The route is deliberately paused inside the config lock. Release
