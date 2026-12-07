@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a verified, CNZ-only WeKnora recovery snapshot on testkb.
+"""Create a verified, CNZ-only WeKnora recovery snapshot from the zqkb runtime.
 
 Failure paths:
 F1 unsupported SSH target: refuse before connecting.
@@ -316,7 +316,7 @@ stage=restart
 
 def backup(target: str) -> str:
     if target not in TARGETS:
-        raise ValueError("F1: only the explicitly authorized testkb alias yunan-101 is supported")
+        raise ValueError("F1: only the authorized CNZ host alias yunan-101 (zqkb.yunanht.com) is supported")
     result = base.remote(target, REMOTE_BACKUP, "cnz-backup", 1800)
     output = (result.stdout + result.stderr).decode("utf-8", "replace")
     if result.returncode != 0 or "CNZ_BACKUP_OK=" not in output:
@@ -333,7 +333,7 @@ def backup(target: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", required=True, help="authorized testkb SSH alias (yunan-101 only)")
+    parser.add_argument("--target", required=True, help="authorized CNZ host alias for zqkb.yunanht.com (currently yunan-101)")
     args = parser.parse_args()
     try:
         path = backup(args.target)
