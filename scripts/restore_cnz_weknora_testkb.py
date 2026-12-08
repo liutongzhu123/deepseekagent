@@ -16,6 +16,7 @@ F9 yunan-persist identity or health drift: stop the run and report protection fa
 F10 restored file/Redis/Ollama volume content or symlink target differs from its snapshot: do not start services.
 F11 Docker data-root discovery fails, or an inspected filesystem has insufficient free space: do not create restore resources.
 F12 missing, conflicting, symlinked, or mismatched deployment-source markers: do not restore from an unproven release.
+F13 generated temporary project names must use lowercase Compose-safe UTC timestamps; reject an invalid generated name before creating restore resources.
 
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
@@ -259,7 +260,14 @@ for container in cnz-weknora-app cnz-weknora-frontend cnz-weknora-docreader cnz-
   test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$container")" = cnz-weknora
   test "$(docker inspect -f '{{.State.Running}}' "$container")" = true
 done
-restore_project="cnz-restore-$(date -u +%Y%m%dT%H%M%SZ)-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+new_restore_project_name() {
+  local timestamp suffix
+  timestamp="$(date -u +%Y%m%dt%H%M%sz)"
+  suffix="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  [[ "$timestamp" =~ ^[0-9]{8}t[0-9]{6}z$ && "$suffix" =~ ^[0-9a-f]{8}$ ]] || { echo F13_PROJECT_NAME; return 1; }
+  printf 'cnz-restore-%s-%s\n' "$timestamp" "$suffix"
+}
+restore_project="$(new_restore_project_name)"
 temp_dir="$(mktemp -d /var/tmp/cnz-restore.XXXXXX)"
 chmod 0700 "$temp_dir"
 persist_before="$(project_fingerprint yunan-persist 5 3)"

@@ -13,6 +13,7 @@ import pytest
 
 from scripts import restore_cnz_weknora_testkb as restore
 from scripts import backup_cnz_weknora_testkb as backup
+from scripts.cnz_restore_compose_contract import PROJECT_RE
 from scripts import cnz_volume_archive
 
 
@@ -51,6 +52,35 @@ def test_F1_non_main_checkout_refuses_before_remote(monkeypatch):
     with pytest.raises(RuntimeError, match="main only"):
         restore.restore("yunan-101", BACKUP, **REQUEST)
     assert calls == []
+
+
+@pytest.mark.parametrize(("date_value", "random_suffix", "valid"), [
+    ("20261208t090000z", "a1b2c3d4", True),
+    ("20261208T090000Z", "a1b2c3d4", False),
+    ("20261208t090000z", "not-hex!", False),
+])
+def test_F13_generated_compose_project_name_uses_lowercase_utc_suffix(date_value, random_suffix, valid):
+    script = restore.REMOTE_RESTORE
+    marker = "new_restore_project_name() {"
+    assert marker in script
+    start = script.index(marker)
+    end = script.index("\n}", start) + 2
+    function = script[start:end]
+    wrapper = f'''date() {{ printf '%s\\n' {date_value!r}; }}
+od() {{ printf ' %s\\n' {random_suffix!r}; }}
+{function}
+new_restore_project_name
+'''
+    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    project = result.stdout.strip()
+    if valid:
+        assert result.returncode == 0
+        assert project == "cnz-restore-20261208t090000z-a1b2c3d4"
+        assert PROJECT_RE.fullmatch(project)
+        assert project == project.lower()
+    else:
+        assert result.returncode != 0
+        assert "F13_PROJECT_NAME" in result.stdout
 
 
 def test_F2_missing_api_key_refuses_before_remote(monkeypatch):

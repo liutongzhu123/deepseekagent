@@ -26,7 +26,7 @@ from scripts.cnz_restore_compose_contract import (
 )
 
 
-PROJECT = "cnz-restore-20261202T120000Z-a1b2c3d4"
+PROJECT = "cnz-restore-20261202t120000z-a1b2c3d4"
 
 
 def image_ids() -> dict[str, str]:
@@ -107,10 +107,14 @@ def valid_config(release_project: Path) -> dict:
     }
 
 
-def test_F1_rejects_malformed_or_non_unique_project_identity(release_project):
+@pytest.mark.parametrize("invalid_project", [
+    "cnz-restore-latest",
+    "cnz-restore-20261202T120000Z-a1b2c3d4",
+])
+def test_F1_rejects_malformed_or_non_unique_project_identity(release_project, invalid_project):
     assert PROJECT_RE.fullmatch(PROJECT)
     with pytest.raises(RestoreConfigError, match="F1"):
-        isolate_config(valid_config(release_project), "cnz-restore-latest", release_project, image_ids(), image_refs())
+        isolate_config(valid_config(release_project), invalid_project, release_project, image_ids(), image_refs())
 
 
 @pytest.mark.parametrize("mutation", [

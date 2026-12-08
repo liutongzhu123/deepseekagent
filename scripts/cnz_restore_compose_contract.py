@@ -53,7 +53,7 @@ VOLUMES = {
     "redis-data": {"redis": "/data"},
     "ollama-data": {"ollama": "/root/.ollama"},
 }
-PROJECT_RE = re.compile(r"^cnz-restore-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$")
+PROJECT_RE = re.compile(r"^cnz-restore-[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}$")
 NETWORK_KEY = "WeKnora-network"
 CNZ_PROFILE = "cnz-knowledge-admin"
 APP_SERVICE_ENDPOINTS = {
