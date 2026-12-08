@@ -266,7 +266,7 @@ def test_F2_F3_preflight_lock_snapshot_and_persistence_gates_precede_creation():
     assert 'project_fingerprint yunan-persist 5 3' in script
     assert 'project_fingerprint cnz-weknora 6 5' in script
     assert 'yunan-persist-app-1 yunan-persist-frontend-1 yunan-persist-docreader-1 yunan-persist-postgres-1 yunan-persist-redis-1' in script
-    assert 'labeled="$(docker ps -q --filter \'label=com.docker.compose.project=yunan-persist\' | sort)"' in script
+    assert 'labeled="$(docker ps -q --no-trunc --filter \'label=com.docker.compose.project=yunan-persist\' | sort)"' in script
     assert 'test "$containers" = "$labeled"' in script
     assert 'persist_fingerprint' not in script
     assert "{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}}" in script
@@ -323,8 +323,10 @@ def test_F9_fingerprint_requires_named_persistence_containers_to_match_project_a
 temp_dir={str(tmp_path)!r}
 docker() {{
   case "$*" in
-    *"ps -q --filter label=com.docker.compose.project=yunan-persist"*)
+    *"ps -q --no-trunc --filter label=com.docker.compose.project=yunan-persist"*)
       for name in yunan-persist-app-1 yunan-persist-frontend-1 yunan-persist-docreader-1 yunan-persist-postgres-1 yunan-persist-redis-1; do printf 'id-%s\\n' "$name"; done ;;
+    *"ps -q --filter label=com.docker.compose.project=yunan-persist"*)
+      for name in yunan-persist-app-1 yunan-persist-frontend-1 yunan-persist-docreader-1 yunan-persist-postgres-1 yunan-persist-redis-1; do printf 'id-%s\\n' "$name" | cut -c1-12; done ;;
     *"com.docker.compose.project"*) printf '%s\\n' "{project_label}" ;;
     *"{{.State.Running}}"*) printf '%s\\n' "{running}" ;;
     *"{{.State.Health.Status}}"*) printf '%s\\n' "{health}" ;;
@@ -335,10 +337,88 @@ docker() {{
   esac
 }}
 {function}
-project_fingerprint yunan-persist 5 0
+set +e
+fingerprint="$(project_fingerprint yunan-persist 5 0)"
+exit $?
 '''
     result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
     assert (result.returncode != 0) is bool(expected)
+
+
+@pytest.mark.parametrize("fail_at", [
+    "none", "ps", "health", "health-partial", "label-partial", "running-partial",
+    "replace-container", "replace-volume", "wrong-volume-project", "container-row", "mounts", "volume-inspect",
+])
+def test_F14_cnz_fingerprint_keeps_frontend_without_health_state_and_fails_closed(tmp_path, fail_at):
+    script = restore.REMOTE_RESTORE
+    start = script.index("project_fingerprint() {")
+    end = script.index("\nrestore_resources_absent() {", start)
+    function = script[start:end]
+    wrapper = f'''set -Eeuo pipefail
+temp_dir={str(tmp_path)!r}
+FAIL_AT={fail_at!r}
+docker() {{
+  case "$*" in
+    *"ps -q --filter label=com.docker.compose.project=cnz-weknora"*)
+      [ "$FAIL_AT" != ps ] || return 2
+      for service in app frontend docreader postgres redis ollama; do
+        [ "$FAIL_AT" != replace-container ] || [ "$service" != frontend ] || service=intruder
+        printf 'id-%s\\n' "$service"
+      done ;;
+    *"ps -q --no-trunc --filter label=com.docker.compose.project=cnz-weknora"*)
+      [ "$FAIL_AT" != ps ] || return 2
+      for service in app frontend docreader postgres redis ollama; do
+        [ "$FAIL_AT" != replace-container ] || [ "$service" != frontend ] || service=intruder
+        printf 'id-%s\\n' "$service"
+      done ;;
+    *"{{.State.Health.Status}}"*)
+      name="${{@: -1}}"; [ "$FAIL_AT" != health ] || return 2; [ "$name" != cnz-weknora-frontend ] || return 2
+      if [ "$FAIL_AT" = health-partial ]; then printf 'healthy\\n'; return 2; fi
+      printf 'healthy\\n' ;;
+    *"{{.State.Running}}"*)
+      if [ "$FAIL_AT" = running-partial ]; then printf 'true\\n'; return 2; fi
+      printf 'true\\n' ;;
+    *"com.docker.compose.volume"*)
+      [ "$FAIL_AT" != volume-inspect ] || return 2
+      name="${{@: -1}}"
+      if [ "$FAIL_AT" = wrong-volume-project ]; then printf 'wrong-project|%s\\n' "$name"; else printf 'cnz-weknora|%s\\n' "$name"; fi ;;
+    *"volume inspect"*) [ "$FAIL_AT" != volume-inspect ] || return 2; name="${{@: -1}}"; printf '%s|local|/mnt/%s|cnz-weknora|%s\\n' "$name" "$name" "$name" ;;
+    *"com.docker.compose.project"*)
+      if [ "$FAIL_AT" = label-partial ]; then printf 'cnz-weknora\\n'; return 2; fi
+      printf 'cnz-weknora\\n' ;;
+    *"Name"*".Id"*".State.Status"*)
+      [ "$FAIL_AT" != container-row ] || return 2
+      id="${{@: -1}}"
+      [[ "$*" != *".State.Health"* || "$id" != id-frontend ]] || {{ echo missing-health-field >&2; return 2; }}
+      printf '/cnz-weknora-%s|%s|running|volume\\n' "${{id#id-}}" "$id" ;;
+    *"{{range .Mounts}}"*)
+      [ "$FAIL_AT" != mounts ] || return 2
+      id="${{@: -1}}"
+      case "$id" in
+        id-app) [ "$FAIL_AT" != replace-volume ] || printf 'replacement-volume\\n'; [ "$FAIL_AT" = replace-volume ] || printf 'data-files\\n' ;;
+        id-docreader) printf 'docreader-tmp\\n' ;;
+        id-frontend) : ;;
+        id-postgres) printf 'postgres-data\\n' ;;
+        id-redis) printf 'redis-data\\n' ;;
+        id-ollama) printf 'ollama-data\\n' ;;
+      esac ;;
+    *"{{.Id}}"*) name="${{@: -1}}"; printf 'id-%s\\n' "${{name#cnz-weknora-}}" ;;
+    *) return 2 ;;
+  esac
+}}
+{function}
+fingerprint="$(project_fingerprint cnz-weknora 6 5)" || status=$?
+if [ "$FAIL_AT" = none ]; then
+  test -n "$fingerprint"
+  grep -q '/cnz-weknora-frontend|id-frontend|running|' "$temp_dir/cnz-weknora-containers.txt"
+else
+  test "${{status:-0}}" -ne 0
+  test -z "$fingerprint"
+fi
+'''
+    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "missing-health-field" not in result.stderr
 
 
 def test_F4_F5_compose_and_archive_contract_run_before_any_resource_creation():
