@@ -110,7 +110,13 @@ def verify_database_table_counts(snapshot: bytes, restored: bytes) -> int:
     return len(expected)
 
 
-def isolate_config(raw: dict, project: str, release_project: Path, verified_image_ids: dict[str, str]) -> dict:
+def isolate_config(
+    raw: dict,
+    project: str,
+    release_project: Path,
+    verified_image_ids: dict[str, str],
+    verified_image_refs: dict[str, str] | None = None,
+) -> dict:
     """Validate the released CNZ topology, then make every runtime resource unique.
 
     Failure cases:
@@ -126,7 +132,8 @@ def isolate_config(raw: dict, project: str, release_project: Path, verified_imag
     F8 all generated names and labels are scoped to the unique restore project.
     F9 input configuration must be a private regular file; output is atomically
        published with private mode and never overwrites an existing path.
-    F10 each cached image ID must match the same CNZ service's running image ID.
+    F10 each snapshot image ID and immutable RepoDigest must resolve to the captured
+        manifest; isolated services use the immutable digest references.
     F11 restored public-table names and row counts must exactly match the snapshot.
     """
     if not PROJECT_RE.fullmatch(project):
@@ -141,6 +148,17 @@ def isolate_config(raw: dict, project: str, release_project: Path, verified_imag
         for image_id in verified_image_ids.values()
     ):
         raise RestoreConfigError("F10: verified image ID set is incomplete or malformed")
+    if verified_image_refs is None or set(verified_image_refs) != SERVICES:
+        raise RestoreConfigError("F10: immutable image reference set is incomplete")
+    for name, image_ref in verified_image_refs.items():
+        expected_repository = IMAGES.get(name, OLLAMA_IMAGE).split("@", 1)[0].rsplit(":", 1)[0]
+        if (
+            not isinstance(image_ref, str)
+            or not re.fullmatch(r"[a-z0-9._/-]+@sha256:[0-9a-f]{64}", image_ref)
+            or image_ref.split("@", 1)[0] != expected_repository
+            or (name == "ollama" and image_ref != OLLAMA_IMAGE)
+        ):
+            raise RestoreConfigError(f"F10: immutable snapshot reference is invalid: {name}")
     services = config.get("services")
     if not isinstance(services, dict) or set(services) != SERVICES:
         raise RestoreConfigError("F2: unexpected Compose service set")
@@ -322,6 +340,7 @@ def isolate_config(raw: dict, project: str, release_project: Path, verified_imag
         if image != expected_image:
             raise RestoreConfigError(f"F6: image reference differs from the CNZ release: {name}")
         service["container_name"] = f"{project}-{name}"
+        service["image"] = verified_image_refs[name]
         service["restart"] = "no"
         # Restore must use a prevalidated local image cache; never contact a registry.
         service["pull_policy"] = "never"
@@ -343,12 +362,14 @@ def main() -> int:
     parser.add_argument("output_config", type=Path)
     parser.add_argument("project")
     parser.add_argument("release_project", type=Path)
+    parser.add_argument("--image-ids", required=True, type=Path)
     parser.add_argument("--docker", default="docker")
     args = parser.parse_args()
     try:
         raw = _read_private_input(args.raw_config)
-        image_ids = verify_runtime_images(args.docker)
-        isolated = isolate_config(raw, args.project, args.release_project, image_ids)
+        expected_image_ids = _read_private_input(args.image_ids)
+        image_ids, image_refs = verify_runtime_images(args.docker, expected_image_ids)
+        isolated = isolate_config(raw, args.project, args.release_project, image_ids, image_refs)
         payload = json.dumps(isolated, separators=(",", ":")).encode("utf-8")
         _write_private_output(args.output_config, payload)
     except (OSError, UnicodeError, json.JSONDecodeError, RestoreConfigError) as exc:
@@ -358,9 +379,19 @@ def main() -> int:
     return 0
 
 
-def verify_runtime_images(docker_executable: str = "docker", runner=subprocess.run) -> dict[str, str]:
-    """Bind each immutable local image ID to its currently running CNZ service."""
+def verify_runtime_images(
+    docker_executable: str = "docker",
+    expected_image_ids: dict[str, str] | None = None,
+    runner=subprocess.run,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Verify snapshot-pinned local images and the active CNZ service references."""
+    if expected_image_ids is None or set(expected_image_ids) != set(SERVICES) or any(
+        not isinstance(image_id, str) or not IMAGE_ID_RE.fullmatch(image_id)
+        for image_id in expected_image_ids.values()
+    ):
+        raise RestoreConfigError("F10: snapshot image ID manifest is incomplete or malformed")
     image_ids: dict[str, str] = {}
+    image_refs: dict[str, str] = {}
     for service, expected_ref in (IMAGES | {"ollama": OLLAMA_IMAGE}).items():
         container = SOURCE_CONTAINERS[service]
         try:
@@ -386,18 +417,48 @@ def verify_runtime_images(docker_executable: str = "docker", runner=subprocess.r
             or parts[2] != "true"
             or parts[3] != "cnz-weknora"
         ):
-            raise RestoreConfigError(f"F10: active CNZ container image reference/ID mismatch: {service}")
+            raise RestoreConfigError(f"F10: active CNZ container reference/state mismatch: {service}")
+        snapshot_id = expected_image_ids[service]
         try:
             cached = runner(
-                [docker_executable, "image", "inspect", "--format", "{{.Id}}", expected_ref],
+                [docker_executable, "image", "inspect", "--format", "{{.Id}}|{{json .RepoDigests}}", snapshot_id],
                 capture_output=True, text=True, check=False, timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RestoreConfigError(f"F10: cannot inspect the cached CNZ image: {service}") from exc
-        if cached.returncode != 0 or cached.stdout.strip() != parts[1]:
-            raise RestoreConfigError(f"F10: cached CNZ image ID differs from active container: {service}")
-        image_ids[service] = parts[1]
-    return image_ids
+        if cached.returncode != 0:
+            raise RestoreConfigError(f"F10: snapshot image is not available in the local cache: {service}")
+        cached_parts = cached.stdout.strip().split("|", 1)
+        if len(cached_parts) != 2 or cached_parts[0] != snapshot_id:
+            raise RestoreConfigError(f"F10: snapshot image cache identity differs from metadata: {service}")
+        try:
+            repo_digests = json.loads(cached_parts[1])
+        except json.JSONDecodeError as exc:
+            raise RestoreConfigError(f"F10: snapshot RepoDigests are malformed: {service}") from exc
+        expected_repository = expected_ref.split("@", 1)[0].rsplit(":", 1)[0]
+        candidates = sorted(
+            candidate for candidate in repo_digests or []
+            if isinstance(candidate, str)
+            and re.fullmatch(r"[a-z0-9._/-]+@sha256:[0-9a-f]{64}", candidate)
+            and candidate.split("@", 1)[0] == expected_repository
+        ) if isinstance(repo_digests, list) else []
+        if service == "ollama":
+            candidates = [OLLAMA_IMAGE] if OLLAMA_IMAGE in candidates else []
+        if not candidates:
+            raise RestoreConfigError(f"F10: snapshot image has no immutable CNZ RepoDigest: {service}")
+        image_ref = candidates[0]
+        try:
+            digest_inspect = runner(
+                [docker_executable, "image", "inspect", "--format", "{{.Id}}", image_ref],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RestoreConfigError(f"F10: cannot resolve immutable snapshot digest: {service}") from exc
+        if digest_inspect.returncode != 0 or digest_inspect.stdout.strip() != snapshot_id:
+            raise RestoreConfigError(f"F10: snapshot RepoDigest does not resolve to its image ID: {service}")
+        image_ids[service] = snapshot_id
+        image_refs[service] = image_ref
+    return image_ids, image_refs
 
 
 def _write_private_output(destination: Path, payload: bytes) -> None:

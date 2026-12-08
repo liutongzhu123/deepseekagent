@@ -9,8 +9,8 @@ F4 rendered Compose contract failure: create no containers, volumes, or network.
 F5.1 absolute/escaping member paths, duplicate normalized paths, non-directory path ancestors, hard links, or special files: do not create restore resources.
 F5.2 symlink is absolute, escapes the archive root, is dangling, targets another symlink, or has archive members nested beneath it: reject before resource creation.
 F5.3 disk-space discovery fails or any inspected filesystem lacks the required margin: do not create restore resources.
-F6 post-create image ID mismatch: do not start services; remove only tagged resources.
-F7 import/count/health/synthetic-query failure: remove only tagged resources.
+F6 snapshot image is absent or its immutable RepoDigest does not resolve to the recorded image ID: do not start services; remove only this run's tagged resources.
+F7 API-key tmpfs, import/count/health/synthetic-query failure: remove only tagged resources.
 F8 cleanup failure: return failure and report only resources with this run's label.
 F9 yunan-persist identity or health drift: stop the run and report protection failure.
 F10 restored file/Redis/Ollama volume content or symlink target differs from its snapshot: do not start services.
@@ -53,7 +53,7 @@ test -d /var/backups/cnz-weknora && test ! -L /var/backups/cnz-weknora
 test -f "$root/.deploy.lock" && test ! -L "$root/.deploy.lock"
 exec 9>>"$root/.deploy.lock"
 flock -n 9 || { echo F2_DEPLOY_LOCKED; exit 40; }
-phase=preflight; restore_project=""; temp_dir=""; persist_before=""; cnz_before=""
+phase=preflight; restore_project=""; temp_dir=""; persist_before=""; cnz_before=""; api_key_file=""
 set +x
 umask 077
 
@@ -151,11 +151,16 @@ on_exit() {
     if [ "$cnz_after" != "$cnz_before" ]; then echo F9_SOURCE_STACK_DRIFT; clean=1; fi
   fi
   if [ -n "$temp_dir" ]; then rm -rf -- "$temp_dir" || clean=1; fi
+  if [ -n "$api_key_file" ]; then
+    rm -f -- "$api_key_file" || clean=1
+    test ! -e "$api_key_file" || clean=1
+  fi
   if [ "$clean" -ne 0 ]; then
     if [ -n "$restore_project" ]; then
       docker ps -a --filter "label=cnz.restore.project=$restore_project" --format 'CNZ_RESTORE_REMAINS container={{.Names}}' 2>/dev/null
       docker volume ls --filter "label=cnz.restore.project=$restore_project" --format 'CNZ_RESTORE_REMAINS volume={{.Name}}' 2>/dev/null
       docker network ls --filter "label=cnz.restore.project=$restore_project" --format 'CNZ_RESTORE_REMAINS network={{.Name}}' 2>/dev/null
+      if [ -n "$api_key_file" ] && [ -e "$api_key_file" ]; then echo "CNZ_RESTORE_REMAINS secret_file=$api_key_file"; fi
     fi
     echo F8_CLEANUP_INCOMPLETE
     exit 91
@@ -231,7 +236,16 @@ for pair in app:cnz-weknora-app frontend:cnz-weknora-frontend postgres:cnz-wekno
   [[ "$(grep -c "^${field}_image_id=" "$backup/METADATA.txt")" -eq 1 ]]
   expected_image_id="$(awk -F= -v key="${field}_image_id" '$1==key {print $2}' "$backup/METADATA.txt")"
   [[ "$expected_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
-  test "$(docker inspect -f '{{.Image}}' "$container")" = "$expected_image_id"
+  test "$(docker image inspect -f '{{.Id}}' "$expected_image_id")" = "$expected_image_id"
+  case "$field" in
+    app) expected_ref=cnz-weknora-app:dev ;;
+    frontend) expected_ref=cnz-weknora-ui:dev ;;
+    postgres) expected_ref=paradedb/paradedb:v0.25.11-pg17 ;;
+    docreader) expected_ref=cnz-weknora-docreader:dev ;;
+    redis) expected_ref=redis:7.0-alpine ;;
+    ollama) expected_ref=ollama/ollama@sha256:b2f0122c476bc9fe7ce679d8bb4bd555351e25e2554eefb156f61cb0a89cf429 ;;
+  esac
+  test "$(docker inspect -f '{{.Config.Image}}' "$container")" = "$expected_ref"
 done
 
 app_health="$(docker inspect -f '{{.State.Health.Status}}' cnz-weknora-app)"
@@ -307,14 +321,30 @@ YAML
 contract_source="$(mktemp "$temp_dir/contract.XXXXXX")"
 printf '%s' '__CONTRACT_SOURCE_B64__' | base64 -d > "$contract_source"
 chmod 0600 "$contract_source"
-printf '%s' '__API_KEY_B64__' | base64 -d > "$temp_dir/api-key"
+test "$(findmnt -n -o FSTYPE -T /dev/shm)" = tmpfs || { echo F7_API_KEY_TMPFS; exit 62; }
+api_key_file="$(mktemp /dev/shm/cnz-restore-api-key.XXXXXX)"
+chmod 0600 "$api_key_file"
+printf '%s' '__API_KEY_B64__' | base64 -d > "$api_key_file"
 printf '%s' '__RETRIEVAL_REQUEST_B64__' | base64 -d > "$temp_dir/retrieval-request.json"
-chmod 0600 "$temp_dir/api-key" "$temp_dir/retrieval-request.json"
+chmod 0600 "$api_key_file" "$temp_dir/retrieval-request.json"
 docker compose -p "$restore_project" --project-directory "$project" --env-file "$project/.env" \
   -f "$project/docker-compose.yml" -f "$release/docker-compose.testkb.override.yml" -f "$temp_dir/ports-reset.yml" \
   config --format json > "$temp_dir/raw.json"
 chmod 0600 "$temp_dir/raw.json"
-python3 "$contract_source" "$temp_dir/raw.json" "$temp_dir/isolated.json" "$restore_project" "$project"
+python3 - "$backup/METADATA.txt" "$temp_dir/image-ids.json" <<'PY'
+import json, re, sys
+mapping={"app":"app_image_id","frontend":"frontend_image_id","postgres":"postgres_image_id","docreader":"docreader_image_id","redis":"redis_image_id","ollama":"ollama_image_id"}
+values={}
+for line in open(sys.argv[1], encoding="utf-8"):
+    key, separator, value=line.rstrip("\n").partition("=")
+    if not separator or key in values: raise SystemExit(1)
+    values[key]=value
+images={name:values[key] for name,key in mapping.items()}
+if any(not re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in images.values()): raise SystemExit(2)
+with open(sys.argv[2], "x", encoding="utf-8") as output: json.dump(images, output, separators=(",",":"))
+PY
+chmod 0600 "$temp_dir/image-ids.json"
+python3 "$contract_source" "$temp_dir/raw.json" "$temp_dir/isolated.json" "$restore_project" "$project" --image-ids "$temp_dir/image-ids.json"
 chmod 0600 "$temp_dir/isolated.json"
 restore_resources_absent
 
@@ -437,7 +467,7 @@ chmod 0600 "$temp_dir/search-body.json"
 app_image="$(docker inspect -f '{{.Image}}' "$restore_project-app")"
 docker run --rm --network "$restore_project-network" \
   --name "$restore_project-retrieval" --label "cnz.restore.project=$restore_project" --label cnz.restore.managed=true \
-  --mount "type=bind,source=$temp_dir/api-key,target=/run/api-key,readonly" \
+  --mount "type=bind,source=$api_key_file,target=/run/api-key,readonly" \
   --mount "type=bind,source=$temp_dir/search-body.json,target=/run/search-body.json,readonly" \
   --mount "type=bind,source=$temp_dir/search-response.json,target=/run/search-response.json" \
   --entrypoint sh "$app_image" -c 'secret="$(cat /run/api-key)"; printf "X-API-Key: %s\\n" "$secret" | curl --fail --silent --show-error --max-time 60 -H @- -H "Content-Type: application/json" --data-binary @/run/search-body.json --output /run/search-response.json http://app:8080/api/v1/knowledge-bases/'"$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kb_id"])' "$temp_dir/retrieval-request.json")"'/hybrid-search'
@@ -486,10 +516,12 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
     api_key = os.environ.get("P0_WEKNORA_API_KEY", "").strip()
     if not api_key:
         raise ValueError("F7: P0_WEKNORA_API_KEY must be configured in the private local environment")
+    print("CNZ_RESTORE_STAGE=verify_github_main", flush=True)
     base.main_sha()
     request = {"kb_id": kb_id, "knowledge_id": knowledge_id, "query": query}
     source = (ROOT / "scripts/cnz_restore_compose_contract.py").read_bytes()
     script = build_remote_script(api_key, request, source)
+    print("CNZ_RESTORE_STAGE=remote_restore_started", flush=True)
     result = base.remote(target, script, backup_path, timeout=7200)
     output = (result.stdout + result.stderr).decode("utf-8", "replace")
     if result.returncode != 0 or b"CNZ_RESTORE_CLEANED_OK" not in result.stdout:
