@@ -168,7 +168,10 @@ def test_success_requires_verified_and_cleaned_terminal_markers(monkeypatch, cap
     assert restore.restore("yunan-101", BACKUP, **REQUEST) == 0
     assert calls[0][:3] == ("yunan-101", BACKUP, 7200)
     assert "a-valid-synthetic-test-key" not in calls[0][3]
-    assert "CNZ_RESTORE_CLEANED_OK services=6 database_tables=3 volume_archives=3 volume_entries=data-files:5,docreader-tmp:2,redis-data:1 synthetic_retrieval=1" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "CNZ_RESTORE_STAGE=verify_github_main" in output
+    assert "CNZ_RESTORE_STAGE=remote_restore_started" in output
+    assert "CNZ_RESTORE_CLEANED_OK services=6 database_tables=3 volume_archives=3 volume_entries=data-files:5,docreader-tmp:2,redis-data:1 synthetic_retrieval=1" in output
 
 
 def test_F10_restore_summary_requires_volume_content_marker(monkeypatch):
@@ -497,9 +500,10 @@ def test_F6_created_image_identity_is_checked_before_starting_any_service():
     assert '--no-build --pull never' in script
 
 
-def test_F6_image_mismatch_stops_before_any_restore_archive_step():
+def test_F6_created_image_mismatch_stops_before_any_restore_archive_step():
     script = restore.REMOTE_RESTORE
-    start = script.index("for service in app frontend docreader postgres redis ollama; do")
+    created = script.index("created=1")
+    start = script.index("for service in app frontend docreader postgres redis ollama; do", created)
     end = script.index("\nphase=restore_archives", start)
     gate = script[start:end]
     wrapper = f'''set -e
@@ -515,6 +519,75 @@ docker() {{
     result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
     assert result.returncode == 61
     assert "F6_IMAGE_ID" in result.stdout
+
+
+def test_F6_snapshot_image_aliases_are_unique_and_removed_by_cleanup():
+    script = restore.REMOTE_RESTORE
+    assert 'image_tag="$restore_project-$service:restore"' in script
+    assert 'docker image tag "$expected_image_id" "$image_tag"' in script
+    assert 'docker image rm "$image_ref"' in script
+    assert script.index('docker image tag "$expected_image_id" "$image_tag"') < script.index('create --no-build --pull never')
+    exit_handler = script[script.index("on_exit() {"):script.index("verify_release_marker() {")]
+    assert exit_handler.index('cleanup_restore_resources || clean=1') < exit_handler.index('cleanup_restore_image_tags || clean=1')
+
+
+def test_F6_existing_temporary_image_alias_aborts_without_retagging_it(tmp_path):
+    script = restore.REMOTE_RESTORE
+    start = script.index("for service in app frontend docreader postgres redis ollama; do", script.index("phase=create_isolated_resources"))
+    end = script.index("\ndocker compose -p", start)
+    metadata = tmp_path / "METADATA.txt"
+    metadata.write_text("".join(f"{name}_image_id=sha256:{index:064x}\n" for index, name in enumerate(("app", "frontend", "docreader", "postgres", "redis", "ollama"), 1)), encoding="ascii")
+    wrapper = f'''set -Eeuo pipefail
+restore_project=cnz-restore-20261208T120000Z-a1b2c3d4
+backup={str(tmp_path)!r}
+restore_image_tags=""
+docker() {{
+  case "$*" in
+    *"image inspect cnz-restore-20261208T120000Z-a1b2c3d4-app:restore"*) return 0 ;;
+    *"image tag"*) echo unexpected-retag >&2; return 90 ;;
+    *) return 2 ;;
+  esac
+}}
+{script[start:end]}
+'''
+    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    assert result.returncode == 60
+    assert "F6_IMAGE_TAG_EXISTS" in result.stdout
+    assert "unexpected-retag" not in result.stderr
+
+
+@pytest.mark.parametrize(("failure", "expected_code", "expected_removals"), [
+    ("none", 0, 1),
+    ("foreign_image", 1, 0),
+    ("remove_failed", 1, 1),
+])
+def test_F8_cleanup_removes_only_matching_temporary_image_aliases(failure, expected_code, expected_removals):
+    script = restore.REMOTE_RESTORE
+    start = script.index("cleanup_restore_image_tags() {")
+    end = script.index("\non_exit()", start)
+    function = script[start:end]
+    image_id = "sha256:" + "1" * 64
+    tag = "cnz-restore-20261208T120000Z-a1b2c3d4-app:restore"
+    wrapper = f'''set -Eeuo pipefail
+restore_image_tags="{tag}={image_id}"
+docker() {{
+  case "$*" in
+    *"image inspect"*)
+      if [ "{failure}" = foreign_image ]; then echo sha256:{'2' * 64}; else echo "{image_id}"; fi
+      ;;
+    *"image rm"*)
+      echo removed >&2
+      [ "{failure}" != remove_failed ]
+      ;;
+    *) return 2 ;;
+  esac
+}}
+{function}
+cleanup_restore_image_tags
+'''
+    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
+    assert result.returncode == expected_code
+    assert result.stderr.count("removed\n") == expected_removals
 
 
 def test_F7_database_and_single_knowledge_retrieval_gates_are_required():

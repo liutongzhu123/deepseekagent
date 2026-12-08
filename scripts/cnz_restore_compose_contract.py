@@ -126,7 +126,8 @@ def isolate_config(raw: dict, project: str, release_project: Path, verified_imag
     F8 all generated names and labels are scoped to the unique restore project.
     F9 input configuration must be a private regular file; output is atomically
        published with private mode and never overwrites an existing path.
-    F10 each cached image ID must match the same CNZ service's running image ID.
+    F10 each snapshot image ID must exist locally and match the captured manifest;
+        isolated services receive unique temporary image aliases.
     F11 restored public-table names and row counts must exactly match the snapshot.
     """
     if not PROJECT_RE.fullmatch(project):
@@ -322,6 +323,7 @@ def isolate_config(raw: dict, project: str, release_project: Path, verified_imag
         if image != expected_image:
             raise RestoreConfigError(f"F6: image reference differs from the CNZ release: {name}")
         service["container_name"] = f"{project}-{name}"
+        service["image"] = f"{project}-{name}:restore"
         service["restart"] = "no"
         # Restore must use a prevalidated local image cache; never contact a registry.
         service["pull_policy"] = "never"
@@ -343,11 +345,13 @@ def main() -> int:
     parser.add_argument("output_config", type=Path)
     parser.add_argument("project")
     parser.add_argument("release_project", type=Path)
+    parser.add_argument("--image-ids", required=True, type=Path)
     parser.add_argument("--docker", default="docker")
     args = parser.parse_args()
     try:
         raw = _read_private_input(args.raw_config)
-        image_ids = verify_runtime_images(args.docker)
+        expected_image_ids = _read_private_input(args.image_ids)
+        image_ids = verify_runtime_images(args.docker, expected_image_ids)
         isolated = isolate_config(raw, args.project, args.release_project, image_ids)
         payload = json.dumps(isolated, separators=(",", ":")).encode("utf-8")
         _write_private_output(args.output_config, payload)
@@ -358,8 +362,17 @@ def main() -> int:
     return 0
 
 
-def verify_runtime_images(docker_executable: str = "docker", runner=subprocess.run) -> dict[str, str]:
-    """Bind each immutable local image ID to its currently running CNZ service."""
+def verify_runtime_images(
+    docker_executable: str = "docker",
+    expected_image_ids: dict[str, str] | None = None,
+    runner=subprocess.run,
+) -> dict[str, str]:
+    """Verify snapshot-pinned local images and the active CNZ service references."""
+    if expected_image_ids is None or set(expected_image_ids) != set(SERVICES) or any(
+        not isinstance(image_id, str) or not IMAGE_ID_RE.fullmatch(image_id)
+        for image_id in expected_image_ids.values()
+    ):
+        raise RestoreConfigError("F10: snapshot image ID manifest is incomplete or malformed")
     image_ids: dict[str, str] = {}
     for service, expected_ref in (IMAGES | {"ollama": OLLAMA_IMAGE}).items():
         container = SOURCE_CONTAINERS[service]
@@ -386,17 +399,18 @@ def verify_runtime_images(docker_executable: str = "docker", runner=subprocess.r
             or parts[2] != "true"
             or parts[3] != "cnz-weknora"
         ):
-            raise RestoreConfigError(f"F10: active CNZ container image reference/ID mismatch: {service}")
+            raise RestoreConfigError(f"F10: active CNZ container reference/state mismatch: {service}")
+        snapshot_id = expected_image_ids[service]
         try:
             cached = runner(
-                [docker_executable, "image", "inspect", "--format", "{{.Id}}", expected_ref],
+                [docker_executable, "image", "inspect", "--format", "{{.Id}}", snapshot_id],
                 capture_output=True, text=True, check=False, timeout=10,
             )
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise RestoreConfigError(f"F10: cannot inspect the cached CNZ image: {service}") from exc
-        if cached.returncode != 0 or cached.stdout.strip() != parts[1]:
-            raise RestoreConfigError(f"F10: cached CNZ image ID differs from active container: {service}")
-        image_ids[service] = parts[1]
+        if cached.returncode != 0 or cached.stdout.strip() != snapshot_id:
+            raise RestoreConfigError(f"F10: snapshot image is not available in the local cache: {service}")
+        image_ids[service] = snapshot_id
     return image_ids
 
 
