@@ -10,7 +10,7 @@
 
 | 编号 | 拒绝/约束 | 回归用例 |
 |---|---|---|
-| F1 | 临时项目名不符合时间戳和随机后缀格式 | `test_F1_rejects_malformed_or_non_unique_project_identity` |
+| F1 | 临时项目名不符合小写 UTC 时间戳和随机后缀格式；Compose 项目名不得包含大写字符 | `test_F1_rejects_malformed_or_non_unique_project_identity` |
 | F2 | 服务、卷、网络或 Compose 顶层结构不符 | `test_F2_rejects_unexpected_topology` |
 | F3 | 发布端口、host/非 bridge 网络、额外主机映射、特权/设备、secrets/configs、未知服务字段、启动命令、健康探针漂移或 PostgreSQL shell 字符串注入 | `test_F3_rejects_exposed_or_host_integrated_resources` |
 | F4 | 非预期主机 bind、release 配置缺失或 symlink | `test_F4_rejects_any_additional_host_bind`; `test_F4_rejects_symlinked_release_config_outside_release` |
@@ -21,6 +21,8 @@
 | F9 | 输入必须是私有普通文件并从已检查文件描述符读取；输出以 0600 权限原子发布且拒绝覆盖 | `test_F9_*` |
 | F10 | 快照镜像清单不完整/本机缺少快照镜像、活动 CNZ 服务引用或运行态错误时拒绝；配置使用不可变 digest 固定快照镜像 | `test_F10_*` |
 | F11 | 恢复后的 public 表名和行数必须与快照基线完全一致 | `test_F11_accepts_only_exact_restored_public_table_baseline` |
+| F12 | 部署来源标记缺失、冲突、为 symlink 或与快照 SHA 不符时拒绝 | `test_F12_release_marker_accepts_one_exact_main_or_code_marker`; `test_F12_release_marker_rejects_symlink` |
+| F13 | 生成的临时项目名必须为 Compose 接受的小写格式；随机后缀或时间格式异常时，在创建资源前拒绝 | `test_F13_generated_compose_project_name_uses_lowercase_utc_suffix` |
 
 ## 实际恢复前的硬门槛
 
