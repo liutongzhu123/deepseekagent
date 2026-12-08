@@ -4,6 +4,7 @@ import fcntl
 import io
 import json
 import os
+import stat
 import subprocess
 import tarfile
 from pathlib import Path
@@ -521,73 +522,36 @@ docker() {{
     assert "F6_IMAGE_ID" in result.stdout
 
 
-def test_F6_snapshot_image_aliases_are_unique_and_removed_by_cleanup():
+def test_F6_restore_uses_immutable_snapshot_digests_without_mutable_tags():
     script = restore.REMOTE_RESTORE
-    assert 'image_tag="$restore_project-$service:restore"' in script
-    assert 'docker image tag "$expected_image_id" "$image_tag"' in script
-    assert 'docker image rm "$image_ref"' in script
-    assert script.index('docker image tag "$expected_image_id" "$image_tag"') < script.index('create --no-build --pull never')
-    exit_handler = script[script.index("on_exit() {"):script.index("verify_release_marker() {")]
-    assert exit_handler.index('cleanup_restore_resources || clean=1') < exit_handler.index('cleanup_restore_image_tags || clean=1')
+    contract = (Path(restore.__file__).parent / "cnz_restore_compose_contract.py").read_text(encoding="utf-8")
+    assert '--image-ids "$temp_dir/image-ids.json"' in script
+    assert "docker image inspect -f '{{.Id}}' \"$expected_image_id\"" in script
+    assert "RepoDigests" in contract
+    assert 'service["image"] = verified_image_refs[name]' in contract
+    assert 'pull_policy"] = "never"' in contract
+    assert "docker image tag" not in script
+    assert "docker image rm" not in script
 
 
-def test_F6_existing_temporary_image_alias_aborts_without_retagging_it(tmp_path):
+def test_F7_api_key_tmpfs_lifecycle_and_non_tmpfs_rejection(tmp_path):
     script = restore.REMOTE_RESTORE
-    start = script.index("for service in app frontend docreader postgres redis ollama; do", script.index("phase=create_isolated_resources"))
-    end = script.index("\ndocker compose -p", start)
-    metadata = tmp_path / "METADATA.txt"
-    metadata.write_text("".join(f"{name}_image_id=sha256:{index:064x}\n" for index, name in enumerate(("app", "frontend", "docreader", "postgres", "redis", "ollama"), 1)), encoding="ascii")
-    wrapper = f'''set -Eeuo pipefail
-restore_project=cnz-restore-20261208T120000Z-a1b2c3d4
-backup={str(tmp_path)!r}
-restore_image_tags=""
-docker() {{
-  case "$*" in
-    *"image inspect cnz-restore-20261208T120000Z-a1b2c3d4-app:restore"*) return 0 ;;
-    *"image tag"*) echo unexpected-retag >&2; return 90 ;;
-    *) return 2 ;;
-  esac
-}}
-{script[start:end]}
-'''
-    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
-    assert result.returncode == 60
-    assert "F6_IMAGE_TAG_EXISTS" in result.stdout
-    assert "unexpected-retag" not in result.stderr
-
-
-@pytest.mark.parametrize(("failure", "expected_code", "expected_removals"), [
-    ("none", 0, 1),
-    ("foreign_image", 1, 0),
-    ("remove_failed", 1, 1),
-])
-def test_F8_cleanup_removes_only_matching_temporary_image_aliases(failure, expected_code, expected_removals):
-    script = restore.REMOTE_RESTORE
-    start = script.index("cleanup_restore_image_tags() {")
-    end = script.index("\non_exit()", start)
-    function = script[start:end]
-    image_id = "sha256:" + "1" * 64
-    tag = "cnz-restore-20261208T120000Z-a1b2c3d4-app:restore"
-    wrapper = f'''set -Eeuo pipefail
-restore_image_tags="{tag}={image_id}"
-docker() {{
-  case "$*" in
-    *"image inspect"*)
-      if [ "{failure}" = foreign_image ]; then echo sha256:{'2' * 64}; else echo "{image_id}"; fi
-      ;;
-    *"image rm"*)
-      echo removed >&2
-      [ "{failure}" != remove_failed ]
-      ;;
-    *) return 2 ;;
-  esac
-}}
-{function}
-cleanup_restore_image_tags
-'''
-    result = subprocess.run(["bash", "-c", wrapper], capture_output=True, text=True)
-    assert result.returncode == expected_code
-    assert result.stderr.count("removed\n") == expected_removals
+    start = script.index('test "$(findmnt -n -o FSTYPE -T /dev/shm)" = tmpfs')
+    setup_end = script.index("\nprintf '%s' '__RETRIEVAL_REQUEST_B64__'", start)
+    setup = script[start:setup_end]
+    rejected = subprocess.run(["bash", "-c", 'set -e; findmnt() { echo ext4; }; mktemp() { echo unexpected >&2; return 91; }; ' + setup], capture_output=True, text=True)
+    assert rejected.returncode == 62 and "F7_API_KEY_TMPFS" in rejected.stdout
+    setup = setup.replace("/dev/shm", str(tmp_path)).replace("__API_KEY_B64__", "c3ludGhldGljLWtleQ==")
+    created = subprocess.run(["bash", "-c", 'set -e; findmnt() { echo tmpfs; }; ' + setup + '; printf "%s\n" "$api_key_file"'], capture_output=True, text=True)
+    assert created.returncode == 0
+    key_file = Path(created.stdout.splitlines()[-1])
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600 and key_file.read_text() == "synthetic-key"
+    cleanup_start = script.index('if [ -n "$api_key_file" ]; then\n')
+    cleanup_end = script.index('  if [ "$clean" -ne 0 ]; then', cleanup_start)
+    cleanup = script[cleanup_start:cleanup_end]
+    removed = subprocess.run(["bash", "-c", f'api_key_file={str(key_file)!r}; clean=0\n{cleanup}\ntest "$clean" -eq 0'], capture_output=True, text=True)
+    assert removed.returncode == 0 and not key_file.exists()
+    assert '--mount "type=bind,source=$api_key_file,target=/run/api-key,readonly"' in script
 
 
 def test_F7_database_and_single_knowledge_retrieval_gates_are_required():

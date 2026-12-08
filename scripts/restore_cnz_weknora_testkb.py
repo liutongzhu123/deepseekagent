@@ -9,8 +9,8 @@ F4 rendered Compose contract failure: create no containers, volumes, or network.
 F5.1 absolute/escaping member paths, duplicate normalized paths, non-directory path ancestors, hard links, or special files: do not create restore resources.
 F5.2 symlink is absolute, escapes the archive root, is dangling, targets another symlink, or has archive members nested beneath it: reject before resource creation.
 F5.3 disk-space discovery fails or any inspected filesystem lacks the required margin: do not create restore resources.
-F6 snapshot image is absent or its temporary image tag changes: do not start services; remove only this run's tagged resources and image aliases.
-F7 import/count/health/synthetic-query failure: remove only tagged resources.
+F6 snapshot image is absent or its immutable RepoDigest does not resolve to the recorded image ID: do not start services; remove only this run's tagged resources.
+F7 API-key tmpfs, import/count/health/synthetic-query failure: remove only tagged resources.
 F8 cleanup failure: return failure and report only resources with this run's label.
 F9 yunan-persist identity or health drift: stop the run and report protection failure.
 F10 restored file/Redis/Ollama volume content or symlink target differs from its snapshot: do not start services.
@@ -53,7 +53,7 @@ test -d /var/backups/cnz-weknora && test ! -L /var/backups/cnz-weknora
 test -f "$root/.deploy.lock" && test ! -L "$root/.deploy.lock"
 exec 9>>"$root/.deploy.lock"
 flock -n 9 || { echo F2_DEPLOY_LOCKED; exit 40; }
-phase=preflight; restore_project=""; temp_dir=""; persist_before=""; cnz_before=""; restore_image_tags=""
+phase=preflight; restore_project=""; temp_dir=""; persist_before=""; cnz_before=""; api_key_file=""
 set +x
 umask 077
 
@@ -135,17 +135,6 @@ cleanup_restore_resources() {
   return "$failures"
 }
 
-cleanup_restore_image_tags() {
-  local failures=0 image_tag image_ref expected_id actual_id
-  for image_tag in $restore_image_tags; do
-    image_ref="${image_tag%%=*}"; expected_id="${image_tag#*=}"
-    actual_id="$(docker image inspect -f '{{.Id}}' "$image_ref" 2>/dev/null || true)"
-    if [ "$actual_id" = "$expected_id" ]; then docker image rm "$image_ref" >/dev/null || failures=1
-    elif [ -n "$actual_id" ]; then failures=1; fi
-  done
-  return "$failures"
-}
-
 on_exit() {
   local code=$? clean=0 persist_after="" cnz_after="" failed_phase="$phase"
   trap - EXIT HUP INT TERM
@@ -154,7 +143,6 @@ on_exit() {
     phase=cleanup
     cleanup_restore_resources || clean=1
     restore_resources_absent || clean=1
-    cleanup_restore_image_tags || clean=1
   fi
   if [ -n "$persist_before" ] && [ -n "$temp_dir" ]; then
     persist_after="$(project_fingerprint yunan-persist 5 3 2>/dev/null)" || clean=1
@@ -163,15 +151,16 @@ on_exit() {
     if [ "$cnz_after" != "$cnz_before" ]; then echo F9_SOURCE_STACK_DRIFT; clean=1; fi
   fi
   if [ -n "$temp_dir" ]; then rm -rf -- "$temp_dir" || clean=1; fi
+  if [ -n "$api_key_file" ]; then
+    rm -f -- "$api_key_file" || clean=1
+    test ! -e "$api_key_file" || clean=1
+  fi
   if [ "$clean" -ne 0 ]; then
     if [ -n "$restore_project" ]; then
       docker ps -a --filter "label=cnz.restore.project=$restore_project" --format 'CNZ_RESTORE_REMAINS container={{.Names}}' 2>/dev/null
       docker volume ls --filter "label=cnz.restore.project=$restore_project" --format 'CNZ_RESTORE_REMAINS volume={{.Name}}' 2>/dev/null
       docker network ls --filter "label=cnz.restore.project=$restore_project" --format 'CNZ_RESTORE_REMAINS network={{.Name}}' 2>/dev/null
-      for image_tag in $restore_image_tags; do
-        image_ref="${image_tag%%=*}"
-        docker image inspect -f '{{.Id}}' "$image_ref" >/dev/null 2>&1 && echo "CNZ_RESTORE_REMAINS image=$image_ref"
-      done
+      if [ -n "$api_key_file" ] && [ -e "$api_key_file" ]; then echo "CNZ_RESTORE_REMAINS secret_file=$api_key_file"; fi
     fi
     echo F8_CLEANUP_INCOMPLETE
     exit 91
@@ -332,9 +321,12 @@ YAML
 contract_source="$(mktemp "$temp_dir/contract.XXXXXX")"
 printf '%s' '__CONTRACT_SOURCE_B64__' | base64 -d > "$contract_source"
 chmod 0600 "$contract_source"
-printf '%s' '__API_KEY_B64__' | base64 -d > "$temp_dir/api-key"
+test "$(findmnt -n -o FSTYPE -T /dev/shm)" = tmpfs || { echo F7_API_KEY_TMPFS; exit 62; }
+api_key_file="$(mktemp /dev/shm/cnz-restore-api-key.XXXXXX)"
+chmod 0600 "$api_key_file"
+printf '%s' '__API_KEY_B64__' | base64 -d > "$api_key_file"
 printf '%s' '__RETRIEVAL_REQUEST_B64__' | base64 -d > "$temp_dir/retrieval-request.json"
-chmod 0600 "$temp_dir/api-key" "$temp_dir/retrieval-request.json"
+chmod 0600 "$api_key_file" "$temp_dir/retrieval-request.json"
 docker compose -p "$restore_project" --project-directory "$project" --env-file "$project/.env" \
   -f "$project/docker-compose.yml" -f "$release/docker-compose.testkb.override.yml" -f "$temp_dir/ports-reset.yml" \
   config --format json > "$temp_dir/raw.json"
@@ -357,14 +349,6 @@ chmod 0600 "$temp_dir/isolated.json"
 restore_resources_absent
 
 phase=create_isolated_resources
-for service in app frontend docreader postgres redis ollama; do
-  field="${service}_image_id"
-  expected_image_id="$(awk -F= -v key="$field" '$1==key {print $2}' "$backup/METADATA.txt")"
-  image_tag="$restore_project-$service:restore"
-  if docker image inspect "$image_tag" >/dev/null 2>&1; then echo F6_IMAGE_TAG_EXISTS; exit 60; fi
-  restore_image_tags="${restore_image_tags}${restore_image_tags:+ }$image_tag=$expected_image_id"
-  docker image tag "$expected_image_id" "$image_tag"
-done
 docker compose -p "$restore_project" -f "$temp_dir/isolated.json" create --no-build --pull never >/dev/null
 created=1
 for service in app frontend docreader postgres redis ollama; do
@@ -483,7 +467,7 @@ chmod 0600 "$temp_dir/search-body.json"
 app_image="$(docker inspect -f '{{.Image}}' "$restore_project-app")"
 docker run --rm --network "$restore_project-network" \
   --name "$restore_project-retrieval" --label "cnz.restore.project=$restore_project" --label cnz.restore.managed=true \
-  --mount "type=bind,source=$temp_dir/api-key,target=/run/api-key,readonly" \
+  --mount "type=bind,source=$api_key_file,target=/run/api-key,readonly" \
   --mount "type=bind,source=$temp_dir/search-body.json,target=/run/search-body.json,readonly" \
   --mount "type=bind,source=$temp_dir/search-response.json,target=/run/search-response.json" \
   --entrypoint sh "$app_image" -c 'secret="$(cat /run/api-key)"; printf "X-API-Key: %s\\n" "$secret" | curl --fail --silent --show-error --max-time 60 -H @- -H "Content-Type: application/json" --data-binary @/run/search-body.json --output /run/search-response.json http://app:8080/api/v1/knowledge-bases/'"$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kb_id"])' "$temp_dir/retrieval-request.json")"'/hybrid-search'

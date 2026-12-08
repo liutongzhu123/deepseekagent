@@ -4,7 +4,7 @@
 
 `scripts/cnz_restore_compose_contract.py` 读取已渲染的 Compose JSON 和权限受限的快照镜像 ID 清单，验证 CNZ 服务拓扑，再生成唯一命名、不可对外发布端口的临时恢复配置。它不会启动容器、创建卷/网络、导入数据或清理资源。
 
-此合同已用锁定的 WeKnora v0.9.1 源码和 CNZ `docker-compose.testkb.override.yml` 实际渲染核对：6 个服务、6 个镜像引用、5 个卷、0 个发布端口、1 个 internal bridge 网络。校验通过时，服务的 `pull_policy` 均为 `never`；PostgreSQL 健康探针改为 exec-form 参数，避免将用户名和数据库名送入 shell。镜像门禁验证快照记录的 6 个不可变 image ID 均在本机缓存中，并验证当前 CNZ 容器仍使用预期服务引用且运行中；恢复配置把快照 image ID 绑定到本次唯一临时镜像 tag，并将预期 ID 写入恢复容器标签。因此快照镜像可与当前运行镜像不同，但恢复容器创建后仍须与快照 ID 完全相同。此结果是 Compose 配置检查；没有启动容器、创建卷/网络、导入数据或进行检索。internal bridge 仅表示没有外部路由；宿主机桥接地址及宿主机非 loopback 监听端口的可达性未动态验证。
+此合同已用锁定的 WeKnora v0.9.1 源码和 CNZ `docker-compose.testkb.override.yml` 实际渲染核对：6 个服务、6 个镜像引用、5 个卷、0 个发布端口、1 个 internal bridge 网络。校验通过时，服务的 `pull_policy` 均为 `never`；PostgreSQL 健康探针改为 exec-form 参数，避免将用户名和数据库名送入 shell。镜像门禁验证快照记录的 6 个不可变 image ID 均在本机缓存中，并验证当前 CNZ 容器仍使用预期服务引用且运行中；恢复配置使用同仓库的不可变 RepoDigest 并将预期 image ID 写入恢复容器标签。因此快照镜像可与当前运行镜像不同，但恢复容器创建后仍须与快照 ID 完全相同。此结果是 Compose 配置检查；没有启动容器、创建卷/网络、导入数据或进行检索。internal bridge 仅表示没有外部路由；宿主机桥接地址及宿主机非 loopback 监听端口的可达性未动态验证。
 
 ## 失败场景与测试
 
@@ -16,17 +16,17 @@
 | F4 | 非预期主机 bind、release 配置缺失或 symlink | `test_F4_rejects_any_additional_host_bind`; `test_F4_rejects_symlinked_release_config_outside_release` |
 | F5 | 注册/OIDC/profile 或 DB、Redis、Ollama 地址不符合本地服务合同 | `test_F5_requires_closed_cnz_auth_and_internal_service_endpoints` |
 | F6 | 镜像引用、数据卷挂载与锁定的 CNZ 版式不符 | `test_F6_requires_expected_image_reference_and_exact_storage_layout` |
-| F7 | 恢复镜像禁止 pull、build 和自动重启 | `test_F7_disables_restart_and_build_for_temporary_recovery` |
+| F7 | 恢复镜像禁止 pull、build 和自动重启；API key 只写入确认是 tmpfs 的 `/dev/shm`，非 tmpfs 时拒绝 | `test_F7_disables_restart_and_build_for_temporary_recovery`; `test_F7_api_key_refuses_non_tmpfs_before_creating_secret_file` |
 | F8 | 容器、卷、网络均使用唯一 restore 名称和标记 | `test_F8_assigns_unique_scoped_names_internal_network_and_labels` |
 | F9 | 输入必须是私有普通文件并从已检查文件描述符读取；输出以 0600 权限原子发布且拒绝覆盖 | `test_F9_*` |
-| F10 | 快照镜像清单不完整/本机缺少快照镜像、活动 CNZ 服务引用或运行态错误时拒绝；配置用本次唯一临时 tag 固定快照镜像 | `test_F10_*`；恢复执行器 tag 碰撞见 `test_F6_existing_temporary_image_alias_aborts_without_retagging_it` |
+| F10 | 快照镜像清单不完整/本机缺少快照镜像、活动 CNZ 服务引用或运行态错误时拒绝；配置使用不可变 digest 固定快照镜像 | `test_F10_*` |
 | F11 | 恢复后的 public 表名和行数必须与快照基线完全一致 | `test_F11_accepts_only_exact_restored_public_table_baseline` |
 
 ## 实际恢复前的硬门槛
 
 1. 只使用已合并至 `main` 的恢复编排；目标机禁止手工覆盖代码。
 2. 先重新校验当前快照的 SHA-256 清单、权限和归档结构，并检查磁盘余量。新恢复验收还要求快照包含 `database-table-counts.txt`、`database_size_bytes`、runtime source fingerprint、运行 `.env`/`config.yaml` 的哈希和六个服务的 image ID（行数与数据库大小在写入服务停机窗口单独采集，不是与 `pg_dump` 同一数据库事务）；旧快照缺任一项时，必须重新生成快照。
-3. 镜像 ID 门禁在生成配置时从已校验快照的 metadata 读取镜像 ID，并用 `docker image inspect <image-id>` 验证本机缓存；另行核对现运行容器服务引用、运行态和 Compose 项目身份。恢复编排为快照镜像创建随机项目名作用域内的临时 tag，Compose 使用这些 tag 且设置 `pull_policy=never`；容器创建后再次比较实际 `.Image` 与快照 ID 标签。成功或失败退出时只删除本次登记且 ID 仍匹配的临时 tag；发现 tag 冲突不重打标签，发现 tag 已指向别的镜像不删除并报告清理失败。完整恢复编排仍必须持有与部署脚本相同的部署锁。
+3. 镜像 ID 门禁在生成配置时从已校验快照的 metadata 读取镜像 ID，并用 `docker image inspect <image-id>` 验证本机缓存；另行核对现运行容器服务引用、运行态和 Compose 项目身份。每个快照 image ID 必须有同仓库名的 RepoDigest，且 Docker 必须将该 digest 解析回同一 image ID；Compose 直接使用此不可变 digest 并设置 `pull_policy=never`，不改写共享 tag。容器创建后再次比较实际 `.Image` 与快照 ID 标签。完整恢复编排仍必须持有与部署脚本相同的部署锁。
 4. 渲染输入和输出都只能放在权限受限的临时目录，不能打印 Compose JSON 或环境值。端口清除 override 必须参与最终渲染；合同会拒绝仍有发布端口的模型。
 5. 恢复演练必须为容器、网络和卷使用全新的唯一项目名；前后复核标签筛出的五个 `yunan-persist` 容器与固定名称列表的容器 ID 完全相同、均健康，并比较其实际挂载的三个卷；同时复核原 CNZ 六容器和五卷指纹不变；最后只清理带本次 restore 标签的资源。
 6. 当前执行器会逐表比较数据库行数（来自快照 `database-table-counts.txt`），并在启动任何恢复服务前，将文件、Redis、以及存在时的 Ollama 卷重新流式打包，与快照归档逐项比较路径、类型、大小和 SHA-256 内容摘要；缺失、多余或变化均停止恢复。它也检查各服务健康、应用 `/health`、隔离前端首页可响应，并对指定合成 knowledge ID 执行检索且要求返回非空内容。该卷内容核对证明解包结果在启动服务前与归档一致，不证明 Redis/Ollama 启动后的业务可用性。交互式登录仍未验证。
@@ -45,8 +45,8 @@
 ### 镜像快照绑定修正（2026-12-08）
 
 - 首次 testkb 冷恢复在 `preflight` 安全停止；逐项只读诊断发现唯一失败条件：快照前端镜像 `sha256:562b7a8f…a36eac` 与当前运行前端镜像 `sha256:373f6332…9d9051` 不同。快照镜像仍在本机缓存，备份校验和、权限、部署源码指纹、配置/环境哈希、其余 5 个镜像和 CNZ/yunan-persist 健康状态均通过。
-- 修正设计为按快照 ID 建立随机 restore 项目专属的临时镜像 tag；隔离 Compose 只用该 tag 和 `pull_policy=never`。创建后仍核对容器 `.Image` 与快照 ID；退出清理先删本次容器/卷/网络，再仅删仍指向原 ID 的本次临时 tag。tag 碰撞不覆盖；tag 改指其他镜像时不删除并按清理失败处理。
-- 新回归覆盖快照/运行镜像不同、缓存缺失、临时 tag 冲突、创建后镜像 ID 不符、清理遇到外部 tag 变化和删除失败。针对性本地测试与 shell/Python 语法检查通过后，仍须经 PR CI 和一次隔离冷恢复验收；首次失败未创建临时容器、卷、网络或目录。
+- 第二方安全复核发现临时 tag 的 inspect/tag/remove 存在 TOCTOU，已撤销该方案。现在要求快照镜像有同仓库名的不可变 RepoDigest，并核实该 digest 解析回快照 image ID；隔离 Compose 直接使用该 digest，禁止 pull/build，不创建或清理共享 tag。
+- 一次性 WeKnora key 改存到确认过的 `/dev/shm` tmpfs，权限 0600，helper 只读挂载；正常 EXIT trap 删除并回读确认不存在。SIGKILL 时 trap 不运行，但该文件仍只在内存文件系统，重启后不会保留。新增非 tmpfs 拒绝用例。快照/运行镜像不同、缓存缺失、RepoDigest 缺失/仓库错配/不能解析回快照 ID、活动 CNZ 身份错误及创建后镜像 ID 不符也有对应回归。针对性本地测试与 shell/Python 语法检查通过后，仍须经 PR CI 和一次隔离冷恢复验收；首次失败未创建临时容器、卷、网络或目录。
 
 ### 最新进展（2026-12-03）
 
@@ -71,7 +71,7 @@
 
 恢复执行器的失败清单（每项需有失败路径测试）：
 
-当前自动化测试覆盖 CLI 参数/密钥门禁、输出成功标记门禁、生成脚本语法、各阶段执行顺序、部署锁冲突、备份与恢复源码指纹一致、持久栈固定容器名与 Compose 标签不一致/服务停止/不健康时拒绝、快照镜像缺失或清单损坏拒绝、随机临时镜像 tag 冲突与清理时只删除 ID 匹配的 tag、创建后镜像 ID 不符、归档与解包后卷内容的缺失/多余/变化及非法归档拒绝、只接受指定且非空合成检索结果、容器/卷/网络逐类标签清理、资源列表查询失败及清理后读回失败时拒绝成功、备份元数据字段，以及 tar 绝对/穿越路径、重复成员、非目录祖先、hard link/特殊文件和软链接逃逸、悬空、链式、链接下成员等拒绝。链接下成员顺序前后变化均拒绝。归档内目标存在且不经链接链的相对软链接会被保留，并在 F10 中按原始目标字符串核对；软链接增删或目标改变均失败。空间门禁覆盖 Docker 自定义 `DockerRootDir`、读取失败、Docker/备份/临时文件系统余量不足以及超过 int64 的空间计算。远端 Docker/数据库阶段的端到端故障注入（数据库导入/行数、服务健康、远端检索 HTTP 和前后全栈指纹漂移）尚未在 testkb 动态执行；这些仍须在隔离环境补足可重复验证，且不得把本地脚本片段测试说成恢复验收。
+当前自动化测试覆盖 CLI 参数/密钥门禁、输出成功标记门禁、生成脚本语法、各阶段执行顺序、部署锁冲突、备份与恢复源码指纹一致、持久栈固定容器名与 Compose 标签不一致/服务停止/不健康时拒绝、快照镜像缺失或清单损坏拒绝、RepoDigest 缺失/错仓/解析到错误 image ID 时拒绝、创建后镜像 ID 不符、归档与解包后卷内容的缺失/多余/变化及非法归档拒绝、只接受指定且非空合成检索结果、容器/卷/网络逐类标签清理、资源列表查询失败及清理后读回失败时拒绝成功、备份元数据字段，以及 tar 绝对/穿越路径、重复成员、非目录祖先、hard link/特殊文件和软链接逃逸、悬空、链式、链接下成员等拒绝。链接下成员顺序前后变化均拒绝。归档内目标存在且不经链接链的相对软链接会被保留，并在 F10 中按原始目标字符串核对；软链接增删或目标改变均失败。空间门禁覆盖 Docker 自定义 `DockerRootDir`、读取失败、Docker/备份/临时文件系统余量不足以及超过 int64 的空间计算。远端 Docker/数据库阶段的端到端故障注入（数据库导入/行数、服务健康、远端检索 HTTP 和前后全栈指纹漂移）尚未在 testkb 动态执行；这些仍须在隔离环境补足可重复验证，且不得把本地脚本片段测试说成恢复验收。
 
 - F1 非授权目标、非法快照路径或非 `main` 代码：不发起远端写入。
 - F2 无法获取部署锁、原 CNZ/持久栈不健康或运行拓扑漂移：不创建 restore 资源。
