@@ -66,7 +66,10 @@ def test_F13_generated_compose_project_name_uses_lowercase_utc_suffix(date_value
     start = script.index(marker)
     end = script.index("\n}", start) + 2
     function = script[start:end]
-    wrapper = f'''date() {{ printf '%s\\n' {date_value!r}; }}
+    wrapper = f'''date() {{
+  [[ "$1" == -u && "$2" == +%Y%m%dt%H%M%Sz ]] || {{ echo F13_BAD_DATE_FORMAT; return 92; }}
+  printf '%s\\n' {date_value!r}
+}}
 od() {{ printf ' %s\\n' {random_suffix!r}; }}
 {function}
 new_restore_project_name

@@ -262,7 +262,7 @@ for container in cnz-weknora-app cnz-weknora-frontend cnz-weknora-docreader cnz-
 done
 new_restore_project_name() {
   local timestamp suffix
-  timestamp="$(date -u +%Y%m%dt%H%M%sz)"
+  timestamp="$(date -u +%Y%m%dt%H%M%Sz)"
   suffix="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   [[ "$timestamp" =~ ^[0-9]{8}t[0-9]{6}z$ && "$suffix" =~ ^[0-9a-f]{8}$ ]] || { echo F13_PROJECT_NAME; return 1; }
   printf 'cnz-restore-%s-%s\n' "$timestamp" "$suffix"
