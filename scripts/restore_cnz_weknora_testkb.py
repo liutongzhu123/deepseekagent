@@ -18,6 +18,7 @@ F11 Docker data-root discovery fails, or an inspected filesystem has insufficien
 F12 missing, conflicting, symlinked, or mismatched deployment-source markers: do not restore from an unproven release.
 F13 generated temporary project names must use lowercase Compose-safe UTC timestamps; reject an invalid generated name before creating restore resources.
 F14 fingerprint commands can fail or a container can omit optional health state; fail closed and never hash a partial container/volume list.
+F15 database restore failures expose only exact allowlisted stage/step markers, never command output, SQL text, or the API key.
 
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
@@ -431,7 +432,9 @@ fi
 echo "CNZ_RESTORE_VOLUME_ARCHIVES_OK=$volume_archive_count"
 
 phase=restore_database
+echo CNZ_RESTORE_DB_STEP=postgres_start
 docker start "$restore_project-postgres" >/dev/null
+echo CNZ_RESTORE_DB_STEP=postgres_wait
 ready=0
 for _ in $(seq 1 90); do
   status="$(docker inspect -f '{{.State.Health.Status}}' "$restore_project-postgres" 2>/dev/null || true)"
@@ -439,7 +442,11 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 test "$ready" -eq 1 || { echo F7_POSTGRES_NOT_READY; exit 71; }
+echo CNZ_RESTORE_DB_STEP=postgres_healthy
+echo CNZ_RESTORE_DB_STEP=dump_restore
 docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" -' < "$backup/database.dump"
+echo CNZ_RESTORE_DB_STEP=dump_restore_done
+echo CNZ_RESTORE_DB_STEP=row_count_query
 docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atq' > "$temp_dir/restored-counts.txt" <<'SQL'
 CREATE TEMP TABLE cnz_table_counts (
   qualified_name text NOT NULL,
@@ -462,6 +469,8 @@ SELECT qualified_name || '|' || row_count::text
 FROM pg_temp.cnz_table_counts
 ORDER BY qualified_name COLLATE "C";
 SQL
+echo CNZ_RESTORE_DB_STEP=row_count_query_done
+echo CNZ_RESTORE_DB_STEP=row_count_validation
 python3 - "$contract_source" "$backup/database-table-counts.txt" "$temp_dir/restored-counts.txt" <<'PY'
 import importlib.util, pathlib, sys
 spec=importlib.util.spec_from_file_location("cnz_restore_contract", sys.argv[1]); module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
@@ -563,14 +572,35 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
     output = (result.stdout + result.stderr).decode("utf-8", "replace")
     if result.returncode != 0 or b"CNZ_RESTORE_CLEANED_OK" not in result.stdout:
         match = re.search(r"CNZ_RESTORE_FAILED_PHASE=([a-z_]+)", output)
-        phase = match.group(1) if match else "preflight_or_cleanup"
+        allowed_phases = {
+            "preflight", "archive_preflight", "render_compose", "create_isolated_resources",
+            "image_identity", "restore_archives", "restore_database", "health_and_smoke",
+            "synthetic_retrieval", "verified", "cleanup",
+        }
+        phase_candidate = match.group(1) if match else "unknown"
+        phase = phase_candidate if phase_candidate in allowed_phases and api_key not in phase_candidate else "unknown"
+        allowed_database_steps = {
+            "CNZ_RESTORE_DB_STEP=postgres_start",
+            "CNZ_RESTORE_DB_STEP=postgres_wait",
+            "CNZ_RESTORE_DB_STEP=postgres_healthy",
+            "CNZ_RESTORE_DB_STEP=dump_restore",
+            "CNZ_RESTORE_DB_STEP=dump_restore_done",
+            "CNZ_RESTORE_DB_STEP=row_count_query",
+            "CNZ_RESTORE_DB_STEP=row_count_query_done",
+            "CNZ_RESTORE_DB_STEP=row_count_validation",
+        }
+        safe_diagnostics = [
+            line for line in output.splitlines()
+            if line in allowed_database_steps and api_key not in line
+        ]
+        diagnostic_suffix = f"; diagnostics={','.join(safe_diagnostics)}" if safe_diagnostics else ""
         if "F8_CLEANUP_INCOMPLETE" in output:
             raise RuntimeError("F8: restore failed; tagged temporary resources may remain")
         if "F9_PERSISTENCE_DRIFT" in output:
             raise RuntimeError("F9: restore stopped because yunan-persist state changed")
         if "F12_RELEASE_SOURCE_MARKER" in output:
             raise RuntimeError("F12: release source marker is missing, conflicting, or does not match the snapshot")
-        raise RuntimeError(f"F2-F7: isolated restore stopped safely at stage {phase}")
+        raise RuntimeError(f"F2-F7: isolated restore stopped safely at stage {phase}{diagnostic_suffix}")
     if b"CNZ_RESTORE_VERIFIED" not in result.stdout:
         raise RuntimeError("F7: cleanup succeeded but the restore verification marker is missing")
     if b"CNZ_RESTORE_RETRIEVAL_OK=1" not in result.stdout:

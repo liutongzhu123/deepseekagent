@@ -127,7 +127,11 @@ def test_F8_F9_F12_remote_failures_are_sanitized(monkeypatch, failure):
     monkeypatch.setenv("P0_WEKNORA_API_KEY", "do-not-leak-this-api-key")
     monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
     output, code = {
-        "error": ("CNZ_RESTORE_FAILED_PHASE=restore_database", 1),
+        "error": (
+            "CNZ_RESTORE_DB_STEP=dump_restore\npg_restore: error: private SQL details\n"
+            "CNZ_RESTORE_FAILED_PHASE=restore_database\nP0_WEKNORA_API_KEY=do-not-leak-this-api-key",
+            1,
+        ),
         "cleanup": ("F8_CLEANUP_INCOMPLETE\nCNZ_RESTORE_REMAINS container=private", 91),
         "persist": ("F9_PERSISTENCE_DRIFT", 91),
         "marker": ("F12_RELEASE_SOURCE_MARKER", 46),
@@ -142,6 +146,52 @@ def test_F8_F9_F12_remote_failures_are_sanitized(monkeypatch, failure):
         assert "yunan-persist" in str(error.value)
     if failure == "marker":
         assert "source marker" in str(error.value)
+    if failure == "error":
+        assert "stage restore_database" in str(error.value)
+        assert "CNZ_RESTORE_DB_STEP=dump_restore" in str(error.value)
+        assert "private SQL details" not in str(error.value)
+
+
+def test_F15_database_failure_reports_only_allowlisted_step_markers(monkeypatch):
+    monkeypatch.setenv("P0_WEKNORA_API_KEY", "do-not-leak-this-api-key")
+    monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
+    output = (
+        "CNZ_RESTORE_DB_STEP=row_count_validation\n"
+        "ERROR: private row details\n"
+        "CNZ_RESTORE_DB_STEP=do-not-leak-this-api-key\n"
+        "F15_DO_NOT_LEAK_THIS_API_KEY\nCNZ_RESTORE_FAILED_PHASE=restore_database"
+    )
+    monkeypatch.setattr(restore.base, "remote", lambda *a, **k: completed(output, 1))
+    with pytest.raises(RuntimeError) as error:
+        restore.restore("yunan-101", BACKUP, **REQUEST)
+    assert "CNZ_RESTORE_DB_STEP=row_count_validation" in str(error.value)
+    assert "private row details" not in str(error.value)
+    assert "do-not-leak-this-api-key" not in str(error.value)
+
+
+def test_F15_api_key_that_matches_a_valid_step_name_is_not_echoed(monkeypatch):
+    monkeypatch.setenv("P0_WEKNORA_API_KEY", "dump_restore")
+    monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
+    output = (
+        "CNZ_RESTORE_DB_STEP=dump_restore\n"
+        "CNZ_RESTORE_FAILED_PHASE=restore_database"
+    )
+    monkeypatch.setattr(restore.base, "remote", lambda *a, **k: completed(output, 1))
+    with pytest.raises(RuntimeError) as error:
+        restore.restore("yunan-101", BACKUP, **REQUEST)
+    assert "stage restore_database" in str(error.value)
+    assert "dump_restore" not in str(error.value)
+
+
+def test_F15_api_key_that_matches_a_valid_phase_name_is_not_echoed(monkeypatch):
+    monkeypatch.setenv("P0_WEKNORA_API_KEY", "restore_database")
+    monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
+    output = "CNZ_RESTORE_FAILED_PHASE=restore_database"
+    monkeypatch.setattr(restore.base, "remote", lambda *a, **k: completed(output, 1))
+    with pytest.raises(RuntimeError) as error:
+        restore.restore("yunan-101", BACKUP, **REQUEST)
+    assert "stage unknown" in str(error.value)
+    assert "restore_database" not in str(error.value)
 
 
 @pytest.mark.parametrize(
