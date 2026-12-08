@@ -17,6 +17,7 @@ F10 restored file/Redis/Ollama volume content or symlink target differs from its
 F11 Docker data-root discovery fails, or an inspected filesystem has insufficient free space: do not create restore resources.
 F12 missing, conflicting, symlinked, or mismatched deployment-source markers: do not restore from an unproven release.
 F13 generated temporary project names must use lowercase Compose-safe UTC timestamps; reject an invalid generated name before creating restore resources.
+F14 fingerprint commands can fail or a container can omit optional health state; fail closed and never hash a partial container/volume list.
 
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
@@ -78,36 +79,64 @@ PY
 }
 
 project_fingerprint() {
-  local project="$1" expected_count="$2" expected_volumes="$3" containers volumes names labeled
+  local project="$1" expected_count="$2" expected_volumes="$3" containers volumes names labeled name container_id project_label running health expected_containers volume_identities expected_volume_identities
   if [ "$project" = yunan-persist ]; then
     names="yunan-persist-app-1 yunan-persist-frontend-1 yunan-persist-docreader-1 yunan-persist-postgres-1 yunan-persist-redis-1"
     containers=""
     for name in $names; do
-      test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$name")" = yunan-persist
-      test "$(docker inspect -f '{{.State.Running}}' "$name")" = true
-      test "$(docker inspect -f '{{.State.Health.Status}}' "$name")" = healthy
-      containers+="$(docker inspect -f '{{.Id}}' "$name")"$'\n'
+      project_label="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$name")" || return 1
+      test "$project_label" = yunan-persist || return 1
+      running="$(docker inspect -f '{{.State.Running}}' "$name")" || return 1
+      test "$running" = true || return 1
+      health="$(docker inspect -f '{{.State.Health.Status}}' "$name")" || return 1
+      test "$health" = healthy || return 1
+      container_id="$(docker inspect -f '{{.Id}}' "$name")" || return 1
+      containers+="$container_id"$'\n'
     done
-    containers="$(printf '%s' "$containers" | sort)"
-    labeled="$(docker ps -q --filter 'label=com.docker.compose.project=yunan-persist' | sort)"
-    test "$containers" = "$labeled"
+    containers="$(printf '%s' "$containers" | sort)" || return 1
+    labeled="$(docker ps -q --no-trunc --filter 'label=com.docker.compose.project=yunan-persist' | sort)" || return 1
+    test "$containers" = "$labeled" || return 1
+  elif [ "$project" = cnz-weknora ]; then
+    names="cnz-weknora-app cnz-weknora-frontend cnz-weknora-docreader cnz-weknora-postgres cnz-weknora-redis cnz-weknora-ollama"
+    expected_containers=""
+    for name in $names; do
+      project_label="$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$name")" || return 1
+      test "$project_label" = cnz-weknora || return 1
+      running="$(docker inspect -f '{{.State.Running}}' "$name")" || return 1
+      test "$running" = true || return 1
+      if [ "$name" != cnz-weknora-frontend ]; then
+        health="$(docker inspect -f '{{.State.Health.Status}}' "$name")" || return 1
+        test "$health" = healthy || return 1
+      fi
+      container_id="$(docker inspect -f '{{.Id}}' "$name")" || return 1
+      expected_containers+="$container_id"$'\n'
+    done
+    expected_containers="$(printf '%s' "$expected_containers" | sort)" || return 1
+    labeled="$(docker ps -q --no-trunc --filter 'label=com.docker.compose.project=cnz-weknora')" || return 1
+    labeled="$(printf '%s\n' "$labeled" | sed '/^$/d' | sort)" || return 1
+    test "$expected_containers" = "$labeled" || return 1
+    containers="$labeled"
   else
-    containers="$(docker ps -q --filter "label=com.docker.compose.project=$project" | sort)"
+    containers="$(docker ps -q --filter "label=com.docker.compose.project=$project" | sort)" || return 1
   fi
-  test "$(printf '%s\n' "$containers" | sed '/^$/d' | wc -l)" -eq "$expected_count"
+  test "$(printf '%s\n' "$containers" | sed '/^$/d' | wc -l)" -eq "$expected_count" || return 1
   while IFS= read -r container; do
     [ -n "$container" ] || continue
-    docker inspect -f '{{.Name}}|{{.Id}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$container"
-  done <<< "$containers" | sort > "$temp_dir/$project-containers.txt"
-  volumes="$(while IFS= read -r container; do [ -n "$container" ] || continue; docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$container"; done <<< "$containers" | sed '/^$/d' | sort -u)"
-  test "$(printf '%s\n' "$volumes" | sed '/^$/d' | wc -l)" -eq "$expected_volumes"
+    docker inspect -f '{{.Name}}|{{.Id}}|{{.State.Status}}|{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{end}}{{end}}' "$container" || return 1
+  done <<< "$containers" | sort > "$temp_dir/$project-containers.txt" || return 1
+  volumes="$(while IFS= read -r container; do [ -n "$container" ] || continue; docker inspect -f '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}}{{"\n"}}{{end}}{{end}}' "$container" || exit 1; done <<< "$containers" | sed '/^$/d' | sort -u)" || return 1
+  test "$(printf '%s\n' "$volumes" | sed '/^$/d' | wc -l)" -eq "$expected_volumes" || return 1
+  if [ "$project" = cnz-weknora ]; then
+    volume_identities="$(while IFS= read -r volume; do [ -n "$volume" ] || continue; docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}|{{index .Labels "com.docker.compose.volume"}}' "$volume" || exit 1; done <<< "$volumes" | sed '/^$/d' | sort)" || return 1
+    expected_volume_identities="$(printf '%s\n' cnz-weknora\|data-files cnz-weknora\|docreader-tmp cnz-weknora\|ollama-data cnz-weknora\|postgres-data cnz-weknora\|redis-data | sort)" || return 1
+    test "$volume_identities" = "$expected_volume_identities" || return 1
+  fi
   while IFS= read -r volume; do
     [ -n "$volume" ] || continue
-    docker volume inspect -f '{{.Name}}|{{.Driver}}|{{.Mountpoint}}|{{index .Labels "com.docker.compose.project"}}' "$volume"
-  done <<< "$volumes" | sort > "$temp_dir/$project-volumes.txt"
-  cat "$temp_dir/$project-containers.txt" "$temp_dir/$project-volumes.txt" | sha256sum | cut -d' ' -f1
+    docker volume inspect -f '{{.Name}}|{{.Driver}}|{{.Mountpoint}}|{{index .Labels "com.docker.compose.project"}}|{{index .Labels "com.docker.compose.volume"}}' "$volume" || return 1
+  done <<< "$volumes" | sort > "$temp_dir/$project-volumes.txt" || return 1
+  cat "$temp_dir/$project-containers.txt" "$temp_dir/$project-volumes.txt" | sha256sum | cut -d' ' -f1 || return 1
 }
-
 restore_resources_absent() {
   local containers volumes networks
   containers="$(docker ps -aq --filter "label=cnz.restore.project=$restore_project")" || return 1

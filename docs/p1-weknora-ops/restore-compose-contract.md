@@ -23,6 +23,7 @@
 | F11 | 恢复后的 public 表名和行数必须与快照基线完全一致 | `test_F11_accepts_only_exact_restored_public_table_baseline` |
 | F12 | 部署来源标记缺失、冲突、为 symlink 或与快照 SHA 不符时拒绝 | `test_F12_release_marker_accepts_one_exact_main_or_code_marker`; `test_F12_release_marker_rejects_symlink` |
 | F13 | 生成的临时项目名必须为 Compose 接受的小写格式；随机后缀或时间格式异常时，在创建资源前拒绝 | `test_F13_generated_compose_project_name_uses_lowercase_utc_suffix` |
+| F14 | 指纹采集必须显式检查命令退出状态；容器集合绑定六个固定服务，CNZ 卷集合绑定项目标签与五个 Compose 逻辑卷。前端没有 Health 字段时跳过该字段，但仍须完整采集容器 | `test_F9_fingerprint_requires_named_persistence_containers_to_match_project_and_health`; `test_F14_cnz_fingerprint_keeps_frontend_without_health_state_and_fails_closed` |
 
 ## 实际恢复前的硬门槛
 
