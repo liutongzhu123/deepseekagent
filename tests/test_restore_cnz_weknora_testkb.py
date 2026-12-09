@@ -1033,6 +1033,13 @@ def test_remote_script_parses_and_contains_no_literal_secret(tmp_path):
     assert "__RETRIEVAL_REQUEST_B64__" not in script
 
 
+def test_F16_pg_restore_consumes_archive_from_stdin_without_dash_filename():
+    script = restore.REMOTE_RESTORE
+    command = 'pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+    assert command in script
+    assert command + " -' < \"$backup/database.dump\"" not in script
+
+
 def test_F7_remote_script_rejects_multiline_or_incomplete_secrets():
     with pytest.raises(ValueError, match="invalid shape"):
         restore.build_remote_script("line1\nline2", REQUEST, b"source")
