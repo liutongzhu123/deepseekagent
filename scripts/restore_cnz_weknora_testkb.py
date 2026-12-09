@@ -19,6 +19,7 @@ F12 missing, conflicting, symlinked, or mismatched deployment-source markers: do
 F13 generated temporary project names must use lowercase Compose-safe UTC timestamps; reject an invalid generated name before creating restore resources.
 F14 fingerprint commands can fail or a container can omit optional health state; fail closed and never hash a partial container/volume list.
 F15 database restore failures expose only exact allowlisted stage/step markers, never command output, SQL text, or the API key.
+F16 pg_restore reads the archive from stdin only when the filename argument is omitted; passing '-' is treated as an input path and aborts the isolated restore.
 
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
@@ -444,7 +445,7 @@ done
 test "$ready" -eq 1 || { echo F7_POSTGRES_NOT_READY; exit 71; }
 echo CNZ_RESTORE_DB_STEP=postgres_healthy
 echo CNZ_RESTORE_DB_STEP=dump_restore
-docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB" -' < "$backup/database.dump"
+docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$backup/database.dump"
 echo CNZ_RESTORE_DB_STEP=dump_restore_done
 echo CNZ_RESTORE_DB_STEP=row_count_query
 docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atq' > "$temp_dir/restored-counts.txt" <<'SQL'
