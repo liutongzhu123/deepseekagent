@@ -20,6 +20,7 @@ F13 generated temporary project names must use lowercase Compose-safe UTC timest
 F14 fingerprint commands can fail or a container can omit optional health state; fail closed and never hash a partial container/volume list.
 F15 database restore failures expose only exact allowlisted stage/step markers, never command output, SQL text, or the API key.
 F16 pg_restore reads the archive from stdin only when the filename argument is omitted; passing '-' is treated as an input path and aborts the isolated restore.
+F17 PostgreSQL health can briefly pass on the initialization-only Unix socket; do not import until authenticated SQL succeeds over TCP.
 
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
@@ -436,14 +437,23 @@ phase=restore_database
 echo CNZ_RESTORE_DB_STEP=postgres_start
 docker start "$restore_project-postgres" >/dev/null
 echo CNZ_RESTORE_DB_STEP=postgres_wait
-ready=0
-for _ in $(seq 1 90); do
-  status="$(docker inspect -f '{{.State.Health.Status}}' "$restore_project-postgres" 2>/dev/null || true)"
-  if [ "$status" = healthy ]; then ready=1; break; fi
-  sleep 2
-done
-test "$ready" -eq 1 || { echo F7_POSTGRES_NOT_READY; exit 71; }
-echo CNZ_RESTORE_DB_STEP=postgres_healthy
+wait_for_postgres_sql() {
+  local attempts="$1" delay="$2" attempt result
+  for attempt in $(seq 1 "$attempts"); do
+    if result="$(docker exec "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atqc "SELECT 1"' 2>/dev/null)" \
+      && [ "$result" = "1" ]; then
+      return 0
+    fi
+    if [ "$attempt" -lt "$attempts" ]; then sleep "$delay"; fi
+  done
+  return 1
+}
+if wait_for_postgres_sql 90 2; then
+  echo CNZ_RESTORE_DB_STEP=postgres_ready
+else
+  echo F17_POSTGRES_SQL_NOT_READY
+  exit 71
+fi
 echo CNZ_RESTORE_DB_STEP=dump_restore
 docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$backup/database.dump"
 echo CNZ_RESTORE_DB_STEP=dump_restore_done
@@ -583,7 +593,7 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
         allowed_database_steps = {
             "CNZ_RESTORE_DB_STEP=postgres_start",
             "CNZ_RESTORE_DB_STEP=postgres_wait",
-            "CNZ_RESTORE_DB_STEP=postgres_healthy",
+            "CNZ_RESTORE_DB_STEP=postgres_ready",
             "CNZ_RESTORE_DB_STEP=dump_restore",
             "CNZ_RESTORE_DB_STEP=dump_restore_done",
             "CNZ_RESTORE_DB_STEP=row_count_query",
@@ -601,6 +611,8 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
             raise RuntimeError("F9: restore stopped because yunan-persist state changed")
         if "F12_RELEASE_SOURCE_MARKER" in output:
             raise RuntimeError("F12: release source marker is missing, conflicting, or does not match the snapshot")
+        if "F17_POSTGRES_SQL_NOT_READY" in output:
+            raise RuntimeError("F17: PostgreSQL did not accept an authenticated TCP query before timeout")
         raise RuntimeError(f"F2-F7: isolated restore stopped safely at stage {phase}{diagnostic_suffix}")
     if b"CNZ_RESTORE_VERIFIED" not in result.stdout:
         raise RuntimeError("F7: cleanup succeeded but the restore verification marker is missing")
