@@ -63,6 +63,7 @@ uv run --python 3.12 python scripts/restore_cnz_weknora_testkb.py \
 - `CNZ_VOLUME_CONTENTS_MISMATCH` 或 `CNZ_VOLUME_CONTENTS_INVALID` 表示快照归档和还原卷不同/不可安全读取；服务不会启动，恢复只清理本次带标签资源。
 - `F8_CLEANUP_INCOMPLETE` 表示清理/枚举/清理后读回失败；按本次 `cnz.restore.project` 标签只读盘点，保留现场并先复核，不要扩大清理范围。
 - `F9_PERSISTENCE_DRIFT` 或 `F9_SOURCE_STACK_DRIFT` 表示原栈指纹发生变化或无法核实；停止所有后续写操作并复核目标环境。
+- `F17_POSTGRES_SQL_NOT_READY` 表示 PostgreSQL 未在限定时间内通过 TCP 接受认证 SQL；恢复尚未开始数据库导入，脚本只清理本次隔离资源。
 - `SIGKILL`、主机掉电等不可捕获中断不会运行 shell trap。此时不能声称已清理；先只读盘点本次唯一 restore 标签和受限临时目录，再恢复执行前必须确认残留归属。
 - 不要因旧快照不兼容而修改校验门禁。重新生成新备份后再试。
 

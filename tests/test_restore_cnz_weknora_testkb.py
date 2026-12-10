@@ -122,7 +122,7 @@ def test_F3_backup_and_restore_source_fingerprints_match_on_files_modes_and_syml
     assert fingerprints[0] == fingerprints[1]
 
 
-@pytest.mark.parametrize("failure", ["error", "cleanup", "persist", "marker"])
+@pytest.mark.parametrize("failure", ["error", "cleanup", "persist", "marker", "pg_not_ready"])
 def test_F8_F9_F12_remote_failures_are_sanitized(monkeypatch, failure):
     monkeypatch.setenv("P0_WEKNORA_API_KEY", "do-not-leak-this-api-key")
     monkeypatch.setattr(restore.base, "main_sha", lambda: "a" * 40)
@@ -135,6 +135,7 @@ def test_F8_F9_F12_remote_failures_are_sanitized(monkeypatch, failure):
         "cleanup": ("F8_CLEANUP_INCOMPLETE\nCNZ_RESTORE_REMAINS container=private", 91),
         "persist": ("F9_PERSISTENCE_DRIFT", 91),
         "marker": ("F12_RELEASE_SOURCE_MARKER", 46),
+        "pg_not_ready": ("F17_POSTGRES_SQL_NOT_READY\nFATAL: private SQL details", 71),
     }[failure]
     monkeypatch.setattr(restore.base, "remote", lambda *a, **k: completed(output, code))
     with pytest.raises(RuntimeError) as error:
@@ -146,6 +147,9 @@ def test_F8_F9_F12_remote_failures_are_sanitized(monkeypatch, failure):
         assert "yunan-persist" in str(error.value)
     if failure == "marker":
         assert "source marker" in str(error.value)
+    if failure == "pg_not_ready":
+        assert "F17" in str(error.value)
+        assert "private SQL details" not in str(error.value)
     if failure == "error":
         assert "stage restore_database" in str(error.value)
         assert "CNZ_RESTORE_DB_STEP=dump_restore" in str(error.value)
@@ -1038,6 +1042,81 @@ def test_F16_pg_restore_consumes_archive_from_stdin_without_dash_filename():
     command = 'pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
     assert command in script
     assert command + " -' < \"$backup/database.dump\"" not in script
+
+
+def _run_postgres_readiness_function(tmp_path, *, successes_before_ready, include_restore_gate=False):
+    script = restore.REMOTE_RESTORE
+    start = script.index("wait_for_postgres_sql() {")
+    end = script.index("\n}", start) + 2
+    function = script[start:end]
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    attempts_file = tmp_path / "attempts"
+    commands_file = tmp_path / "commands"
+    docker = fake_bin / "docker"
+    docker.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s\\n' \"$*\" >> '{commands_file}'\n"
+        f"count=$(cat '{attempts_file}' 2>/dev/null || printf 0)\n"
+        "count=$((count + 1))\n"
+        f"printf '%s' \"$count\" > '{attempts_file}'\n"
+        f"if [ \"$count\" -gt {successes_before_ready} ]; then printf 1; exit 0; fi\n"
+        "exit 1\n",
+        encoding="ascii",
+    )
+    docker.chmod(0o700)
+    sleep = fake_bin / "sleep"
+    sleep.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+    sleep.chmod(0o700)
+    invocation = "wait_for_postgres_sql 5 0"
+    if include_restore_gate:
+        gate_start = script.index("if wait_for_postgres_sql 90 2; then")
+        restore_start = script.index(
+            'docker exec -i "$restore_project-postgres" sh -c '
+            "'PGPASSWORD=\"$POSTGRES_PASSWORD\" pg_restore",
+            gate_start,
+        )
+        restore_end = script.index("\n", restore_start)
+        invocation = script[gate_start:restore_end]
+    result = subprocess.run(
+        ["bash", "-c", f'{function}\nrestore_project=cnz-restore-test\n{invocation}'],
+        env={"PATH": f"{fake_bin}:{os.environ.get('PATH', os.defpath)}",
+             "ATTEMPTS_FILE": str(attempts_file)},
+        capture_output=True,
+        text=True,
+    )
+    commands = commands_file.read_text(encoding="ascii")
+    return result, int(attempts_file.read_text(encoding="ascii")), commands
+
+
+def test_F17_postgres_readiness_retries_until_authenticated_tcp_query_succeeds(tmp_path):
+    result, attempts, _ = _run_postgres_readiness_function(tmp_path, successes_before_ready=2)
+    assert result.returncode == 0
+    assert attempts == 3
+    assert '-h 127.0.0.1' in restore.REMOTE_RESTORE
+    assert '"SELECT 1"' in restore.REMOTE_RESTORE
+    assert restore.REMOTE_RESTORE.index("CNZ_RESTORE_DB_STEP=postgres_ready") < restore.REMOTE_RESTORE.index(
+        "CNZ_RESTORE_DB_STEP=dump_restore"
+    )
+
+
+def test_F17_postgres_readiness_fails_closed_after_bounded_retries(tmp_path):
+    result, attempts, _ = _run_postgres_readiness_function(tmp_path, successes_before_ready=99)
+    assert result.returncode != 0
+    assert attempts == 5
+
+
+def test_F17_readiness_timeout_exits_before_database_import(tmp_path):
+    result, attempts, commands = _run_postgres_readiness_function(
+        tmp_path,
+        successes_before_ready=999,
+        include_restore_gate=True,
+    )
+    assert result.returncode == 71
+    assert attempts == 90
+    assert "F17_POSTGRES_SQL_NOT_READY" in result.stdout
+    assert "CNZ_RESTORE_DB_STEP=dump_restore" not in result.stdout
+    assert "pg_restore" not in commands
 
 
 def test_F7_remote_script_rejects_multiline_or_incomplete_secrets():
