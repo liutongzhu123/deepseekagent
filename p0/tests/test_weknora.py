@@ -12,7 +12,9 @@ from app import standard_qa, standard_store, weknora
 # rewrite/search; F3 shared remote IDs across standards refuse, even across
 # hidden projects; F4 citations without an exact allowed ID are discarded; F5
 # scoped rerank and title-only publication reuse fail closed; F6 an authorized
-# remote chunk that cannot map to a local standard must not expose raw content.
+# remote chunk that cannot map to a local standard must not expose raw content;
+# F8 maps exact composite paragraphs, F9 rejects near-tie fuzzy citations, and
+# clause-filtered requests never narrow the local mapping corpus.
 
 
 def _record():
@@ -222,6 +224,93 @@ def test_weknora_search_maps_citations(monkeypatch):
     assert citation["page"] == 2
     assert citation["standard_no"] == "Q/TEST 123-2024"
     assert citation["quote"] == "外观应无缺陷。"
+
+
+def test_F9_near_tie_without_exact_text_stays_unmapped():
+    chunks = [{"text": text} for text in (
+        "外观应无裂纹、气泡、划痕等缺陷。", "外观应无裂纹、气泡、变形等缺陷。"
+    )]
+    remote = "外观不得存在裂纹、气泡、划痕、变形等缺陷。"
+    assert weknora._exact_local_matches(remote, chunks) == ([], True)
+    assert weknora.match_local_chunk(remote, chunks) is None
+
+
+def test_weknora_search_splits_composite_remote_chunk_into_exact_local_citations(monkeypatch):
+    _, kb = _synthetic_eval_kb()
+    chunks = kb["chunks"]
+    cfg = weknora.WeKnoraConfig(base_url="http://weknora.test", api_key="sk-test", kb_id="kb-synthetic")
+    by_identity = {(chunk["clause"], chunk["kind"]): chunk for chunk in chunks}
+    source_chunks = [by_identity[key] for key in (
+        ("5.2", "requirement"), ("5.3", "requirement"), ("5.3", "method")
+    )]
+    composite = "\n".join(chunk["text"] for chunk in source_chunks)
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"success": True, "data": [{
+            "id": "remote-composite",
+            "content": composite,
+            "knowledge_id": "kn-synthetic",
+            "score": 0.8,
+        }]})
+
+    monkeypatch.setattr(
+        weknora,
+        "_client",
+        lambda _cfg: httpx.Client(
+            base_url=cfg.base_url,
+            transport=httpx.MockTransport(handler),
+            headers={"X-API-Key": cfg.api_key},
+        ),
+    )
+    result = weknora.search(
+        "Q/DEMO 001-2026 的 5.3 阻燃性能要求是什么？",
+        chunks,
+        knowledge_ids=["kn-synthetic"],
+        cfg=cfg,
+        rerank=False,
+    )
+
+    assert [(item["clause"], item["kind"]) for item in result["citations"]] == [
+        ("5.2", "requirement"), ("5.3", "requirement"), ("5.3", "method")
+    ]
+    assert [item["quote"] for item in result["citations"]] == [chunk["text"] for chunk in source_chunks]
+    assert {item["weknora_chunk_id"] for item in result["citations"]} == {"remote-composite"}
+
+
+def test_F8_identical_text_with_distinct_citations_is_not_mapped_arbitrarily():
+    _, kb = _synthetic_eval_kb()
+    original = next(chunk for chunk in kb["chunks"] if chunk["clause"] == "5.3" and chunk["kind"] == "requirement")
+    duplicate = {**original, "clause": "5.7", "page": 9}
+
+    matches, exact_text_found = weknora._exact_local_matches(original["text"], [original, duplicate])
+
+    assert exact_text_found is True
+    assert matches == []
+    assert weknora.match_local_chunk(original["text"], [original, duplicate]) is None
+
+
+def test_F8_overlapping_short_text_is_not_split_into_a_separate_citation():
+    longer = {"standard_id": "std-1", "clause": "5.1", "text": "样品存在裂纹时应判定不合格。"}
+    shorter = {"standard_id": "std-1", "clause": "5.2", "text": "存在裂纹"}
+
+    matches, exact_text_found = weknora._exact_local_matches(
+        longer["text"], [longer, shorter]
+    )
+
+    assert exact_text_found is True
+    assert matches == [longer]
+
+
+def test_F8_partial_overlap_does_not_create_two_citations_without_a_boundary():
+    left = {"standard_id": "std-1", "clause": "5.1", "text": "abcdef"}
+    right = {"standard_id": "std-1", "clause": "5.2", "text": "defghi"}
+
+    matches, exact_text_found = weknora._exact_local_matches(
+        "abcdefghi", [left, right]
+    )
+
+    assert exact_text_found is True
+    assert matches == []
 
 
 def test_weknora_search_rejects_explicit_empty_scope_before_http(monkeypatch):
@@ -689,6 +778,7 @@ def test_F5_high_confidence_hint_expands_query_and_keeps_only_exact_local_citati
     result = standard_qa.answer_weknora(question, [kb])
     assert captured["knowledge_ids"] == ["kn-synthetic"]
     assert "5.3 阻燃性能 技术要求" in captured["query"]
+    assert target["text"] not in captured["query"]
     assert captured["top_k"] == 12
     assert result["found"] is True
     assert [(c["clause"], c["kind"], c["page"]) for c in result["citations"]] == [("5.3", "requirement", 2)]
@@ -715,3 +805,52 @@ def test_F5_missing_confident_local_citation_refuses_wrong_remote_result(monkeyp
     assert result["retrieval"]["local_citation_hint"] == {
         "clause": "5.3", "kind": "method", "item_name": "阻燃性能"
     }
+
+
+@pytest.mark.parametrize(
+    ("case_id", "expected_clause", "expected_kind"),
+    [
+        ("q03", "5.3", "requirement"),
+        ("q09", "5.3", "requirement"),
+        ("q14", "5.3", "method"),
+    ],
+)
+def test_F8_composite_remote_chunk_maps_against_full_candidate_standard_before_filtering(
+    monkeypatch, case_id, expected_clause, expected_kind
+):
+    dataset, kb = _synthetic_eval_kb()
+    chunks = kb["chunks"]
+    by_identity = {(chunk["clause"], chunk["kind"]): chunk for chunk in chunks}
+    source_chunks = [by_identity[key] for key in (
+        ("5.2", "requirement"), ("5.3", "requirement"), ("5.3", "method")
+    )]
+    composite = "\n".join(chunk["text"] for chunk in source_chunks)
+    question = next(case["question"] for case in dataset["cases"] if case["id"] == case_id)
+    captured = {}
+
+    def fake_search(query, local_chunks, *, knowledge_ids, **_kwargs):
+        captured.update(
+            query=query,
+            mapping_chunk_count=len(local_chunks),
+            mapping_clauses={chunk["clause"] for chunk in local_chunks},
+            knowledge_ids=knowledge_ids,
+        )
+        matches, _exact = weknora._exact_local_matches(composite, local_chunks)
+        citations = [
+            weknora._citation_from_local_chunk(
+                {"id": "remote-composite", "knowledge_id": "kn-synthetic", "score": 0.8},
+                chunk,
+            )
+            for chunk in matches
+        ]
+        return {"citations": citations, "top_score": 0.8, "meta": {}, "kb_id": "kb-synthetic"}
+
+    _setup_synthetic_weknora_answer(monkeypatch, kb, fake_search)
+    result = standard_qa.answer_weknora(question, [kb])
+
+    assert captured["mapping_chunk_count"] == len(chunks)
+    assert captured["mapping_clauses"] == {chunk["clause"] for chunk in chunks}
+    assert captured["knowledge_ids"] == ["kn-synthetic"]
+    assert result["found"] is True
+    assert all(item["clause"] == expected_clause for item in result["citations"])
+    assert any(item["kind"] == expected_kind for item in result["citations"])

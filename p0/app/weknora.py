@@ -582,22 +582,116 @@ def _normalise(text: str) -> str:
     return _WS.sub("", text or "").lower()
 
 
+def _exact_local_matches(content: str, local_chunks: list[dict]) -> tuple[list[dict], bool]:
+    """Find every uniquely bound local paragraph contained in a remote chunk.
+
+    F8a: a WeKnora chunk may concatenate several published paragraphs; map each
+         exact paragraph instead of assigning the whole result to the first one.
+    F8b: identical text bound to multiple local citations is ambiguous and must
+         not be assigned arbitrarily.
+    F8c: a shorter local text contained in another matched paragraph is not
+         treated as a second citation because paragraph boundaries are unknown.
+    F8d: partially overlapping matched text ranges are both ambiguous without
+         evidence of a paragraph boundary.
+    """
+    needle = _normalise(content)
+    if not needle:
+        return [], False
+    by_text: dict[str, list[dict]] = {}
+    for chunk in local_chunks:
+        haystack = _normalise(str(chunk.get("text", "")))
+        if haystack and haystack in needle:
+            by_text.setdefault(haystack, []).append(chunk)
+
+    candidate_texts = list(by_text)
+    spans = {}
+    for text in candidate_texts:
+        positions = []
+        start = 0
+        while (index := needle.find(text, start)) >= 0:
+            positions.append((index, index + len(text)))
+            start = index + 1
+        spans[text] = positions
+
+    ambiguous: set[str] = set()
+    contained: set[str] = set()
+    for index, left in enumerate(candidate_texts):
+        for right in candidate_texts[index + 1:]:
+            if left in right:
+                contained.add(left)
+                continue
+            if right in left:
+                contained.add(right)
+                continue
+            if any(
+                left_start < right_end and right_start < left_end
+                for left_start, left_end in spans[left]
+                for right_start, right_end in spans[right]
+            ):
+                ambiguous.update((left, right))
+
+    # If one matched text is contained in a longer matched paragraph, keep
+    # only the longer one. Partial overlaps have no such safe winner, so omit
+    # both. This may lose citations but cannot invent their boundaries.
+    excluded = contained | ambiguous
+    distinct_texts = [text for text in candidate_texts if text not in excluded]
+    matches: list[dict] = []
+    for text in distinct_texts:
+        chunks = by_text[text]
+        identities = {
+            (
+                str(chunk.get("standard_id") or "").strip(),
+                str(chunk.get("standard_no") or "").strip(),
+                str(chunk.get("clause") or "").strip(),
+                str(chunk.get("kind") or "").strip(),
+                str(chunk.get("item_name") or "").strip(),
+                str(chunk.get("page") or "").strip(),
+            )
+            for chunk in chunks
+        }
+        if len(identities) == 1:
+            matches.append(chunks[0])
+    return matches, True
+
+
 def match_local_chunk(content: str, local_chunks: list[dict]) -> dict | None:
     """Attach exact P0 metadata to a WeKnora chunk by text similarity."""
     needle = _normalise(content)
     if not needle:
         return None
+    exact_matches, has_exact_text = _exact_local_matches(content, local_chunks)
+    if has_exact_text:
+        # A composite result or duplicate text cannot be represented by one
+        # citation. The plural mapper below handles the former; the latter
+        # stays unmapped and is rejected by the caller's standard-ID guard.
+        return exact_matches[0] if len(exact_matches) == 1 else None
     best: tuple[float, dict] | None = None
     for chunk in local_chunks:
         haystack = _normalise(str(chunk.get("text", "")))
         if not haystack:
             continue
-        if haystack in needle or needle in haystack:
-            return chunk
         ratio = difflib.SequenceMatcher(None, needle[:600], haystack[:600]).ratio()
         if best is None or ratio > best[0]:
             best = (ratio, chunk)
     return best[1] if best and best[0] >= 0.55 else None
+
+
+def _citation_from_local_chunk(result: dict, matched: dict) -> dict:
+    return {
+        "standard_id": matched.get("standard_id", ""),
+        "standard_no": matched.get("standard_no", ""),
+        "standard_name": matched.get("standard_name", ""),
+        "clause": matched.get("clause", ""),
+        "item_name": matched.get("item_name", ""),
+        "page": matched.get("page"),
+        "kind": matched.get("kind", ""),
+        "kind_label": matched.get("kind_label", ""),
+        "quote": str(matched.get("text", "") or result.get("content", ""))[:300],
+        "weknora_chunk_id": result.get("id", ""),
+        "weknora_knowledge_id": result.get("knowledge_id", ""),
+        "score": float(result.get("score") or 0.0),
+        "source": "weknora",
+    }
 
 
 def _citation_from_result(result: dict, local_chunks: list[dict], cfg: WeKnoraConfig) -> dict:
@@ -605,21 +699,7 @@ def _citation_from_result(result: dict, local_chunks: list[dict], cfg: WeKnoraCo
     header = _parse_header(content)
     matched = match_local_chunk(content, local_chunks)
     if matched is not None:
-        return {
-            "standard_id": matched.get("standard_id", ""),
-            "standard_no": matched.get("standard_no", ""),
-            "standard_name": matched.get("standard_name", ""),
-            "clause": matched.get("clause", ""),
-            "item_name": matched.get("item_name", ""),
-            "page": matched.get("page"),
-            "kind": matched.get("kind", ""),
-            "kind_label": matched.get("kind_label", ""),
-            "quote": str(matched.get("text", "") or content)[:300],
-            "weknora_chunk_id": result.get("id", ""),
-            "weknora_knowledge_id": result.get("knowledge_id", ""),
-            "score": float(result.get("score") or 0.0),
-            "source": "weknora",
-        }
+        return _citation_from_local_chunk(result, matched)
     if header:
         return {
             "standard_id": "",
@@ -732,7 +812,24 @@ def search(
     results = payload.get("data") or []
     if not isinstance(results, list):
         raise WeKnoraError("WeKnora 检索响应格式异常")
-    citations = [_citation_from_result(item, local_chunks, cfg) for item in results if isinstance(item, dict)]
+    citations = []
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        exact_matches, has_exact_text = _exact_local_matches(
+            str(item.get("content") or ""), local_chunks
+        )
+        if has_exact_text:
+            if exact_matches:
+                citations.extend(
+                    _citation_from_local_chunk(item, chunk) for chunk in exact_matches
+                )
+            else:
+                # Exact text maps ambiguously; retain only an unmapped/header
+                # record, which the standard-ID authorization guard will drop.
+                citations.append(_citation_from_result(item, [], cfg))
+            continue
+        citations.append(_citation_from_result(item, local_chunks, cfg))
     if scoped:
         wanted = set(knowledge_ids)
         citations = [
