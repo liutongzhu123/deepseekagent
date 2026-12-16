@@ -111,6 +111,8 @@ P0 是 WeKnora 业务知识库的唯一写入方；权限映射：
 - 用例字段：`expect=hit|refuse`、`standard_no`、`clause`、`tag=direct|paraphrase|out_of_kb`；
 - 指标：库内命中率、库外拒答率、引用准确率（标准号+条款）、平均/P95 延迟、按标签拆分；
 - `--strict` 任一条失败即退出 1，可用于发布门禁；
+- CLI 的 JSON 报告在 `provenance` 中保存本地评测代码提交、工作树状态、UTC 开始时间和题集原始字节的 SHA-256。Markdown 同步展示。核对 PR 时要求提交与待验 SHA 一致、工作树为 `clean`、题集摘要一致且实际模式为 `weknora`。目标服务器版本需另行核对。
+- `dirty` 表示存在本地改动，`changed` 表示评测前后 Git 记录不同，`unknown` 表示无法核实。后三种状态都不能证明某个提交已通过验收。脚本仅记录证据，不改变 `--strict` 的问答判定。使用 `--from-store` 时题集摘要不包含外部知识库内容。
 - 生产评测数据集应替换为客户真实标准/问法与金标准，当前 demo 数据只验证评测口径，不代表业务指标。
 
 本地 demo 基线（关键词模式，`eval-demo.md`）：
