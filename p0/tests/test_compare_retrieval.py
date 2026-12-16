@@ -15,13 +15,16 @@ def _dataset():
 
 def test_evaluate_compares_rerank_quality(monkeypatch):
     def fake_answer(question, _kbs, *, mode, rerank=None):
+        retrieval = {"mode": "weknora", "rerank": rerank}
         if question == "无关问题":
             found = not rerank
-            return {"found": found, "citations": [{"standard_no": "Q/T 1", "clause": "5.9"}] if found else []}
+            return {"found": found, "retrieval": retrieval,
+                    "citations": [{"standard_no": "Q/T 1", "clause": "5.9"}] if found else []}
         clause = "5.1" if question == "5.1" else "5.2"
         wrong = not rerank and question == "5.2"
         return {
             "found": True,
+            "retrieval": retrieval,
             "citations": [{"standard_no": "Q/T 1", "clause": "5.9" if wrong else clause}],
         }
 
@@ -41,6 +44,7 @@ def test_main_writes_reports(tmp_path, monkeypatch):
         compare_retrieval, "evaluate",
         lambda dataset, rerank, from_store=False, repeat=1: {
             "rerank": rerank, "kb_count": 0, "cases": 1, "runs": 1,
+            "invalid_runs": 0, "confirmed_runs": 1, "actual_modes": {"weknora": 1},
             "hit": {"total": 1, "ok": 1}, "refusal": {"total": 0, "ok": 0},
             "citation_ok": 1, "latency_ms": {"p50": 1.0, "p95": 1.0, "avg": 1.0},
             "results": [],

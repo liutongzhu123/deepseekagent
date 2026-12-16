@@ -23,7 +23,9 @@ def _case():
     ({}, False),
 ])
 def test_refusal_needs_explicit_negative_and_empty_citations(monkeypatch, response, expected):
-    monkeypatch.setattr(ev.standard_qa, "answer", lambda *a, **kw: response)
+    monkeypatch.setattr(ev.standard_qa, "answer", lambda *a, **kw: {
+        **response, "retrieval": {"mode": "weknora", "rerank": kw.get("rerank", False)}
+    })
     report = ev.evaluate(_case(), mode="keyword")
     assert report["results"][0]["ok"] is expected
     assert report["results"][0]["citation_ok"] is (response.get("citations") == [])
