@@ -232,13 +232,15 @@ function applyRoleUi() {
   const canPublish = can('standard:publish');
   const canQuote = can('quote:generate');
   const canReadReports = can('report:read');
+  $('reportWorkArea').classList.toggle('hidden', !canAudit && !canReadReports);
+  $('reportInputsCard').classList.toggle('hidden', !canReadReports);
   $('reportUploadCard').classList.toggle('hidden', !canAudit);
   $('reportResultCard').classList.toggle('hidden', !canAudit);
   $('recordsCard').classList.toggle('hidden', !canAudit);
   $('reportHistoryCard').classList.toggle('hidden', !canReadReports);
   $('reportRoleNotice').classList.toggle('hidden', canAudit);
   if (!canAudit) {
-    $('reportRoleNotice').innerHTML = `${ic('lock')}<span>当前账号未获报告审核权限；该权限由管理员逐账号确认并记录原因。</span>`;
+    $('reportRoleNotice').innerHTML = `${ic('lock')}<span>${canConfig('report') ? '可在上方修改审核规则。' : ''}如需上传并审核报告，请联系管理员为本账号单独授权。</span>`;
   }
   $('stdUploadBlock').classList.toggle('hidden', !canParse);
   $('stdRoleNotice').classList.toggle('hidden', canParse);
@@ -256,7 +258,7 @@ function applyRoleUi() {
   $('quoteHistoryCard').classList.toggle('hidden', !canQuote);
   $('quoteRoleNotice').classList.toggle('hidden', canQuote);
   if (!canQuote) {
-    $('quoteRoleNotice').innerHTML = `${ic('lock')}<span>当前账号没有业务经理报价权限。</span>`;
+    $('quoteRoleNotice').innerHTML = `${ic('lock')}<span>${canConfig('quote') ? '点击上方“查看配置”可查看和修改报价规则。' : ''}如需上传文件和生成报价，请使用已获项目授权的业务经理账号。</span>`;
   }
 }
 
@@ -440,9 +442,9 @@ function canAnyAdminView() {
   ].some(can);
 }
 function canUseTab(name) {
-  if (name === 'report') return can('report:audit') || can('report:read');
+  if (name === 'report') return can('report:audit') || can('report:read') || canConfig('report');
   if (name === 'standards') return can('standard:read') || can('standard:parse');
-  if (name === 'quote') return can('quote:generate') || can('quote:parse');
+  if (name === 'quote') return can('quote:generate') || can('quote:parse') || canConfig('quote');
   if (name === 'knowledge') return can('standard:ask');
   if (name === 'admin') return canAnyAdminView();
   return false;

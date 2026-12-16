@@ -785,6 +785,7 @@ pre {
 
 /* ---------------------------------------------------------------- quote */
 .quote-layout { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); gap: 16px; align-items: start; margin-bottom: 16px; }
+#reportWorkArea.hidden + aside, #quoteUploadCard.hidden + aside { grid-column: 1 / -1; }
 .quote-notes { background: linear-gradient(180deg, #fbfdff, #fff); }
 .quote-notes .tip-icon { margin-bottom: 12px; }
 .notice-box { padding: 11px 12px; color: var(--muted); font-size: 11.5px; line-height: 1.55; border: 1px dashed var(--line-strong); border-radius: 9px; background: var(--surface-2); }
