@@ -197,6 +197,14 @@ def _is_public(path: str) -> bool:
     return registration_demo or order_demo or conversation_demo or path in PUBLIC_PATHS or path == "/api/v1/auth/login" or path.startswith(PUBLIC_PREFIXES)
 
 
+# F1: keep an authenticated user's intended workspace destination.
+# F2: rebuild the target using only fixed UI keys. Authorization stays at the endpoint.
+LOGIN_WORKSPACE_VIEWS = frozenset({
+    "users", "audit", "config", "registrations", "orders", "quote-inquiries", "conversations",
+    "crm-prices", "crm-schedules", "crm-qualifications", "crm-name-mappings",
+})
+
+
 def _login_redirect(request: Request) -> RedirectResponse:
     target = (ROOT_PATH or "") + "/login"
     next_path = request.url.path
@@ -205,6 +213,12 @@ def _login_redirect(request: Request) -> RedirectResponse:
         tab = request.query_params.get("tab")
         if next_path in {"/", f"{ROOT_PATH}/"} and tab in {"report", "quote", "standards", "knowledge", "admin"}:
             next_path = f"/?tab={tab}"
+            view = request.query_params.get("view")
+            section = request.query_params.get("section")
+            if tab == "admin" and view in LOGIN_WORKSPACE_VIEWS:
+                next_path += f"&view={view}"
+                if view == "config" and section in {"report", "standard", "quote", "business"}:
+                    next_path += f"&section={section}"
         target += "?next=" + url_quote(next_path, safe="/")
     return RedirectResponse(target, status_code=303)
 
