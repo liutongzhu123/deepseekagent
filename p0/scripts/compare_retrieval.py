@@ -53,7 +53,7 @@ def evaluate(dataset: dict, *, rerank: bool, from_store: bool = False,
     results: list[dict] = []
     for case in cases:
         question = str(case.get("question") or "").strip()
-        expected = str(case.get("expect") or "hit").lower()
+        expected = str(case.get("expect") or "hit").strip().lower()
         expected_no = str(case.get("standard_no") or "").strip()
         expected_clause = str(case.get("clause") or "").strip()
         for _ in range(max(1, int(repeat))):

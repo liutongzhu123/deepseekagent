@@ -50,3 +50,14 @@ def test_strict_rejects_false_with_citation(tmp_path, monkeypatch, capsys):
                         lambda *a, **kw: {"found": False, "citations": [{"clause": "5.3"}]})
     assert ev.main(["--mode", "keyword", "--dataset", str(path), "--strict"]) == 1
     assert "citation_ok=False" in capsys.readouterr().out
+
+
+def test_both_evaluators_normalize_refusal_label(monkeypatch):
+    data = _case()
+    data["cases"][0]["expect"] = " REFUSE "
+    monkeypatch.setattr(ev.standard_qa, "answer",
+                        lambda *a, **kw: {"found": True, "citations": [{"clause": "5.2"}]})
+    for report in (ev.evaluate(data, mode="keyword"), compare_retrieval.evaluate(data, rerank=True)):
+        assert report["refusal"]["total"] == 1
+        assert report["hit"]["total"] == 0
+        assert report["results"][0]["ok"] is False
