@@ -108,7 +108,9 @@ form.addEventListener('submit', async (event) => {
     let data = {};
     try { data = await res.json(); } catch (e) { data = {}; }
     if (!res.ok) throw new Error(data.detail || '登录失败');
-    window.location.replace('./');
+    const next = new URLSearchParams(location.search).get('next');
+    const tab = ['report', 'quote', 'standards', 'knowledge', 'admin'].find(key => next === '/?tab=' + key);
+    window.location.replace(tab ? './?tab=' + tab : './');
   } catch (err) {
     errorBox.textContent = err.message || '登录失败';
     btn.disabled = false;

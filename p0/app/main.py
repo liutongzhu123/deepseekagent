@@ -201,7 +201,11 @@ def _login_redirect(request: Request) -> RedirectResponse:
     target = (ROOT_PATH or "") + "/login"
     next_path = request.url.path
     if not next_path.startswith("/api/"):
-        target += "?next=" + next_path
+        # Keep module links across both login methods, without forwarding arbitrary query data.
+        tab = request.query_params.get("tab")
+        if next_path in {"/", f"{ROOT_PATH}/"} and tab in {"report", "quote", "standards", "knowledge", "admin"}:
+            next_path = f"/?tab={tab}"
+        target += "?next=" + url_quote(next_path, safe="/")
     return RedirectResponse(target, status_code=303)
 
 
