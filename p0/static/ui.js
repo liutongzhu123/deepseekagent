@@ -372,10 +372,6 @@ async function loadMe() {
     setSignedInUser(state.me);
     applyRoleUi();
     applyNavigationPermissions();
-    if (!can('user:manage')) {
-      $('adminPageTitle').textContent = '业务工作区';
-      $('adminPageDesc').textContent = '处理你负责的客户服务、报价、CRM 价格或排期任务。';
-    }
     $('adminNavSection').classList.toggle('hidden', !canAnyAdminView());
     return true;
   } catch (error) {
@@ -406,7 +402,7 @@ function switchTab(name) {
   }
   if (name === 'admin') {
     if (can('user:manage')) loadAdmin().catch(showError);
-    switchAdminView(can('user:manage') ? state.adminView : defaultAdminView());
+    switchAdminView(state.adminView);
   }
   const nextParams = new URLSearchParams(location.search);
   nextParams.set('tab', name);
@@ -433,13 +429,29 @@ function canConfig(section) {
 function canAnyConfig() {
   return Object.keys(CONFIG_SECTION_PERMISSIONS).some(canConfig);
 }
+// F1: one entry per tool. F2: user administration does not grant queue access.
+// F3: restore only an authorized view, using this order for the role's default.
+const WORKSPACE_PERMISSIONS = {
+  users: ['user:manage'],
+  registrations: ['customer-service:registration:review'],
+  orders: ['customer-service:order:review'],
+  'quote-inquiries': ['customer-service:quote:manage'],
+  conversations: ['customer-service:conversation:manage'],
+  'crm-schedules': ['schedule:manage', 'crm:base:manage'],
+  'crm-prices': ['crm:prices:manage', 'crm:base:manage'],
+  'crm-qualifications': ['crm:base:manage'],
+  'crm-name-mappings': ['crm:base:manage'],
+  config: ['config:read'],
+  audit: ['audit:read'],
+};
+function canOpenWorkspaceView(view) {
+  return Object.hasOwn(WORKSPACE_PERMISSIONS, view) && WORKSPACE_PERMISSIONS[view].some(can);
+}
+function resolveWorkspaceView(view) {
+  return canOpenWorkspaceView(view) ? view : Object.keys(WORKSPACE_PERMISSIONS).find(canOpenWorkspaceView);
+}
 function canAnyAdminView() {
-  return [
-    'user:manage', 'config:read', 'customer-service:registration:review',
-    'customer-service:order:review', 'customer-service:quote:manage',
-    'customer-service:conversation:manage', 'schedule:manage', 'crm:base:manage',
-    'crm:prices:manage',
-  ].some(can);
+  return Object.keys(WORKSPACE_PERMISSIONS).some(canOpenWorkspaceView);
 }
 function canUseTab(name) {
   if (name === 'report') return can('report:audit') || can('report:read') || canConfig('report');
@@ -3413,36 +3425,44 @@ async function deleteCrmSchedule(index) {
   }
 }
 
-function switchAdminView(view, section = '') {
-  const canManageUsers = can('user:manage');
-  const canManageCrmBase = can('crm:base:manage');
-  const canWriteCrmPrices = can('crm:prices:manage') || canManageCrmBase;
-  const canManageSchedules = can('schedule:manage') || canManageCrmBase;
-  const crmView = ['crm-schedules', 'crm-qualifications', 'crm-prices', 'crm-name-mappings'].includes(view);
-  const canOpenCrmView = view === 'crm-prices' ? canWriteCrmPrices
-    : view === 'crm-schedules' ? canManageSchedules : canManageCrmBase;
-  const servicePermissions = {
-    registrations: 'customer-service:registration:review',
-    orders: 'customer-service:order:review',
-    'quote-inquiries': 'customer-service:quote:manage',
-    conversations: 'customer-service:conversation:manage',
-  };
-  const canOpenServiceView = Boolean(servicePermissions[view] && can(servicePermissions[view]));
-  if (!canManageUsers && view !== 'config' && !(crmView && canOpenCrmView) && !canOpenServiceView) view = 'config';
-  state.adminView = view;
-  $$('#adminTabs button').forEach((button) => {
-    const tab = button.dataset.adminView;
-    const visible = canManageUsers || (tab === 'config' && can('config:read'))
-      || (tab === 'crm-schedules' && canManageSchedules)
-      || (tab === 'crm-prices' && canWriteCrmPrices)
-      || (['crm-qualifications', 'crm-name-mappings'].includes(tab) && canManageCrmBase)
-      || (servicePermissions[tab] && can(servicePermissions[tab]));
-    button.classList.toggle('hidden', !visible);
-    if (button.dataset.adminView === 'crm-schedules') button.classList.toggle('hidden', !canManageSchedules);
-    if (['crm-qualifications', 'crm-name-mappings'].includes(button.dataset.adminView)) button.classList.toggle('hidden', !canManageCrmBase);
-    if (button.dataset.adminView === 'crm-prices') button.classList.toggle('hidden', !canWriteCrmPrices);
-    button.classList.toggle('active', button.dataset.adminView === view);
+function renderWorkspaceNav(view) {
+  const picker = $('workspacePicker');
+  picker.replaceChildren();
+  $$('#adminTabs [data-workspace-group]').forEach(group => {
+    const title = group.getAttribute('aria-label');
+    const options = document.createElement('optgroup');
+    options.label = group.querySelector('h2').textContent.trim().replace('演示', '（演示）');
+    $$('button', group).forEach(button => {
+      const tab = button.dataset.adminView;
+      const allowed = canOpenWorkspaceView(tab);
+      const locked = !allowed && can('user:manage') && ['orders', 'quote-inquiries', 'conversations'].includes(tab);
+      button.classList.toggle('hidden', !allowed && !locked);
+      button.classList.toggle('active', tab === view);
+      button.setAttribute('aria-current', tab === view ? 'page' : 'false');
+      button.setAttribute('aria-disabled', String(locked));
+      button.title = locked ? '需使用业务经理账号' : '';
+      button.querySelector('.icon')?.remove();
+      if (!allowed && !locked) return;
+      const label = button.textContent.trim();
+      if (locked) button.insertAdjacentHTML('beforeend', ic('lock'));
+      const option = new Option(label + (locked ? '（需业务经理权限）' : ''), tab);
+      option.disabled = locked;
+      options.append(option);
+      if (tab === view) $('adminPageDesc').textContent = title + ' / ' + label;
+    });
+    group.classList.toggle('hidden', !options.childElementCount);
+    if (options.childElementCount) picker.append(options);
   });
+  picker.value = view;
+}
+function switchAdminView(view, section = '') {
+  view = resolveWorkspaceView(view);
+  if (!view) return;
+  const canManageCrmBase = can('crm:base:manage');
+  const canWriteCrmPrices = canOpenWorkspaceView('crm-prices');
+  const canManageSchedules = canOpenWorkspaceView('crm-schedules');
+  state.adminView = view;
+  renderWorkspaceNav(view);
   $('adminUsersView').classList.toggle('hidden', view !== 'users');
   $('adminCrmSchedulesView').classList.toggle('hidden', view !== 'crm-schedules');
   $('adminCrmQualificationsView').classList.toggle('hidden', view !== 'crm-qualifications');
@@ -3473,20 +3493,6 @@ function switchAdminView(view, section = '') {
   syncAdminLocation(view, view === 'config' ? section : '');
 }
 
-function defaultAdminView() {
-  if (can('user:manage')) return 'users';
-  for (const [view, permission] of [
-    ['registrations', 'customer-service:registration:review'],
-    ['orders', 'customer-service:order:review'],
-    ['quote-inquiries', 'customer-service:quote:manage'],
-    ['conversations', 'customer-service:conversation:manage'],
-    ['crm-schedules', 'schedule:manage'],
-    ['crm-prices', 'crm:prices:manage'],
-  ]) {
-    if (can(permission)) return view;
-  }
-  return 'config';
-}
 async function openAdminConfig(section = '') {
   if (!canConfig(section)) return;
   closeModal('modalStdConfig');
@@ -4171,8 +4177,11 @@ function bindEvents() {
 
   $('adminTabs').addEventListener('click', (event) => {
     const button = event.target.closest('[data-admin-view]');
-    if (button) switchAdminView(button.dataset.adminView);
+    if (!button) return;
+    if (button.getAttribute('aria-disabled') === 'true') return toast(button.title, 'info');
+    switchAdminView(button.dataset.adminView);
   });
+  $('workspacePicker').addEventListener('change', event => switchAdminView(event.target.value));
   $('crmScheduleRefresh').addEventListener('click', loadCrmSchedules);
   $('crmScheduleParse').addEventListener('click', parseCrmScheduleCandidates);
   $('crmScheduleSourceText').addEventListener('input', () => {
@@ -4506,7 +4515,7 @@ function boot() {
   const wanted = params.get('tab');
   const initialTab = ['report', 'standards', 'quote', 'knowledge', 'admin'].includes(wanted) ? wanted : 'report';
   const wantedView = params.get('view');
-  const initialAdminView = ['users', 'crm-schedules', 'crm-qualifications', 'crm-prices', 'crm-name-mappings', 'audit', 'config'].includes(wantedView) ? wantedView : 'users';
+  const initialAdminView = wantedView || 'users';
   const wantedSection = params.get('section') || '';
   const initialConfigSection = initialAdminView === 'config' && adminConfigSection(wantedSection) ? wantedSection : '';
   if (initialTab === 'admin') state.adminView = initialAdminView;
