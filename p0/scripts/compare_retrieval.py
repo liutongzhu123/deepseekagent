@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from app import standard_qa, standard_store  # noqa: E402
-from scripts.run_weknora_eval import _citation_matches  # noqa: E402
+from scripts.run_weknora_eval import _citation_matches, _refusal_result  # noqa: E402
 
 
 def _percentile(values: list[float], percent: float) -> float:
@@ -53,7 +53,7 @@ def evaluate(dataset: dict, *, rerank: bool, from_store: bool = False,
     results: list[dict] = []
     for case in cases:
         question = str(case.get("question") or "").strip()
-        expected = str(case.get("expect") or "hit").lower()
+        expected = str(case.get("expect") or "hit").strip().lower()
         expected_no = str(case.get("standard_no") or "").strip()
         expected_clause = str(case.get("clause") or "").strip()
         for _ in range(max(1, int(repeat))):
@@ -70,7 +70,7 @@ def evaluate(dataset: dict, *, rerank: bool, from_store: bool = False,
             citations = answer.get("citations") or []
             if expected == "refuse":
                 refusals += 1
-                ok = not found and not error
+                ok, _ = _refusal_result(answer, error)
                 refusal_ok += 1 if ok else 0
             else:
                 hits += 1

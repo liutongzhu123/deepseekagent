@@ -116,6 +116,18 @@ def _citation_matches(
     return False
 
 
+def _refusal_result(answer: dict, error: str) -> tuple[bool, bool]:
+    """Return (correct refusal, empty citations) for both evaluation scripts.
+
+    F11: a negative answer with any citations is not a clean refusal.
+    F12: missing or malformed fields must not become False / [] by coercion.
+    F13: service failures can carry a well-formed refusal payload.
+    """
+    raw = answer.get("citations")
+    empty = isinstance(raw, list) and not raw
+    return answer.get("found") is False and empty and not error, empty
+
+
 def _citation_audit_record(citation: object) -> dict | None:
     """Return citation identity metadata suitable for a local eval report.
 
@@ -297,8 +309,7 @@ def evaluate(
         )
         expected_page = case.get("expected_page")
         if expected == "refuse":
-            ok = not found and not error
-            citation_ok = not citations
+            ok, citation_ok = _refusal_result(answer, error)
         else:
             citation_ok = found and _citation_matches(
                 citations,
