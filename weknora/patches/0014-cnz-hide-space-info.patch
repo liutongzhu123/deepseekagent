@@ -1,0 +1,147 @@
+diff --git a/frontend/src/components/UserMenu.vue b/frontend/src/components/UserMenu.vue
+index a5b8ec4..88fef46 100644
+--- a/frontend/src/components/UserMenu.vue
++++ b/frontend/src/components/UserMenu.vue
+@@ -93,12 +93,8 @@
+         <div class="menu-divider"></div>
+         <!-- 账号与空间是头像菜单的核心上下文；基础设施类配置统一收进「全部设置」。 -->
+-        <div class="menu-item" @click="handleQuickNav('general')">
++        <div class="menu-item" @click="handleQuickNav('userprofile')">
+           <t-icon name="user" class="menu-icon" />
+           <span>{{ $t('general.personalSettings') }}</span>
+         </div>
+-        <div v-if="!authStore.isLiteMode" class="menu-item" @click="handleQuickNav('tenant')">
+-          <t-icon name="user-circle" class="menu-icon" />
+-          <span>{{ $t('settings.workspaceSettings') }}</span>
+-        </div>
+         <!-- “管理”类快捷入口只对真正具备写权限的人展示。只读名册和模型列表
+              仍可从「全部设置」进入，避免 viewer 看到名不副实的管理入口。 -->
+diff --git a/frontend/src/config/cnzFeatureProfile.test.ts b/frontend/src/config/cnzFeatureProfile.test.ts
+index 6138008..b4f1d54 100644
+--- a/frontend/src/config/cnzFeatureProfile.test.ts
++++ b/frontend/src/config/cnzFeatureProfile.test.ts
+@@ -7,4 +7,5 @@ import {
+   isCnzFeatureSettingSectionEnabled,
+   isCnzGlobalAssistantEnabled,
++  resolveCnzSettingsSection,
+ } from './cnzFeatureProfile'
+ import { INTEGRATION_TAB_CAPABILITY, INTEGRATION_TAB_MIN_ROLE } from './integrations'
+@@ -62,5 +63,5 @@ test('CNZ route filter preserves login and knowledge administration only', () =>
+
+ test('CNZ settings keep model, parser, workspace and system operations', () => {
+-  for (const section of ['models', 'parser', 'system', 'system-global', 'model-catalog', 'runtime-queues', 'system-audit-log', 'userprofile', 'tenant', 'members']) {
++  for (const section of ['models', 'parser', 'system', 'system-global', 'model-catalog', 'runtime-queues', 'system-audit-log', 'userprofile', 'members']) {
+     assert.equal(isCnzFeatureSettingSectionEnabled(section), true, section)
+   }
+@@ -82,2 +83,23 @@ test('CNZ hides the global assistant wherever its blocked session API could be r
+   }
+ })
++
++// F1: settings list / avatar shortcut. F2: a bookmarked section bypasses the menu.
++test('CNZ hides space information and routes old bookmarks through the same profile', () => {
++  assert.equal(isCnzFeatureSettingSectionEnabled('tenant'), false)
++  const menu = readFileSync(new URL('../components/UserMenu.vue', import.meta.url), 'utf8')
++  const settings = readFileSync(new URL('../views/settings/Settings.vue', import.meta.url), 'utf8')
++  assert.doesNotMatch(menu, /handleQuickNav\('tenant'\)/)
++  assert.match(menu, /handleQuickNav\('members'\)/)
++  assert.doesNotMatch(settings, /<TenantInfo|settings\.tenantInfo/)
++  assert.doesNotMatch(menu, /handleQuickNav\('general'\)/)
++  assert.match(settings, /return resolveCnzSettingsSection\(normalized\)/)
++  for (const section of ['tenant', 'general', 'userprofile']) {
++    assert.equal(resolveCnzSettingsSection(section), 'userprofile')
++  }
++  for (const section of ['members', 'models', 'integration-api', 'system-global']) {
++    assert.equal(resolveCnzSettingsSection(section), section)
++  }
++  assert.equal(resolveCnzSettingsSection('unknown'), 'models')
++  assert.equal(settings.split('normalizeSettingsSectionFromQuery(').length - 1, 1)
++  assert.match(settings, /<TenantMembers/)
++})
+diff --git a/frontend/src/config/cnzFeatureProfile.ts b/frontend/src/config/cnzFeatureProfile.ts
+index fac8662..76a8f09 100644
+--- a/frontend/src/config/cnzFeatureProfile.ts
++++ b/frontend/src/config/cnzFeatureProfile.ts
+@@ -27,5 +27,4 @@ export const CNZ_ALLOWED_SETTING_SECTIONS = new Set([
+   'system-audit-log',
+   'userprofile',
+-  'tenant',
+   'members',
+   'integration-api',
+@@ -44,4 +43,10 @@ export function isCnzFeatureSettingSectionEnabled(section: string): boolean {
+ }
+
++// Previous workspace and personal shortcuts both lead to the signed-in user's profile.
++export function resolveCnzSettingsSection(section: string): string {
++  if (section === 'tenant' || section === 'general') return 'userprofile'
++  return isCnzFeatureSettingSectionEnabled(section) ? section : 'models'
++}
++
+ // F1-F5 keep CNZ's API panel to tenant key management; upstream principal,
+ // desktop-network, docs, playground, and full-access controls stay unavailable.
+diff --git a/frontend/src/views/settings/Settings.vue b/frontend/src/views/settings/Settings.vue
+index 9d819ef..2073052 100644
+--- a/frontend/src/views/settings/Settings.vue
++++ b/frontend/src/views/settings/Settings.vue
+@@ -189,9 +189,4 @@
+         </div>
+
+-        <!-- 空间信息 -->
+-        <div v-if="currentSection === 'tenant'" class="section">
+-          <TenantInfo />
+-        </div>
+-
+         <!-- 成员管理 (#1303 PR 3) -->
+         <div v-if="currentSection === 'members'" class="section">
+@@ -222,5 +217,4 @@ import SettingsModalShell from '@/components/SettingsModalShell.vue'
+ import ResourceIcon from '@/components/icons/ResourceIcon.vue'
+ import SystemInfo from './SystemInfo.vue'
+-import TenantInfo from './TenantInfo.vue'
+ import UserProfile from './UserProfile.vue'
+ import GeneralSettings from './GeneralSettings.vue'
+@@ -244,5 +238,5 @@ import TenantMembers from './TenantMembers.vue'
+ import SystemSettings from '@/views/system/SystemSettings.vue'
+ import RuntimeQueues from '@/views/system/RuntimeQueues.vue'
+-import { isCnzFeatureSettingSectionEnabled } from '@/config/cnzFeatureProfile'
++import { isCnzFeatureSettingSectionEnabled, resolveCnzSettingsSection } from '@/config/cnzFeatureProfile'
+ import PlatformAPIKeys from '@/views/system/PlatformAPIKeys.vue'
+ import SystemAuditLog from '@/views/system/SystemAuditLog.vue'
+@@ -308,5 +302,5 @@ type NavGroup = {
+ // 施配置（models 写、ollama 下载、websearch 写、parser/storage/vector/mcp
+ // CRUD、sandbox 连接、skills 安装、chat-history 配置）统一收到 admin；只读类（general / system info /
+-// tenant-info / members 名册）保留 viewer 可见；最高敏感的 reset api
++// members 名册）保留 viewer 可见；最高敏感的 reset api
+ // key 是 owner-only。改这张表前请在 router.go 里复核对应路由组。
+ //
+@@ -321,6 +315,7 @@ const SYSTEM_ADMIN_SECTIONS = SYSTEM_ADMIN_SETTINGS_SECTIONS
+
+ const normalizeSettingsSection = (section: string) => {
+-  const normalized = normalizeSettingsSectionFromQuery(section, route.query.tab as string | undefined)
+-  return isCnzFeatureSettingSectionEnabled(normalized) ? normalized : 'models'
++  const tab = typeof route.query.tab === 'string' ? route.query.tab : undefined
++  const normalized = normalizeSettingsSectionFromQuery(section, tab)
++  return resolveCnzSettingsSection(normalized)
+ }
+
+@@ -398,5 +393,4 @@ const navItems = computed(() => {
+     { key: 'envvars', icon: 'key', label: envNavLabel() },
+     { key: 'credentialvault', icon: 'lock-on', label: t('credentialVault.title') },
+-    { key: 'tenant', icon: 'user-circle', label: t('settings.tenantInfo') },
+     { key: 'members', icon: 'usergroup', label: t('tenantMember.title') },
+     ...integrationItems,
+@@ -427,5 +421,5 @@ const navGroups = computed<NavGroup[]>(() => {
+       key: 'workspace',
+       label: t('settings.navGroups.workspace'),
+-      items: pickItems(['tenant', 'members', 'defaults', 'chathistory', 'memory']),
++      items: pickItems(['members', 'defaults', 'chathistory', 'memory']),
+     },
+     {
+@@ -585,8 +579,5 @@ watch(
+       return
+     }
+-    const normalizedSection = normalizeSettingsSectionFromQuery(
+-      section,
+-      typeof route.query.tab === 'string' ? route.query.tab : undefined,
+-    )
++    const normalizedSection = normalizeSettingsSection(section)
+     if (capabilitiesLoaded && !isSectionSupported(normalizedSection)) {
+       MessagePlugin.warning(t('settings.capabilityUnavailable'))
