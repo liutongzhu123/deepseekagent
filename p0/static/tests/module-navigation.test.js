@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../ui.js'), 'utf8').replace(/boot\(\);\s*$/, '');
 
+const html = fs.readFileSync(require.resolve('../index.html'), 'utf8');
+
 function workbench(permissions) {
   const elements = {};
   function get(id) {
@@ -20,7 +22,13 @@ function workbench(permissions) {
   const context = vm.createContext({
     window: {ScheduleCandidate: require('../schedule-candidate.js')},
     history: {replaceState() {}}, location: {search: '', pathname: '/p0/'}, URLSearchParams,
-    document: {getElementById: get, querySelectorAll: key => selectors[key] || []},
+    document: {
+      getElementById(id) {
+        assert.ok(html.includes('id="' + id + '"'), 'missing element ' + id);
+        return get(id);
+      },
+      querySelectorAll: key => selectors[key] || [],
+    },
     permissions, calls,
   });
   vm.runInContext(source + `
@@ -35,15 +43,15 @@ function workbench(permissions) {
 
 // F1: managers lose both navigation and deep links if visibility requires operating rights.
 test('configuration-only users reach both modules without reading business records', () => {
-  const ui = workbench(['config:manage:report', 'config:manage:quote', 'config:read']);
+  const ui = workbench(['config:manage:report', 'config:manage:quote', 'config:read', 'rules:read', 'user:manage']);
   for (const tab of ['report', 'quote']) {
     assert.equal(ui.hidden(tab), false, tab);
     ui.open(tab);
     assert.equal(ui.hidden('panel-' + tab), false, tab);
     assert.equal(ui.hidden(tab + 'RoleNotice'), false);
   }
-  for (const card of ['reportInputs', 'reportHistory', 'reportUpload', 'quoteUpload', 'quoteHistory']) {
-    assert.equal(ui.hidden(card + 'Card'), true, card);
+  for (const card of ['reportWorkArea', 'reportInputsCard', 'reportHistoryCard', 'reportUploadCard', 'quoteUploadCard', 'quoteHistoryCard']) {
+    assert.equal(ui.hidden(card), true, card);
   }
   assert.deepEqual(ui.calls, ['config', 'config']);
 });
