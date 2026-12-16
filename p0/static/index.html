@@ -58,8 +58,8 @@
         <button class="nav-item" data-tab="knowledge"><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg><span>知识问答</span></button>
       </div>
       <div class="nav-section hidden" id="adminNavSection">
-        <div class="nav-label">系统治理</div>
-        <button class="nav-item" data-tab="admin"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span>业务工作区</span><span class="nav-tag">P1</span></button>
+        <div class="nav-label">业务管理</div>
+        <button class="nav-item" data-tab="admin"><svg class="icon" aria-hidden="true"><use href="#i-grid"/></svg><span>业务工作区</span></button>
       </div>
     </nav>
     <div class="side-foot">
@@ -551,27 +551,33 @@
 
       <!-- 权限与审计 -->
       <section id="panel-admin" class="panel hidden">
-        <div class="page-head">
-          <div>
-            <div class="eyebrow">Governance</div>
-            <h1 id="adminPageTitle">业务工作区</h1>
-            <p id="adminPageDesc">管理账号、角色与项目授权，配置各业务链路的规则与字段；每一次登录、复核、发布、报价、导出和规则变更都会留下可查询的审计记录。</p>
-          </div>
-          <div class="page-actions"><span class="pill success"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>P1 · 治理与规则</span></div>
+        <div class="page-head workspace-head">
+          <h1 id="adminPageTitle">业务工作区</h1>
+          <span id="adminPageDesc" aria-live="polite"></span>
         </div>
-        <div class="segmented" id="adminTabs">
-          <button type="button" data-admin-view="users" class="active">用户与角色</button>
-          <button type="button" data-admin-view="crm-schedules">排期库</button>
-          <button type="button" data-admin-view="crm-qualifications">资质库</button>
-          <button type="button" data-admin-view="crm-prices">价格库</button>
-          <button type="button" data-admin-view="crm-name-mappings">名称映射</button>
-          <button type="button" data-admin-view="registrations">演示注册审核</button>
-          <button type="button" data-admin-view="orders">演示委托审核</button>
-          <button type="button" data-admin-view="quote-inquiries">询价人工队列</button>
-          <button type="button" data-admin-view="conversations">客服会话队列</button>
-          <button type="button" data-admin-view="audit">审计日志</button>
-          <button type="button" data-admin-view="config">规则配置</button>
-        </div>
+        <nav id="adminTabs" class="workspace-nav card" aria-label="业务工作区功能">
+          <section role="group" aria-label="客户业务" data-workspace-group>
+            <h2><svg class="icon" aria-hidden="true"><use href="#i-chat"/></svg>客户业务<small>演示</small></h2>
+            <button type="button" data-admin-view="registrations">注册审核</button>
+            <button type="button" data-admin-view="quote-inquiries">询价处理</button>
+            <button type="button" data-admin-view="orders">委托审核</button>
+            <button type="button" data-admin-view="conversations">客服会话</button>
+          </section>
+          <section role="group" aria-label="基础资料" data-workspace-group>
+            <h2><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg>基础资料</h2>
+            <button type="button" data-admin-view="crm-prices">价格库</button>
+            <button type="button" data-admin-view="crm-schedules">排期库</button>
+            <button type="button" data-admin-view="crm-qualifications">资质库</button>
+            <button type="button" data-admin-view="crm-name-mappings">名称映射</button>
+          </section>
+          <section role="group" aria-label="系统管理" data-workspace-group>
+            <h2><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg>系统管理</h2>
+            <button type="button" data-admin-view="users">用户与角色</button>
+            <button type="button" data-admin-view="config">规则配置</button>
+            <button type="button" data-admin-view="audit">审计日志</button>
+          </section>
+          <select id="workspacePicker" aria-label="切换业务工作区功能"></select>
+        </nav>
 
         <div id="adminUsersView">
           <div class="kpi-grid" id="userKpis"></div>
@@ -765,7 +771,7 @@
         </div>
 
         <div id="adminConversationsView" class="hidden">
-          <div class="banner warn">只读本地演示会话。消息未发送给微信客服或外部人员；当前队列仅管理员可操作。</div>
+          <div class="banner warn">仅处理本地演示会话。业务经理可接单、转交或归档，消息不会发送给外部人员。</div>
           <section class="card card-pad mt-16">
             <div class="card-head">
               <div><h2>客服会话与人工接手</h2><p>查看上下文、接单、转交或归档。每项状态操作都需要填写原因。</p></div>
