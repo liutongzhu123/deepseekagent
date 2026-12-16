@@ -30,16 +30,48 @@ CI and release checks can gate on it.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import statistics
+import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import standard_qa, weknora  # noqa: E402
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _checkout() -> tuple[str, str] | None:
+    """F7: Git missing, incomplete or outside this checkout means unknown.
+    F8: never report local edits as clean or include file names / Git errors.
+    """
+    if not (_ROOT / ".git").exists():
+        return None
+
+    def git(*args: str) -> bytes:
+        result = subprocess.run(
+            ["git", "--no-optional-locks", *args], cwd=_ROOT, capture_output=True,
+            timeout=5, env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+        )
+        result.check_returncode()
+        return result.stdout
+
+    try:
+        commit = git("rev-parse", "--verify", "HEAD").strip()
+        if not re.fullmatch(rb"[0-9a-f]{40}", commit):
+            return None
+        git("ls-files", "--error-unmatch", "--", "p0/scripts/run_weknora_eval.py")
+        changes = git("status", "--porcelain=v1", "--untracked-files=normal")
+        return commit.decode("ascii"), "dirty" if changes else "clean"
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def _percentile(values: list[float], percent: float) -> float:
@@ -352,6 +384,12 @@ def markdown(report: dict) -> str:
         f"- 引用准确：{report['citation_accuracy']:.1%}",
         f"- 延迟：平均 {report['latency_ms']['avg']} ms / P95 {report['latency_ms']['p95']} ms",
     ]
+    if info := report.get("provenance"):
+        lines.extend([
+            f"- 评测开始时间（UTC） `{info['started_at_utc']}`",
+            f"- 本地评测代码 `{info['commit'] or 'unknown'}`，工作区 `{info['worktree']}`",
+            f"- 题集 SHA-256 `{info['dataset_sha256']}`",
+        ])
     if report.get("by_tag"):
         lines.append("")
         lines.append("| 标签 | 正确/总数 | 准确率 |")
@@ -393,7 +431,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--markdown", default="", help="write Markdown report here")
     parser.add_argument("--strict", action="store_true", help="exit 1 if any case fails")
     args = parser.parse_args(argv)
-    dataset = json.loads(Path(args.dataset).read_text(encoding="utf-8"))
+    started = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    before = _checkout()
+    # F9: hash exactly the input bytes parsed, never a later read of the file.
+    raw = Path(args.dataset).read_bytes()
+    dataset = json.loads(raw.decode("utf-8"))
     try:
         report = evaluate(
             dataset,
@@ -404,6 +446,18 @@ def main(argv: list[str]) -> int:
     except (ValueError, weknora.WeKnoraError, weknora.WeKnoraUnavailable) as exc:
         print(f"评测失败：{exc}", file=sys.stderr)
         return 2
+    # F10: a changed checkout cannot identify a single evaluation revision.
+    after = _checkout()
+    if before is None or after is None:
+        commit, state = None, "unknown"
+    elif before != after:
+        commit, state = None, "changed"
+    else:
+        commit, state = before
+    report["provenance"] = {
+        "commit": commit, "worktree": state, "started_at_utc": started,
+        "dataset_sha256": hashlib.sha256(raw).hexdigest(),
+    }
     markdown_text = markdown(report)
     print(markdown_text)
     if args.report:
