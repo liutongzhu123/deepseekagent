@@ -138,3 +138,9 @@ P0 是 WeKnora 业务知识库的唯一写入方；权限映射：
 - 清理 `failed` 文档会用 WeKnora 异步删除任务，脚本只确认任务已提交，最终删除结果需再跑
   `status` 复核；
 - `models` 与 `summary` API 管理子命令已移除；Owner 通过 WeKnora KB 设置管理模型。P0 key 不包含 `manage_models` / `manage_kbs`。评测使用仅限合成 KB 的 `retrieve` key；P0 服务使用仅限中汽 KB 的 `retrieve + ingest` key。若知识 ID 多于 20 条，客户端拒绝请求而不省略过滤条件；KB 限定 key 遇到带 `knowledge_ids` 的 rerank 请求也会在本地拒绝，直到服务端完成并验证知识 ID 与 KB 绑定。
+
+### 检索方式对比的适用范围
+
+`p0/scripts/compare_retrieval.py` 是混合检索与重排的诊断工具。当前中汽接口在限定 knowledge_ids 时不支持重排，保留知识范围限制，线上验收仍运行 `run_weknora_eval.py --mode weknora --strict`。
+
+对比报告的 `actual_modes` 按响应中的实际模式计数。缺少后端信息、回退到本地、知识范围错误、调用异常或重排标记不符时，该次请求不得分，并计入 `invalid_runs`。题集要求的条款、类型、项目名与页码需要同一条引用匹配。检索前依据范围规则正确拒答可以得分，但不计入 `confirmed_runs` 或延迟。任一组存在异常或没有确认过检索路径的样本时，命令保存诊断报告并退出 1。退出 0 仅表示两组数据可对比，具体命中率和拒答率见报告。
