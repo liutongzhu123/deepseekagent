@@ -528,9 +528,31 @@ def logout(request: Request) -> JSONResponse:
     return response
 
 
+def _workspace_queues() -> dict[str, bool]:
+    # F1/F2: reuse the opt-in and production guards, never simulate a queue read.
+    # F3: only the guards' explicit 404 denotes a disabled feature.
+    queues = {}
+    for key, guard in (
+        ("registrations", _require_customer_demo),
+        ("quote-inquiries", _require_quote_flow),
+        ("orders", _require_customer_order_demo),
+        ("conversations", _require_customer_service_desk_demo),
+    ):
+        try:
+            guard()
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            queues[key] = False
+        else:
+            queues[key] = True
+    return queues
+
+
 @app.get("/api/v1/auth/me")
 def me(request: Request) -> dict:
-    return {"user": auth.public_user(_require_user(request))}
+    user = auth.public_user(_require_user(request))
+    return {"user": user, "workspace_queues": _workspace_queues()}
 
 
 @app.get("/api/v1/auth/users")

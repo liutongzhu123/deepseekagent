@@ -45,3 +45,24 @@ test('restores authorized service queues, falls back safely for invalid links', 
   assert.equal(workspace(['schedule:manage']).resolveWorkspaceView('users'), 'crm-schedules');
   assert.equal(workspace([]).resolveWorkspaceView('config'), undefined);
 });
+
+// F4: disabled queues must not be opened via deep links, or grant access when enabled.
+test('manager skips disabled queues and uses an available tool instead', () => {
+  const ui = workspace(['crm:prices:manage','customer-service:order:review','customer-service:quote:manage']);
+  vm.runInContext("state.workspaceQueues = {orders:false, 'quote-inquiries':false, registrations:true}", ui);
+  assert.equal(ui.resolveWorkspaceView('orders'), 'crm-prices');
+  assert.equal(ui.resolveWorkspaceView('registrations'), 'crm-prices');
+  assert.equal(ui.workspaceAccess('orders').reason, '当前环境未启用此演示');
+  vm.runInContext("state.workspaceQueues['quote-inquiries'] = true", ui);
+  assert.equal(ui.resolveWorkspaceView('orders'), 'quote-inquiries');
+  assert.equal(ui.workspaceAccess('quote-inquiries').reason, '');
+});
+
+test('queue status and role locks are distinct and never hide unrelated tools', () => {
+  const ui = workspace(['user:manage','customer-service:registration:review']);
+  vm.runInContext('state.workspaceQueues = {registrations:false, orders:true}', ui);
+  assert.equal(ui.workspaceAccess('orders').reason, '需使用业务经理账号');
+  assert.equal(ui.workspaceAccess('registrations').visible, true);
+  assert.equal(ui.resolveWorkspaceView('registrations'), 'users');
+  assert.equal(ui.workspaceAccess('crm-prices').visible, false);
+});
