@@ -369,6 +369,7 @@ async function loadMe() {
   try {
     const data = await jsonFetch('api/v1/auth/me');
     state.me = data.user;
+    state.workspaceQueues = data.workspace_queues;
     setSignedInUser(state.me);
     applyRoleUi();
     applyNavigationPermissions();
@@ -444,8 +445,16 @@ const WORKSPACE_PERMISSIONS = {
   config: ['config:read'],
   audit: ['audit:read'],
 };
+// F4: a feature switch never grants a role permission. Older servers still enforce their own gates.
+function workspaceAccess(view) {
+  const allowed = Object.hasOwn(WORKSPACE_PERMISSIONS, view) && WORKSPACE_PERMISSIONS[view].some(can);
+  const locked = !allowed && can('user:manage') && ['orders', 'quote-inquiries', 'conversations'].includes(view);
+  const disabled = state.workspaceQueues?.[view] === false;
+  const reason = disabled ? '当前环境未启用此演示' : locked ? '需使用业务经理账号' : '';
+  return {visible: allowed || locked, enabled: allowed && !disabled, disabled, reason};
+}
 function canOpenWorkspaceView(view) {
-  return Object.hasOwn(WORKSPACE_PERMISSIONS, view) && WORKSPACE_PERMISSIONS[view].some(can);
+  return workspaceAccess(view).enabled;
 }
 function resolveWorkspaceView(view) {
   return canOpenWorkspaceView(view) ? view : Object.keys(WORKSPACE_PERMISSIONS).find(canOpenWorkspaceView);
@@ -3431,22 +3440,33 @@ function renderWorkspaceNav(view) {
   $$('#adminTabs [data-workspace-group]').forEach(group => {
     const title = group.getAttribute('aria-label');
     const options = document.createElement('optgroup');
-    options.label = group.querySelector('h2').textContent.trim().replace('演示', '（演示）');
-    $$('button', group).forEach(button => {
+    const buttons = $$('button', group);
+    const badge = group.querySelector('small');
+    const visible = buttons.filter(button => workspaceAccess(button.dataset.adminView).visible);
+    const allOff = visible.length > 0 && visible.every(button => workspaceAccess(button.dataset.adminView).disabled);
+    if (badge) badge.textContent = allOff ? '演示未启用' : '演示';
+    options.label = title + (badge ? '（' + badge.textContent + '）' : '');
+    buttons.forEach(button => {
       const tab = button.dataset.adminView;
-      const allowed = canOpenWorkspaceView(tab);
-      const locked = !allowed && can('user:manage') && ['orders', 'quote-inquiries', 'conversations'].includes(tab);
-      button.classList.toggle('hidden', !allowed && !locked);
+      const access = workspaceAccess(tab);
+      button.classList.toggle('hidden', !access.visible);
       button.classList.toggle('active', tab === view);
       button.setAttribute('aria-current', tab === view ? 'page' : 'false');
-      button.setAttribute('aria-disabled', String(locked));
-      button.title = locked ? '需使用业务经理账号' : '';
-      button.querySelector('.icon')?.remove();
-      if (!allowed && !locked) return;
+      button.setAttribute('aria-disabled', String(!access.enabled));
+      button.title = access.reason;
+      button.querySelector('.icon, small')?.remove();
+      if (!access.visible) return;
       const label = button.textContent.trim();
-      if (locked) button.insertAdjacentHTML('beforeend', ic('lock'));
-      const option = new Option(label + (locked ? '（需业务经理权限）' : ''), tab);
-      option.disabled = locked;
+      let note = '';
+      if (access.disabled) {
+        note = '未启用';
+        if (!allOff) button.insertAdjacentHTML('beforeend', '<small>未启用</small>');
+      } else if (!access.enabled) {
+        note = '需业务经理权限';
+        button.insertAdjacentHTML('beforeend', ic('lock'));
+      }
+      const option = new Option(label + (note ? '（' + note + '）' : ''), tab);
+      option.disabled = !access.enabled;
       options.append(option);
       if (tab === view) $('adminPageDesc').textContent = title + ' / ' + label;
     });
