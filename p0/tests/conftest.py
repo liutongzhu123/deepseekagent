@@ -3,8 +3,13 @@ import tempfile
 
 import pytest
 
-# Keep the test run hermetic: no login, no production data directory, no
-# outbound WeKnora calls.  The production systemd unit never sets these.
+# F1: main calls auth.bootstrap() at import, before fixtures can protect
+# the host database, auth files, audit log, session secrets or integrations.
+# Keep only the explicit disposable database opt-in for the PG fixtures.
+for name in list(os.environ):
+    if name.startswith("P0_") and name != "P0_TEST_DATABASE_URL":
+        del os.environ[name]
+os.environ["P0_STORE"] = "json"
 os.environ.setdefault("P0_AUTH_DISABLED", "1")
 os.environ.setdefault("P0_COOKIE_SECURE", "0")
 os.environ.setdefault("P0_WEKNORA_REQUIRED", "0")
