@@ -92,6 +92,17 @@ if (ssoError) errorBox.textContent = ssoErrors[ssoError] || 'SSO 登录失败';
     }
   } catch (e) { /* local login remains available */ }
 })();
+// Only exact, same-workbench destinations may be used after password login.
+function loginDestination(next) {
+  const paths = ['report', 'quote', 'standards', 'knowledge', 'admin'].map(tab => '/?tab=' + tab);
+  const views = ['users', 'audit', 'config', 'registrations', 'orders', 'quote-inquiries', 'conversations',
+    'crm-prices', 'crm-schedules', 'crm-qualifications', 'crm-name-mappings'];
+  for (const view of views) paths.push('/?tab=admin&view=' + view);
+  for (const section of ['report', 'standard', 'quote', 'business']) {
+    paths.push('/?tab=admin&view=config&section=' + section);
+  }
+  return paths.includes(next) ? '.' + next : './';
+}
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   errorBox.textContent = '';
@@ -109,8 +120,7 @@ form.addEventListener('submit', async (event) => {
     try { data = await res.json(); } catch (e) { data = {}; }
     if (!res.ok) throw new Error(data.detail || '登录失败');
     const next = new URLSearchParams(location.search).get('next');
-    const tab = ['report', 'quote', 'standards', 'knowledge', 'admin'].find(key => next === '/?tab=' + key);
-    window.location.replace(tab ? './?tab=' + tab : './');
+    window.location.replace(loginDestination(next));
   } catch (err) {
     errorBox.textContent = err.message || '登录失败';
     btn.disabled = false;
