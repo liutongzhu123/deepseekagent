@@ -430,3 +430,29 @@ def test_provider_status_reports_enabled_oidc(oidc_env):
     assert data["oidc"]["configured"] is True
     assert data["oidc"]["enabled"] is True
     assert data["oidc"]["status"] == "configured"
+
+
+@pytest.mark.parametrize("end_session", ["logout", "deactivate"])
+def test_sso_session_lifecycle_and_workspace_permissions(oidc_env, monkeypatch, end_session):
+    """F1: SSO must not bypass role scope. F2: logout/disable must invalidate the session."""
+    from app import session_store
+
+    monkeypatch.setattr(session_store, "_json_path", lambda: oidc_env.tmp / "revocations.json")
+    client = oidc_env.client
+    assert _login_flow(client, _claims(), monkeypatch).status_code == 303
+    me = client.get("/api/v1/auth/me")
+    assert me.status_code == 200 and me.json()["user"]["role"] == "technical"
+    assert client.get("/api/v1/auth/users").status_code == 403
+    assert client.get("/api/v1/admin/config").status_code == 403
+    other = TestClient(main.app, cookies={auth.COOKIE_NAME: client.cookies[auth.COOKIE_NAME]})
+    assert other.get("/api/v1/auth/me").status_code == 200
+    if end_session == "logout":
+        assert client.post("/api/v1/auth/logout").status_code == 200
+    else:
+        auth.update_user("alice", active=False)
+    assert other.get("/api/v1/auth/me").status_code == 401
+    assert client.get("/api/v1/auth/me").status_code == 401
+    if end_session == "deactivate":
+        denied = _login_flow(client, _claims(), monkeypatch)
+        assert "sso_error=account" in denied.headers["location"]
+        assert auth.COOKIE_NAME not in denied.cookies

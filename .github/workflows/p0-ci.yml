@@ -140,3 +140,17 @@ jobs:
           ./internal/handler ./internal/router ./internal/types
           -run 'TestOIDCIdentityRequiresExplicitUniqueBinding|TestOIDCIdentityBindingRequiresAuditBeforeMutation|TestOIDCIdentityBindingAuditsRequestBeforeMutation|TestResolveOIDCUserInfo|TestModelCatalogRequiresSystemAdmin|TestAuditAction_SystemNamespacePrefix|TestAuditAction_SystemWireValues|TestInstallCNZFeatureProfile'
           -count=1
+
+      - name: Exercise CNZ synthetic provider callbacks and PKCE
+        working-directory: ${{ runner.temp }}/cnz-weknora/WeKnora-0.9.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          # F3: a renamed or skipped callback suite must not silently pass with no tests.
+          log="$RUNNER_TEMP/cnz-oidc-flow.log"
+          go test -v ./internal/application/service ./internal/handler \
+            -run '^(TestOIDCServiceSyntheticProviderBoundIdentityAndUnboundSameEmail|TestOIDCSyntheticProviderThroughStartAndCallbackRoutes|TestOIDCPKCE.*|TestVerifyOIDCIDToken_.*)$' \
+            -count=1 | tee "$log"
+          for flow in TestOIDCServiceSyntheticProviderBoundIdentityAndUnboundSameEmail TestOIDCSyntheticProviderThroughStartAndCallbackRoutes; do
+            grep -Fq -- "--- PASS: $flow (" "$log"
+          done
