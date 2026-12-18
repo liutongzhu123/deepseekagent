@@ -29,6 +29,8 @@ F20 require unambiguous, mode-specific verification followed by exactly one clea
 
 F21 ParadeDB preloads schemas in the default DB and template1. Use template0 only inside this run’s tagged container.
 
+F22 use IPv4 loopback and bounded retries for the isolated frontend, requiring HTTP 200.
+
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
 """
@@ -540,7 +542,18 @@ for _ in $(seq 1 90); do
 done
 test "$ready" -eq 1 || { echo F7_APP_HEALTH; exit 73; }
 docker exec "$restore_project-app" curl -fsS --max-time 5 http://localhost:8080/health >/dev/null
-docker exec "$restore_project-frontend" sh -c 'wget -qO- --timeout=5 http://localhost/ >/dev/null'
+wait_for_frontend_http() {
+  local attempts="$1" delay="$2" attempt code
+  for attempt in $(seq 1 "$attempts"); do
+    if code="$(docker exec "$restore_project-frontend" curl --noproxy '*' -fsS --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1/ 2>/dev/null)" \
+      && [ "$code" = 200 ]; then
+      return 0
+    fi
+    if [ "$attempt" -lt "$attempts" ]; then sleep "$delay"; fi
+  done
+  return 1
+}
+wait_for_frontend_http 30 2 || { echo F22_FRONTEND_HTTP_NOT_READY; exit 74; }
 '''
 _SEARCH = r'''phase=synthetic_retrieval
 python3 - "$temp_dir/retrieval-request.json" "$temp_dir/search-body.json" <<'PY'
@@ -666,6 +679,8 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
             raise RuntimeError("F9: restore stopped because yunan-persist state changed")
         if "F12_RELEASE_SOURCE_MARKER" in output:
             raise RuntimeError("F12: release source marker is missing, conflicting, or does not match the snapshot")
+        if "F22_FRONTEND_HTTP_NOT_READY" in output:
+            raise RuntimeError("F22: isolated frontend did not return HTTP 200 before timeout")
         if "F17_POSTGRES_SQL_NOT_READY" in output:
             raise RuntimeError("F17: PostgreSQL did not accept an authenticated TCP query before timeout")
         raise RuntimeError(f"F2-F7: isolated restore stopped safely at stage {phase}{diagnostic_suffix}")
