@@ -231,6 +231,50 @@ def _confident_local_hint(question: str, pool: list[dict]) -> dict | None:
     }
 
 
+def _unique_paragraph_target(question: str, pool: list[dict]) -> dict | None:
+    """F10/F11: only narrow returned citations, never rewrite the search.
+
+    Require two separate content terms in one paragraph. Even a single
+    competing term in another item prevents narrowing a multi-topic query.
+    """
+    if _clause_candidates(question) or len({c.get("standard_id") for c in pool}) != 1:
+        return None
+    _, latin, grams = _terms(question)
+    terms = {g for g in grams if len(g) == 2}
+    if len(terms) < 2:
+        return None
+    numbers = set(re.findall(r"\d+(?:\.\d+)*", question))
+    items = set()
+    target = None
+    for chunk in pool:
+        text = str(chunk.get("text") or "")
+        name = str(chunk.get("item_name") or "")
+        _, text_latin, text_grams = _terms(text)
+        _, name_latin, name_grams = _terms(name)
+        shared = terms & text_grams
+        # F12: Latin and numeric matches can veto, never select a target.
+        if not (shared or terms & name_grams or latin & (text_latin | name_latin)
+                or numbers.intersection(re.findall(r"\d+(?:\.\d+)*", name + " " + text))):
+            continue
+        items.add((chunk.get("clause"), chunk.get("item_name")))
+        if len(items) > 1:
+            return None
+        # Two overlapping bigrams in a three-character word count only once.
+        if len(shared) < 2:
+            continue
+        first, last = min(shared, key=question.find), max(shared, key=question.find)
+        if question.find(last) - question.find(first) < 2 or abs(text.find(last) - text.find(first)) < 2:
+            continue
+        if target is not None or not all(str(chunk.get(k) or "").strip() for k in (
+            "standard_id", "standard_no", "clause", "item_name", "page"
+        )):
+            return None
+        if chunk.get("kind") != ("method" if _asks_method(question) else "requirement"):
+            return None
+        target = chunk
+    return target
+
+
 def _citation_matches_hint(citation: dict, hint: dict) -> bool:
     clause = str(citation.get("clause") or "").strip()
     expected_clause = str(hint["clause"])
@@ -795,6 +839,14 @@ def answer_weknora(
         if allowed_standards and _std_key(citation.get("standard_no", "")) not in allowed_standards:
             continue
         filtered.append(citation)
+    paragraph = None if local_hint is not None else _unique_paragraph_target(question, pool)
+    if paragraph is not None:
+        # Filter only authorized evidence and score the retained rows alone.
+        filtered = [
+            c for c in filtered if _citation_matches_hint(c, paragraph)
+            and c.get("clause") == paragraph["clause"]
+            and c.get("quote") == paragraph["text"][:300]
+        ]
     if local_hint is not None:
         # F5: never surface a high-confidence local target as an answer unless
         # WeKnora returned a citation for that exact local clause/type/item.
@@ -822,7 +874,7 @@ def answer_weknora(
         )
 
     top_score = result.get("top_score")
-    if local_hint is not None:
+    if local_hint is not None or paragraph is not None:
         top_score = max((float(citation.get("score") or 0.0) for citation in citations), default=None)
     if top_score is not None and top_score < min_score and not clause_candidates:
         names = "、".join(kb.get("standard_name", "") for kb in kbs[:3])
