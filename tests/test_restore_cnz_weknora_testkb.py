@@ -728,7 +728,7 @@ def test_F7_database_and_single_knowledge_retrieval_gates_are_required():
     assert 'request["knowledge_id"]' in script
     assert 'CNZ_RESTORE_RETRIEVAL_OK=1' in script
     assert 'localhost:8080/health' in script
-    assert 'http://localhost/' in script
+    assert 'http://127.0.0.1/' in script
     assert 'http://app:8080/health' not in script
 
 
@@ -1172,7 +1172,7 @@ def test_F19_explicit_infrastructure_only(monkeypatch, capsys):
         assert 'mktemp /dev/shm/cnz-restore-api-key' not in script
         assert 'CNZ_RESTORE_VERIFIED' not in script and 'CNZ_RESTORE_CLEANED_OK' not in script
         for marker in ('restore_resources_absent', 'F9_SOURCE_STACK_DRIFT', 'F9_PERSISTENCE_DRIFT',
-                       'DATABASE_TABLE_COUNTS_OK', 'F7_APP_HEALTH', 'http://localhost/', 'CNZ_INFRA_VERIFIED',
+                       'DATABASE_TABLE_COUNTS_OK', 'F7_APP_HEALTH', 'http://127.0.0.1/', 'CNZ_INFRA_VERIFIED',
                        'CNZ_INFRA_CLEANED_OK', 'F8_CLEANUP_INCOMPLETE'):
             assert marker in script
         assert subprocess.run(['bash','-n'], input=script, text=True).returncode == 0
@@ -1277,3 +1277,42 @@ docker(){
                 assert 'DROP ' not in run.stdout and 'simulated' not in run.stdout
             else:
                 assert run.returncode!=0 and 'CREATE DATABASE' not in run.stdout
+
+
+# F22: BusyBox wget may resolve localhost to ::1 while nginx listens only
+# on IPv4. Only a successful HTTP 200 after bounded startup retries is valid.
+@pytest.mark.parametrize('initial,final,expected,attempts', [
+    ('200','200',True,1), ('refused','200',True,2), ('503','200',True,2),
+    ('301','301',False,3), ('500','500',False,3), ('refused','refused',False,3),
+    ('error200','error200',False,3),
+])
+def test_F22_real_frontend_probe_function(tmp_path, initial, final, expected, attempts):
+    script = restore.REMOTE_RESTORE
+    start = script.index('wait_for_frontend_http() {')
+    finish = script.index('\n}', start)+2
+    function = script[start:finish]
+    assert function in restore._INFRA_RESTORE
+    assert script.index('F7_APP_HEALTH') < start < script.index('phase=synthetic_retrieval')
+    assert 'wait_for_frontend_http 30 2 ||' in script
+    wrapper = r'''
+set -eu
+restore_project=isolated
+sleep(){ :; }
+docker(){
+    test "$1 $2 $3" = "exec isolated-frontend curl" || return 2
+    test "${!#}" = "http://127.0.0.1/" || return 2
+    [[ "$*" == *"--max-time 5"* && "$*" == *"--noproxy *"* ]] || return 2
+    if test -s "$counter"; then reply="$final"; else reply="$initial"; fi
+    echo attempt >> "$counter"
+    case "$reply" in
+        refused) return 7 ;;
+        error200) printf 200; return 28 ;;
+        *) printf '%s' "$reply" ;;
+    esac
+}
+''' + function + '\nwait_for_frontend_http 3 0\n'
+    counter = tmp_path/'calls'
+    result = subprocess.run(['bash','-c',wrapper], capture_output=True,
+                            env={'counter':str(counter),'initial':initial,'final':final,'PATH':os.defpath})
+    assert (result.returncode==0) is expected
+    assert len(counter.read_text().splitlines()) == attempts
