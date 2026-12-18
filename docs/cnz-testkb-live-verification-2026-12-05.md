@@ -132,3 +132,17 @@ testkb CNZ 栈、持久业务栈和已有快照目前具备继续验收的基础
 - 页面列出 1 个 API Key：名称「中汽零部件」，授权为「检索知识库 / 写入知识库内容」，范围为「中汽零部件合成验收」，创建时间显示为 `2026/12/5 12:13:28`。Key 值在列表中不可见（显示为 `-`）。
 - 本次仅检查页面，没有创建、复制、显示、编辑或删除 API Key。页面可见性已确认；这不证明该 Key 明文仍可取回、凭据有效或已配置到评测执行器，也不证明一次性创建后展示交互已通过。
 - 当前本地执行器的 `P0_WEKNORA_BASE_URL`、`P0_WEKNORA_KB_ID`、`P0_WEKNORA_API_KEY`、`P0_WEKNORA_EVAL_KNOWLEDGE_ID` 均未设置，故本轮未发起线上检索。现有记录同时含知识库写入权限，不能作为“仅检索”评测 Key 的权限验收证据；线上评测仍须使用限定合成资料、仅 `retrieve` 权限的 Key。
+
+## 2026-12-06 续记：引用修复与最新运行态
+
+- 本地提交 `d731ece` 修复 WeKnora 复合检索块的引用映射；P0 全量回归 **1,296 passed、42 skipped、0 failed、5 warnings**。该结果不表示此提交已推送、合并或部署。
+- 同一工作树的仓库根目录部署/备份/恢复合同回归 **441 passed、0 failed**（10.93 秒）。
+- 同一四条合成复合块样例做 `origin/main` / head 差异核对：基线 **3/4**、head **4/4**；修复 `q14` 方法引用错配，其余三条保持匹配。此为固定合成块模拟，不替代线上 22 题复测。
+- 只读请求 `https://zhongqi.yunanht.com/p0/health` 返回 HTTP 200、`status=ok`、`version=0.8.4`、`auth=enabled`、`weknora=configured`、`store=json`、`tasks=off`；响应不含提交 SHA，不能证明当前本地 F8 提交已部署。
+- 只读核验 WeKnora 活动 release：`DEPLOYED_FROM_CODE=fb849f72797a99966fe745ac52b14a308206c26a`，app Compose `working_dir` 与 `/app/config/config.yaml` mount 均匹配 active release，image 为 `sha256:1068440b021dce5a97cdb70918627fe1047cc1ac896cee594840ff22e10c2975`；当前运行的是 PR #318 基线，尚未包含本地 F8 提交。
+- 只读回读 `yunan-101`（`101.201.74.10`）：CNZ **6/6 running**，5 个配置 healthcheck 的服务 healthy；`yunan-persist` **5/5 healthy**。Docker 根分区和 `/var/backups` 可用 **24,623,760 KiB**（约 23.5 GiB），使用率 94%。本轮未对服务器、数据库、服务或资料执行写入，也未运行冷恢复。
+- 使用 Docker 定向 inspect 重新核对隔离：CNZ 6 容器/5 卷/1 网络，`yunan-persist` 5 容器/3 卷/1 网络；共享卷 **0**、共享网络 **0**。
+- 对快照 `/var/backups/cnz-weknora/20261204T172332Z-a1e14792e897349ba6f14d25ac0f3cd48faec200.DffYG5` 重新只读验签：SHA-256 **9/9** 通过、目录权限 `0700`、校验清单权限 `0600`，无 `INCOMPLETE` 标记。该检查验证备份完整性，不代表恢复已通过。
+- 按恢复脚本 F5 用同一归档头与当前磁盘只读计算：恢复需 **7,990,900,536 字节**，Docker 根分区可用 **24,621,008 KiB**，余量 **17,221,011,656 字节**；空间门槛通过。本轮仍未创建恢复资源或导入快照。
+- 最新 F8 代码尚未重跑线上 22 题评测，未部署；此前 22/22 报告对应不同工作树状态，不能替代当前提交验收。自动审批拒绝读取浏览器完整 API key 用于远端评测；只读数据库权限元数据核验也在缺少已确认数据库账号时被拒，均未继续尝试。
+- 下一门禁：由管理员提供 ID 13 的脱敏权限/知识库范围证据（仅 `retrieve`、仅合成知识），随后重跑 22 题；推送网络恢复后更新 PR #324 并等待 CI。在线检索、双 Web OIDC、隔离冷恢复与部署验收仍未完成。

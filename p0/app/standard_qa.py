@@ -631,9 +631,16 @@ def answer_weknora(
     # F4: returned citations must have an exact authorized KB ID.
     # F6: a remote chunk without an exact local standard binding is never
     #     surfaced as a citation or raw answer text, even when its KB ID is allowed.
+    # F8: clause-filtered query candidates must not constrain citation mapping;
+    #     WeKnora can return a composite chunk containing adjacent clauses.
     candidate_standard_ids = list(dict.fromkeys(
         str(chunk.get("standard_id") or "").strip() for chunk in pool
     ))
+    candidate_standard_id_set = set(candidate_standard_ids)
+    citation_chunks = [
+        chunk for chunk in all_chunks
+        if str(chunk.get("standard_id") or "").strip() in candidate_standard_id_set
+    ]
     if not candidate_standard_ids or any(not standard_id for standard_id in candidate_standard_ids):
         return _refusal(
             "检索候选缺少稳定的标准标识，已停止跨项目检索。",
@@ -761,7 +768,7 @@ def answer_weknora(
             search_top_k = max(search_top_k, min(12, len(pool)))
     result = weknora.search(
         search_query,
-        pool,
+        citation_chunks,
         knowledge_ids=knowledge_ids,
         top_k=search_top_k,
         rerank=rerank,
