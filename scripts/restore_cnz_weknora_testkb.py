@@ -27,6 +27,8 @@ F19 infrastructure-only mode is explicit, never consumes a key, and has distinct
 
 F20 require unambiguous, mode-specific verification followed by exactly one cleanup marker.
 
+F21 ParadeDB preloads schemas in the default DB and template1. Use template0 only inside this run’s tagged container.
+
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
 """
@@ -461,6 +463,26 @@ else
   echo F17_POSTGRES_SQL_NOT_READY
   exit 71
 fi
+prepare_restore_database() {
+  local owner
+  [[ "$restore_project" =~ ^cnz-restore-[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}$ ]] || return 1
+  owner="$(docker inspect -f '{{index .Config.Labels "cnz.restore.project"}}' "$restore_project-postgres")" || return 1
+  test "$owner" = "$restore_project" || return 1
+  # Preserve the bootstrap DB. This private cluster is removed by the exit trap.
+  docker exec -i "$restore_project-postgres" sh -ceu '
+    case "$POSTGRES_DB" in
+      ""|*[!A-Za-z0-9_]*|postgres|template0|template1|paradedb|cnz_restore_bootstrap) exit 1 ;;
+    esac
+    PGPASSWORD="$POSTGRES_PASSWORD" psql -X -v ON_ERROR_STOP=1 -h 127.0.0.1 -U "$POSTGRES_USER" -d postgres -Atq
+  ' <<'SQL'
+\getenv db POSTGRES_DB
+ALTER DATABASE :"db" RENAME TO cnz_restore_bootstrap;
+CREATE DATABASE :"db" TEMPLATE template0;
+ALTER DATABASE :"db" SET search_path TO public,paradedb;
+SQL
+}
+echo CNZ_RESTORE_DB_STEP=prepare_empty_database
+prepare_restore_database
 echo CNZ_RESTORE_DB_STEP=dump_restore
 docker exec -i "$restore_project-postgres" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore --exit-on-error --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$backup/database.dump"
 echo CNZ_RESTORE_DB_STEP=dump_restore_done
@@ -626,6 +648,7 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
             "CNZ_RESTORE_DB_STEP=postgres_start",
             "CNZ_RESTORE_DB_STEP=postgres_wait",
             "CNZ_RESTORE_DB_STEP=postgres_ready",
+            "CNZ_RESTORE_DB_STEP=prepare_empty_database",
             "CNZ_RESTORE_DB_STEP=dump_restore",
             "CNZ_RESTORE_DB_STEP=dump_restore_done",
             "CNZ_RESTORE_DB_STEP=row_count_query",

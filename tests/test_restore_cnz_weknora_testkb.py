@@ -1228,3 +1228,52 @@ def test_F19_mode_requires_exact_option(monkeypatch):
     monkeypatch.setattr(restore.base, 'main_sha', lambda: pytest.fail('unexpected network'))
     with pytest.raises(SystemExit):
         restore.main()
+
+
+# F21: ParadeDB bootstraps extension schemas into both the initial DB and
+# template1. Only the current isolated container may prepare a template0 DB.
+@pytest.mark.parametrize("project,label,ok", [
+    ("cnz-restore-20261218t120000z-aabbccdd", "same", True),
+    ("cnz-weknora", "same", False),
+    ("cnz-restore-20261218t120000z-aabbccdd", "other", False),
+])
+def test_F21_only_owned_disposable_database_is_prepared(tmp_path, project, label, ok):
+    for script in (restore.REMOTE_RESTORE, restore._INFRA_RESTORE):
+        start = script.index("prepare_restore_database() {")
+        end = script.index("\n}",start)+2
+        assert script.index("CNZ_RESTORE_DB_STEP=postgres_ready") < script.index("\nprepare_restore_database\n") < script.index("CNZ_RESTORE_DB_STEP=dump_restore")
+        assert 'cnz.restore.project' in script[start:end]
+        wrapper = r'''
+set -eu
+docker(){
+  if [ "$1" = inspect ]; then
+    test "$4" = "$restore_project-postgres" || exit 2
+    echo "$fixture_owner"
+  else
+    test "$1 $2 $3" = "exec -i $restore_project-postgres" || exit 3
+    shift 3
+    echo "called" > "$tmp/invoked"
+    "$@"
+  fi
+}
+''' + script[start:end] + '\nprepare_restore_database\n'
+        fake = tmp_path / "psql"
+        fake.write_text('#!/bin/sh\necho "$@"\ncat\n')
+        fake.chmod(0o700)
+        for db in ('cnz_weknora','postgres','template0','template1','paradedb','cnz_restore_bootstrap','bad/db'):
+            run = subprocess.run(['bash','-c',wrapper], text=True, capture_output=True, env={
+                'PATH': str(tmp_path)+':'+os.defpath, 'tmp':str(tmp_path), 'restore_project':project,
+                'fixture_owner': project if label=='same' else label, 'POSTGRES_DB': db,
+                'POSTGRES_PASSWORD':'simulated','POSTGRES_USER':'demo',
+            })
+            assert (tmp_path/'invoked').exists() == ok
+            if ok and db=='cnz_weknora':
+                assert run.returncode==0, run.stderr
+                assert '-h 127.0.0.1' in run.stdout and '-d postgres' in run.stdout
+                assert '-X' in run.stdout and 'ON_ERROR_STOP=1' in run.stdout
+                assert 'ALTER DATABASE :"db" RENAME TO cnz_restore_bootstrap;' in run.stdout
+                assert 'CREATE DATABASE :"db" TEMPLATE template0;' in run.stdout
+                assert 'SET search_path TO public,paradedb;' in run.stdout
+                assert 'DROP ' not in run.stdout and 'simulated' not in run.stdout
+            else:
+                assert run.returncode!=0 and 'CREATE DATABASE' not in run.stdout
