@@ -66,3 +66,34 @@ test('queue status and role locks are distinct and never hide unrelated tools', 
   assert.equal(ui.resolveWorkspaceView('registrations'), 'users');
   assert.equal(ui.workspaceAccess('crm-prices').visible, false);
 });
+
+// F1: an order confirmation must never be selectable on a registration.
+// Each queue needs exactly the states it can display, including registration drafts.
+for (const [id, labels] of Object.entries({
+  registration: 'REGISTRATION', order: 'ORDER', conversation: 'CONVERSATION', quoteInquiry: 'QUOTE_INQUIRY',
+})) {
+  test(id + ' filter includes precisely its own queue states', () => {
+    const options = html.split('id="' + id + 'StatusFilter"')[1].split('</select>')[0];
+    const values = Array.from(options.matchAll(/<option value="([^"]*)"/g), m => m[1]);
+    const states = vm.runInContext('Object.keys(' + labels + '_STATUS_LABELS)', workspace([]));
+    assert.deepEqual(values.sort(), ['', ...states].sort());
+    if (id === 'order') assert.match(options, /value="approved">待客户确认/);
+  });
+}
+
+// F2: the assignee dialog must match the server's role and project checks.
+test('conversation and inquiry transfers request an eligible manager', async () => {
+  const ui = workspace([]);
+  ui.sessionStorage = {getItem: () => null};
+  vm.runInContext("state.me.username = 'demo-manager'", ui);
+  const prompts = [];
+  ui.window.prompt = message => {
+    prompts.push(message);
+    return message.includes('原因') ? '演示转交' : null;
+  };
+  await ui.handleCustomerConversationAction({dataset:{conversationId:'demo',conversationAction:'assign'}});
+  assert.match(prompts.at(-1), /启用中的业务经理账号/);
+  prompts.length = 0;
+  await ui.handleCustomerQuoteInquiryAction({dataset:{inquiryId:'demo',inquiryAction:'assign'}});
+  assert.match(prompts.at(-1), /项目授权.*业务经理账号/);
+});
