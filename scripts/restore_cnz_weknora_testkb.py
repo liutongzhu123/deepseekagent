@@ -22,6 +22,9 @@ F15 database restore failures expose only exact allowlisted stage/step markers, 
 F16 pg_restore reads the archive from stdin only when the filename argument is omitted; passing '-' is treated as an input path and aborts the isolated restore.
 F17 PostgreSQL health can briefly pass on the initialization-only Unix socket; do not import until authenticated SQL succeeds over TCP.
 
+F18 use an importable contract filename for the post-import table comparison.
+F19 infrastructure-only mode is explicit, never consumes a key, and has distinct verification and cleanup markers.
+
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
 """
@@ -48,7 +51,7 @@ SPEC.loader.exec_module(base)
 TARGETS = {"yunan-101"}
 BACKUP_RE = re.compile(r"^/var/backups/cnz-weknora/[A-Za-z0-9_.-]+$")
 
-REMOTE_RESTORE = r'''set -Eeuo pipefail
+_PREFLIGHT = r'''set -Eeuo pipefail
 backup="$1"; root=/opt/cnz-weknora
 case "$backup" in /var/backups/cnz-weknora/*) ;; *) echo F1_BACKUP_PATH; exit 21 ;; esac
 backup="$(realpath -e -- "$backup")"
@@ -358,16 +361,18 @@ services:
   frontend:
     ports: !reset []
 YAML
-contract_source="$(mktemp "$temp_dir/contract.XXXXXX")"
+contract_source="$temp_dir/cnz_restore_contract.py"
 printf '%s' '__CONTRACT_SOURCE_B64__' | base64 -d > "$contract_source"
 chmod 0600 "$contract_source"
-test "$(findmnt -n -o FSTYPE -T /dev/shm)" = tmpfs || { echo F7_API_KEY_TMPFS; exit 62; }
+'''
+_KEY_FILES = r'''test "$(findmnt -n -o FSTYPE -T /dev/shm)" = tmpfs || { echo F7_API_KEY_TMPFS; exit 62; }
 api_key_file="$(mktemp /dev/shm/cnz-restore-api-key.XXXXXX)"
 chmod 0600 "$api_key_file"
 printf '%s' '__API_KEY_B64__' | base64 -d > "$api_key_file"
 printf '%s' '__RETRIEVAL_REQUEST_B64__' | base64 -d > "$temp_dir/retrieval-request.json"
 chmod 0600 "$api_key_file" "$temp_dir/retrieval-request.json"
-docker compose -p "$restore_project" --project-directory "$project" --env-file "$project/.env" \
+'''
+_RECOVER = r'''docker compose -p "$restore_project" --project-directory "$project" --env-file "$project/.env" \
   -f "$project/docker-compose.yml" -f "$release/docker-compose.testkb.override.yml" -f "$temp_dir/ports-reset.yml" \
   config --format json > "$temp_dir/raw.json"
 chmod 0600 "$temp_dir/raw.json"
@@ -512,7 +517,8 @@ done
 test "$ready" -eq 1 || { echo F7_APP_HEALTH; exit 73; }
 docker exec "$restore_project-app" curl -fsS --max-time 5 http://localhost:8080/health >/dev/null
 docker exec "$restore_project-frontend" sh -c 'wget -qO- --timeout=5 http://localhost/ >/dev/null'
-phase=synthetic_retrieval
+'''
+_SEARCH = r'''phase=synthetic_retrieval
 python3 - "$temp_dir/retrieval-request.json" "$temp_dir/search-body.json" <<'PY'
 import json, pathlib, sys
 request=json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -536,11 +542,26 @@ if not isinstance(rows, list) or not any(isinstance(row, dict) and row.get("know
     raise SystemExit("synthetic knowledge retrieval assertion failed")
 print("CNZ_RESTORE_RETRIEVAL_OK=1")
 PY
-persist_after="$(project_fingerprint yunan-persist 5 3)"
+'''
+_FINISH = r'''persist_after="$(project_fingerprint yunan-persist 5 3)"
 test "$persist_after" = "$persist_before" || { echo F9_PERSISTENCE_DRIFT; exit 79; }
 phase=verified
 echo "CNZ_RESTORE_VERIFIED project=$restore_project"
 '''
+
+
+REMOTE_RESTORE = _PREFLIGHT + _KEY_FILES + _RECOVER + _SEARCH + _FINISH
+_INFRA_RESTORE = (
+    _PREFLIGHT.replace("CNZ_RESTORE_CLEANED_OK", "CNZ_INFRA_CLEANED_OK")
+    + _RECOVER + _FINISH.replace("CNZ_RESTORE_VERIFIED", "CNZ_INFRA_VERIFIED")
+)
+
+
+def _render(template: str, contract_source: bytes) -> str:
+    volume_verifier = (ROOT / "scripts/cnz_volume_archive.py").read_bytes()
+    return template.replace(
+        "__CONTRACT_SOURCE_B64__", base64.b64encode(contract_source).decode("ascii")
+    ).replace("__VOLUME_VERIFIER_B64__", base64.b64encode(volume_verifier).decode("ascii"))
 
 
 def build_remote_script(api_key: str, request: dict, contract_source: bytes) -> str:
@@ -548,40 +569,44 @@ def build_remote_script(api_key: str, request: dict, contract_source: bytes) -> 
         raise ValueError("F7: WeKnora API key has an invalid shape")
     if set(request) != {"kb_id", "knowledge_id", "query"}:
         raise ValueError("F7: synthetic retrieval request is incomplete")
-    volume_verifier = (ROOT / "scripts/cnz_volume_archive.py").read_bytes()
-    script = REMOTE_RESTORE.replace(
-        "__CONTRACT_SOURCE_B64__", base64.b64encode(contract_source).decode("ascii")
-    ).replace(
-        "__VOLUME_VERIFIER_B64__", base64.b64encode(volume_verifier).decode("ascii")
-    ).replace("__API_KEY_B64__", base64.b64encode(api_key.encode("utf-8")).decode("ascii"))
+    script = _render(REMOTE_RESTORE, contract_source).replace(
+        "__API_KEY_B64__", base64.b64encode(api_key.encode("utf-8")).decode("ascii")
+    )
     return script.replace(
         "__RETRIEVAL_REQUEST_B64__",
         base64.b64encode(json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).decode("ascii"),
     )
 
 
-def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query: str) -> int:
+def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query: str, *, infrastructure_only: bool = False) -> int:
     if target not in TARGETS:
         raise ValueError("F1: only the authorized CNZ host alias yunan-101 (zqkb.yunanht.com) is supported")
     if not BACKUP_RE.fullmatch(backup_path) or Path(backup_path).name in {".", ".."}:
         raise ValueError("F1: backup must be a direct child of /var/backups/cnz-weknora")
-    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", kb_id) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", knowledge_id):
-        raise ValueError("F1: synthetic KB/knowledge IDs have unsupported characters")
-    query = query.strip()
-    if not query or len(query) > 2000:
-        raise ValueError("F1: synthetic query is empty or too long")
-    api_key = os.environ.get("P0_WEKNORA_API_KEY", "").strip()
-    if not api_key:
-        raise ValueError("F7: P0_WEKNORA_API_KEY must be configured in the private local environment")
+    if infrastructure_only:
+        if kb_id or knowledge_id or query:
+            raise ValueError("F19: infrastructure-only cannot accept retrieval options")
+        api_key = ""
+    else:
+        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", kb_id) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", knowledge_id):
+            raise ValueError("F1: synthetic KB/knowledge IDs have unsupported characters")
+        query = query.strip()
+        if not query or len(query) > 2000:
+            raise ValueError("F1: synthetic query is empty or too long")
+        api_key = os.environ.get("P0_WEKNORA_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError("F7: P0_WEKNORA_API_KEY must be configured in the private local environment")
     print("CNZ_RESTORE_STAGE=verify_github_main", flush=True)
     base.main_sha()
     request = {"kb_id": kb_id, "knowledge_id": knowledge_id, "query": query}
     source = (ROOT / "scripts/cnz_restore_compose_contract.py").read_bytes()
-    script = build_remote_script(api_key, request, source)
+    script = _render(_INFRA_RESTORE, source) if infrastructure_only else build_remote_script(api_key, request, source)
+    cleaned = b"CNZ_INFRA_CLEANED_OK" if infrastructure_only else b"CNZ_RESTORE_CLEANED_OK"
+    verified = b"CNZ_INFRA_VERIFIED" if infrastructure_only else b"CNZ_RESTORE_VERIFIED"
     print("CNZ_RESTORE_STAGE=remote_restore_started", flush=True)
     result = base.remote(target, script, backup_path, timeout=7200)
     output = (result.stdout + result.stderr).decode("utf-8", "replace")
-    if result.returncode != 0 or b"CNZ_RESTORE_CLEANED_OK" not in result.stdout:
+    if result.returncode != 0 or cleaned not in result.stdout.splitlines():
         match = re.search(r"CNZ_RESTORE_FAILED_PHASE=([a-z_]+)", output)
         allowed_phases = {
             "preflight", "archive_preflight", "render_compose", "create_isolated_resources",
@@ -589,7 +614,7 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
             "synthetic_retrieval", "verified", "cleanup",
         }
         phase_candidate = match.group(1) if match else "unknown"
-        phase = phase_candidate if phase_candidate in allowed_phases and api_key not in phase_candidate else "unknown"
+        phase = phase_candidate if phase_candidate in allowed_phases and (not api_key or api_key not in phase_candidate) else "unknown"
         allowed_database_steps = {
             "CNZ_RESTORE_DB_STEP=postgres_start",
             "CNZ_RESTORE_DB_STEP=postgres_wait",
@@ -602,7 +627,7 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
         }
         safe_diagnostics = [
             line for line in output.splitlines()
-            if line in allowed_database_steps and api_key not in line
+            if line in allowed_database_steps and (not api_key or api_key not in line)
         ]
         diagnostic_suffix = f"; diagnostics={','.join(safe_diagnostics)}" if safe_diagnostics else ""
         if "F8_CLEANUP_INCOMPLETE" in output:
@@ -614,9 +639,9 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
         if "F17_POSTGRES_SQL_NOT_READY" in output:
             raise RuntimeError("F17: PostgreSQL did not accept an authenticated TCP query before timeout")
         raise RuntimeError(f"F2-F7: isolated restore stopped safely at stage {phase}{diagnostic_suffix}")
-    if b"CNZ_RESTORE_VERIFIED" not in result.stdout:
+    if not any(line.split(maxsplit=1)[:1] == [verified] for line in result.stdout.splitlines()):
         raise RuntimeError("F7: cleanup succeeded but the restore verification marker is missing")
-    if b"CNZ_RESTORE_RETRIEVAL_OK=1" not in result.stdout:
+    if not infrastructure_only and b"CNZ_RESTORE_RETRIEVAL_OK=1" not in result.stdout.splitlines():
         raise RuntimeError("F7: cleanup succeeded but synthetic retrieval was not confirmed")
     volume_match = re.search(rb"CNZ_RESTORE_VOLUME_ARCHIVES_OK=([34])", result.stdout)
     if not volume_match:
@@ -636,7 +661,8 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
     count_match = re.search(rb"DATABASE_TABLE_COUNTS_OK=([0-9]+)", result.stdout)
     if not count_match:
         raise RuntimeError("F7: cleanup succeeded but database row-count verification was not confirmed")
-    print(f"CNZ_RESTORE_CLEANED_OK services=6 database_tables={count_match.group(1).decode('ascii')} volume_archives={volume_match.group(1).decode('ascii')} volume_entries={volume_summary} synthetic_retrieval=1 yunan_persist=unchanged")
+    retrieval = "not_run" if infrastructure_only else "1"
+    print(f"{cleaned.decode('ascii')} services=6 database_tables={count_match.group(1).decode('ascii')} volume_archives={volume_match.group(1).decode('ascii')} volume_entries={volume_summary} synthetic_retrieval={retrieval} yunan_persist=unchanged")
     return 0
 
 
@@ -644,17 +670,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, help="authorized CNZ host alias for zqkb.yunanht.com (currently yunan-101)")
     parser.add_argument("--backup-path", required=True, help="verified CNZ snapshot direct child path")
-    parser.add_argument("--kb-id", required=True, help="synthetic knowledge base ID")
-    parser.add_argument("--knowledge-id", required=True, help="single synthetic knowledge ID to query")
-    parser.add_argument("--query", required=True, help="synthetic retrieval question")
+    parser.add_argument("--kb-id", default="", help="synthetic knowledge base ID")
+    parser.add_argument("--knowledge-id", default="", help="single synthetic knowledge ID to query")
+    parser.add_argument("--query", default="", help="synthetic retrieval question")
+    parser.add_argument("--infrastructure-only", action="store_true",
+                        help="Verify isolated volumes, database, service health and cleanup only. No retrieval.")
     args = parser.parse_args()
     try:
-        if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", args.kb_id) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", args.knowledge_id):
-            raise ValueError("F1: synthetic KB/knowledge IDs have unsupported characters")
-        if not args.query.strip() or len(args.query) > 2000:
-            raise ValueError("F1: synthetic query is empty or too long")
-        restore._request = {"kb_id": args.kb_id, "knowledge_id": args.knowledge_id, "query": args.query.strip()}
-        return restore(args.target, args.backup_path, args.kb_id, args.knowledge_id, args.query)
+        return restore(args.target, args.backup_path, args.kb_id, args.knowledge_id, args.query,
+                       infrastructure_only=args.infrastructure_only)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
         print(f"CNZ restore stopped safely: {exc}", file=sys.stderr)
         return 1

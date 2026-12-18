@@ -1124,3 +1124,80 @@ def test_F7_remote_script_rejects_multiline_or_incomplete_secrets():
         restore.build_remote_script("line1\nline2", REQUEST, b"source")
     with pytest.raises(ValueError, match="incomplete"):
         restore.build_remote_script("valid-key-123456", {"kb_id": "x"}, b"source")
+
+
+# F18: validate counts with the same temporary contract name and inline Python
+# as on the remote host. A random extension is not importable by importlib.
+@pytest.mark.parametrize('changed', [True, False])
+def test_F18_remote_table_validation_loads_contract(tmp_path, changed):
+    script = restore.REMOTE_RESTORE
+    extract = script[script.index('contract_source='):script.index('test "$(findmnt')]
+    validate = script[script.index('python3 - "$contract_source"'):script.index('phase=health_and_smoke')]
+    import base64
+    source = (restore.ROOT / 'scripts/cnz_restore_compose_contract.py').read_bytes()
+    # Exercise both the source materialization and the actual remote here-doc.
+    wrapper = 'set -eu; temp_dir="$1"; backup="$1"\n' + extract.replace(
+        '__CONTRACT_SOURCE_B64__', base64.b64encode(source).decode()
+    ) + validate
+    (tmp_path / 'database-table-counts.txt').write_bytes(b'public.docs|2\n')
+    (tmp_path / 'restored-counts.txt').write_bytes(b'public.docs|1\n' if changed else b'public.docs|2\n')
+    result = subprocess.run(['bash', '-c', wrapper, 'bash', str(tmp_path)], capture_output=True)
+    if changed:
+        assert result.returncode and b'baseline differs' in result.stderr
+    else:
+        assert result.returncode == 0 and b'DATABASE_TABLE_COUNTS_OK=1' in result.stdout
+
+
+# F19: an explicit infrastructure run must not use a key, attempt a search,
+# or substitute for a complete restore. All cleanup and drift checks still apply.
+INFRA_OUTPUT = """DATABASE_TABLE_COUNTS_OK=86
+CNZ_RESTORE_VOLUME_OK volume=data-files entries=5
+CNZ_RESTORE_VOLUME_OK volume=docreader-tmp entries=0
+CNZ_RESTORE_VOLUME_OK volume=redis-data entries=3
+CNZ_RESTORE_VOLUME_OK volume=ollama-data entries=8
+CNZ_RESTORE_VOLUME_ARCHIVES_OK=4
+CNZ_INFRA_VERIFIED project=cnz-restore-20261218t120000z-aabbccdd
+CNZ_INFRA_CLEANED_OK
+"""
+
+
+def test_F19_explicit_infrastructure_only(monkeypatch, capsys):
+    import sys
+    monkeypatch.setenv('P0_WEKNORA_API_KEY', 'should-not-be-read')
+    monkeypatch.setattr(restore.base, 'main_sha', lambda: 'a'*40)
+    def remote(target, script, backup, timeout):
+        assert target == 'yunan-101' and backup == BACKUP
+        assert 'should-not-be-read' not in script and 'hybrid-search' not in script
+        assert 'mktemp /dev/shm/cnz-restore-api-key' not in script
+        assert 'CNZ_RESTORE_VERIFIED' not in script and 'CNZ_RESTORE_CLEANED_OK' not in script
+        for marker in ('restore_resources_absent', 'F9_SOURCE_STACK_DRIFT', 'F9_PERSISTENCE_DRIFT',
+                       'DATABASE_TABLE_COUNTS_OK', 'F7_APP_HEALTH', 'http://localhost/', 'CNZ_INFRA_VERIFIED',
+                       'CNZ_INFRA_CLEANED_OK', 'F8_CLEANUP_INCOMPLETE'):
+            assert marker in script
+        assert subprocess.run(['bash','-n'], input=script, text=True).returncode == 0
+        return completed(INFRA_OUTPUT)
+    monkeypatch.setattr(restore.base, 'remote', remote)
+    monkeypatch.setattr(sys, 'argv', ['restore','--target','yunan-101','--backup-path',BACKUP,'--infrastructure-only'])
+    assert restore.main() == 0
+    output = capsys.readouterr().out
+    assert 'CNZ_INFRA_CLEANED_OK services=6 database_tables=86' in output
+    assert 'synthetic_retrieval=not_run' in output and 'CNZ_RESTORE_CLEANED_OK' not in output
+
+
+@pytest.mark.parametrize('missing', ['CNZ_INFRA_VERIFIED','CNZ_INFRA_CLEANED_OK','DATABASE_TABLE_COUNTS_OK',
+                                     'volume=data-files','CNZ_RESTORE_VOLUME_ARCHIVES_OK'])
+def test_F19_infrastructure_missing_evidence(monkeypatch, missing):
+    monkeypatch.setattr(restore.base, 'main_sha', lambda: 'a'*40)
+    monkeypatch.setattr(restore.base, 'remote', lambda *a,**k: completed(INFRA_OUTPUT.replace(missing,'missing')))
+    with pytest.raises(RuntimeError):
+        restore.restore('yunan-101', BACKUP, '', '', '', infrastructure_only=True)
+
+
+def test_F19_full_restore_rejects_infrastructure_result(monkeypatch):
+    monkeypatch.setenv('P0_WEKNORA_API_KEY', 'synthetic-test-only')
+    monkeypatch.setattr(restore.base, 'main_sha', lambda: 'a'*40)
+    monkeypatch.setattr(restore.base, 'remote', lambda *a,**k: completed(INFRA_OUTPUT))
+    with pytest.raises(RuntimeError):
+        restore.restore('yunan-101',BACKUP,**REQUEST)
+    with pytest.raises(ValueError):
+        restore.restore('yunan-101',BACKUP,**REQUEST,infrastructure_only=True)
