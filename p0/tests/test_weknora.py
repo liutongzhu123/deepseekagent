@@ -854,3 +854,78 @@ def test_F8_composite_remote_chunk_maps_against_full_candidate_standard_before_f
     assert result["found"] is True
     assert all(item["clause"] == expected_clause for item in result["citations"])
     assert any(item["kind"] == expected_kind for item in result["citations"])
+
+
+# F10: a composite hit can contain an entire standard. When multiple
+# independent question terms point to only one paragraph, don't quote neighbours.
+@pytest.mark.parametrize("case_id,clause", [("q08", "5.2"), ("q10", "5.4")])
+@pytest.mark.parametrize("scenario", ["complete", "missing", "low", "foreign"])
+def test_F10_only_supported_paragraph_answers_without_changing_query(monkeypatch, case_id, clause, scenario):
+    dataset, kb = _synthetic_eval_kb()
+    question = next(c["question"] for c in dataset["cases"] if c["id"] == case_id)
+    assert standard_qa._confident_local_hint(question, kb["chunks"]) is None
+    seen = []
+
+    def search(query, chunks, *, knowledge_ids, **kwargs):
+        seen.append((query, knowledge_ids))
+        citations = []
+        for chunk in reversed(chunks):
+            target = chunk["clause"] == clause and chunk["kind"] == "requirement"
+            if target and scenario == "missing":
+                continue
+            remote = {
+                "id": "composite",
+                "knowledge_id": "wrong" if target and scenario == "foreign" else "kn-synthetic",
+                "score": (0.1 if scenario == "low" else 0.78) if target else 0.99,
+            }
+            citations.append(weknora._citation_from_local_chunk(remote, chunk))
+        return {"citations": citations, "kb_id": "kb-synthetic", "top_score": 0.99}
+
+    _setup_synthetic_weknora_answer(monkeypatch, kb, search)
+    result = standard_qa.answer_weknora(question, [kb], min_score=0.35)
+    assert seen == [(question, ["kn-synthetic"])]
+    if scenario == "complete":
+        assert [(c["clause"], c["kind"]) for c in result["citations"]] == [(clause, "requirement")]
+        assert result["retrieval"]["top_score"] == 0.78
+    else:
+        assert not result["found"] and not result["citations"]
+
+
+# F11: a weak overlap, method/requirement conflict, incomplete metadata,
+# explicit clause or competing item must not guess the intended paragraph.
+def test_F11_paragraph_filter_avoids_ambiguous_evidence():
+    _, kb = _synthetic_eval_kb()
+    pool = kb["chunks"]
+    select = standard_qa._unique_paragraph_target
+    question = "汽油浸泡后不能出现什么？"
+    t = next(c for c in pool if c["clause"] == "5.4" and c["kind"] == "requirement")
+    assert select(question, pool) == t
+    assert select("5.2 " + question, pool) is None
+    assert select("汽油浸泡试验方法", pool) is None
+    assert select("浸泡多久？", pool) is None
+    assert select("汽油浸泡和密封性能", pool) is None
+    assert select(question, [dict(t, page=None)]) is None
+    assert select(question, [t, dict(t, clause="5.7")]) is None
+    assert select(question, [t, dict(t, standard_id="another", text="别的内容")]) is None
+    assert select("汽油中", [t]) is None
+
+
+# F12: competing Latin or numeric projects must survive narrowing, even if
+# the second project name appears only in metadata.
+@pytest.mark.parametrize("name", ["ABS", "1200"])
+def test_F12_mixed_project_question_retains_both_citations(monkeypatch, name):
+    _, kb = _synthetic_eval_kb()
+    target = next(c for c in kb["chunks"] if c["clause"] == "5.4" and c["kind"] == "requirement")
+    other = dict(target, clause="5.7", id="other", item_name=name, text="部件应当满足耐久性测试")
+    kb["chunks"].append(other)
+    question = f"汽油浸泡和 {name} 分别有什么要求？"
+    assert standard_qa._confident_local_hint(question, kb["chunks"]) is None
+
+    def search(query, chunks, **kwargs):
+        remote = {"id": "composite", "knowledge_id": "kn-synthetic", "score": 0.88}
+        citations = [weknora._citation_from_local_chunk(remote, c) for c in (target, other)]
+        return {"citations": citations, "kb_id": "kb-synthetic", "top_score": 0.88}
+
+    _setup_synthetic_weknora_answer(monkeypatch, kb, search)
+    result = standard_qa.answer_weknora(question, [kb])
+    assert {c["clause"] for c in result["citations"]} == {"5.4", "5.7"}
