@@ -2120,7 +2120,7 @@ async function handleCustomerConversationAction(button) {
   }
   const pendingKey = conversationActionPendingKey(conversationId);
   const actor = String(state.me?.username || '');
-  if (!actor) { toast('当前管理员身份不可用，未提交操作', 'error'); return; }
+  if (!actor) { toast('当前业务经理身份不可用，未提交操作', 'error'); return; }
   let pending = null;
   try { pending = readPendingConversationAction(conversationId); }
   catch (error) { toast('上次队列操作记录不可读取，已停止发送', 'error'); return; }
@@ -2141,7 +2141,7 @@ async function handleCustomerConversationAction(button) {
     if (!reason.trim()) { toast('原因不能为空', 'error'); return; }
     body = { reason: reason.trim() };
     if (action === 'assign') {
-      const assignee = window.prompt('请输入启用中的管理员账号（经理角色映射尚未配置）：');
+      const assignee = window.prompt('请输入启用中的业务经理账号');
       if (assignee === null) return;
       if (!assignee.trim()) { toast('转交对象不能为空', 'error'); return; }
       body.assignee = assignee.trim();
@@ -2430,7 +2430,7 @@ async function handleCustomerQuoteInquiryAction(button) {
     if (!reason.trim()) { toast('原因不能为空', 'error'); return; }
     body.reason = reason.trim();
   } else if (!pending && action === 'assign') {
-    const assignee = window.prompt('请输入启用中的销售账号：');
+    const assignee = window.prompt('请输入拥有该项目授权且已启用的业务经理账号');
     if (assignee === null) return;
     const reason = window.prompt('请填写转派原因（必填）：');
     if (reason === null) return;

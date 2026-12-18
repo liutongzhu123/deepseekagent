@@ -706,10 +706,10 @@
               <div><h2>演示注册队列</h2><p>补件、批准或拒绝时必须填写原因，所有状态变化写入服务端历史。</p></div>
               <div class="row">
                 <select id="registrationStatusFilter" aria-label="按审核状态筛选">
-                  <option value="">全部状态</option><option value="submitted">待审核</option>
+                  <option value="">全部状态</option><option value="draft">草稿</option>
+                  <option value="submitted">待审核</option>
                   <option value="needs_info">待补件</option><option value="approved">已批准</option>
-                  <option value="rejected">已拒绝</option><option value="customer_confirmed">客户已确认</option>
-                  <option value="customer_declined">客户暂不接受</option>
+                  <option value="rejected">已拒绝</option>
                 </select>
                 <button type="button" class="btn btn-secondary" id="registrationRefresh">刷新</button>
               </div>
@@ -731,8 +731,9 @@
               <div class="row">
                 <select id="orderStatusFilter" aria-label="按委托状态筛选">
                   <option value="">全部状态</option><option value="submitted">待审核</option>
-                  <option value="needs_info">待补件</option><option value="approved">已批准</option>
+                  <option value="needs_info">待补件</option><option value="approved">待客户确认</option>
                   <option value="rejected">已拒绝</option>
+                  <option value="customer_confirmed">客户已确认</option><option value="customer_declined">客户暂不接受</option>
                 </select>
                 <button type="button" class="btn btn-secondary" id="orderRefresh">刷新</button>
               </div>
