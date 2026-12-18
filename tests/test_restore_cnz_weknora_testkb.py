@@ -250,7 +250,7 @@ def test_success_requires_verified_and_cleaned_terminal_markers(monkeypatch, cap
 
     def remote(target, script, backup, timeout):
         calls.append((target, backup, timeout, script))
-        return completed("DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_VOLUME_OK volume=data-files entries=5\nCNZ_RESTORE_VOLUME_OK volume=docreader-tmp entries=2\nCNZ_RESTORE_VOLUME_OK volume=redis-data entries=1\nCNZ_RESTORE_VOLUME_ARCHIVES_OK=3\nCNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED project=cnz-restore-x\nCNZ_RESTORE_CLEANED_OK\n")
+        return completed("DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_VOLUME_OK volume=data-files entries=5\nCNZ_RESTORE_VOLUME_OK volume=docreader-tmp entries=2\nCNZ_RESTORE_VOLUME_OK volume=redis-data entries=1\nCNZ_RESTORE_VOLUME_ARCHIVES_OK=3\nCNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED project=cnz-restore-20261218t120000z-aabbccdd\nCNZ_RESTORE_CLEANED_OK\n")
 
     monkeypatch.setattr(restore.base, "remote", remote)
     assert restore.restore("yunan-101", BACKUP, **REQUEST) == 0
@@ -268,7 +268,7 @@ def test_F10_restore_summary_requires_volume_content_marker(monkeypatch):
     monkeypatch.setattr(
         restore.base,
         "remote",
-        lambda *a, **k: completed("DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED\nCNZ_RESTORE_CLEANED_OK\n"),
+        lambda *a, **k: completed("DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED project=cnz-restore-20261218t120000z-aabbccdd\nCNZ_RESTORE_CLEANED_OK\n"),
     )
     with pytest.raises(RuntimeError, match="F10.*volume content checks"):
         restore.restore("yunan-101", BACKUP, **REQUEST)
@@ -283,7 +283,7 @@ def test_F10_restore_summary_requires_each_volume_manifest(monkeypatch):
         lambda *a, **k: completed(
             "DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_VOLUME_OK volume=data-files entries=5\n"
             "CNZ_RESTORE_VOLUME_OK volume=redis-data entries=1\nCNZ_RESTORE_VOLUME_ARCHIVES_OK=3\n"
-            "CNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED\nCNZ_RESTORE_CLEANED_OK\n"
+            "CNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED project=cnz-restore-20261218t120000z-aabbccdd\nCNZ_RESTORE_CLEANED_OK\n"
         ),
     )
     with pytest.raises(RuntimeError, match="F10.*per-volume content evidence"):
@@ -300,7 +300,7 @@ def test_F10_restore_summary_rejects_duplicate_volume_evidence(monkeypatch):
             "DATABASE_TABLE_COUNTS_OK=3\nCNZ_RESTORE_VOLUME_OK volume=data-files entries=5\n"
             "CNZ_RESTORE_VOLUME_OK volume=data-files entries=5\n"
             "CNZ_RESTORE_VOLUME_OK volume=redis-data entries=1\nCNZ_RESTORE_VOLUME_ARCHIVES_OK=3\n"
-            "CNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED\nCNZ_RESTORE_CLEANED_OK\n"
+            "CNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_RESTORE_VERIFIED project=cnz-restore-20261218t120000z-aabbccdd\nCNZ_RESTORE_CLEANED_OK\n"
         ),
     )
     with pytest.raises(RuntimeError, match="F10.*per-volume content evidence"):
@@ -1166,6 +1166,7 @@ def test_F19_explicit_infrastructure_only(monkeypatch, capsys):
     monkeypatch.setenv('P0_WEKNORA_API_KEY', 'should-not-be-read')
     monkeypatch.setattr(restore.base, 'main_sha', lambda: 'a'*40)
     def remote(target, script, backup, timeout):
+        assert 'P0_WEKNORA_API_KEY' not in os.environ
         assert target == 'yunan-101' and backup == BACKUP
         assert 'should-not-be-read' not in script and 'hybrid-search' not in script
         assert 'mktemp /dev/shm/cnz-restore-api-key' not in script
@@ -1201,3 +1202,29 @@ def test_F19_full_restore_rejects_infrastructure_result(monkeypatch):
         restore.restore('yunan-101',BACKUP,**REQUEST)
     with pytest.raises(ValueError):
         restore.restore('yunan-101',BACKUP,**REQUEST,infrastructure_only=True)
+
+
+# F20: partial, contradictory or duplicated terminal evidence is never success.
+@pytest.mark.parametrize('before,after', [
+    ('project=cnz-restore-20261218t120000z-aabbccdd', 'FAILED'),
+    ('CNZ_INFRA_VERIFIED', 'CNZ_RESTORE_VERIFIED\nCNZ_INFRA_VERIFIED'),
+    ('COUNTS_OK=86', 'COUNTS_OK=0'),
+    ('CNZ_INFRA_CLEANED_OK', 'CNZ_INFRA_CLEANED_OK\nCNZ_INFRA_CLEANED_OK'),
+    ('CNZ_INFRA_VERIFIED', 'F8_CLEANUP_INCOMPLETE\nCNZ_INFRA_VERIFIED'),
+    ('ARCHIVES_OK=4', 'ARCHIVES_OK=40'),
+    ('COUNTS_OK=86', 'COUNTS_OK=86\nDATABASE_TABLE_COUNTS_OK=86'),
+    ('CNZ_INFRA_VERIFIED', 'CNZ_RESTORE_RETRIEVAL_OK=1\nCNZ_INFRA_VERIFIED'),
+])
+def test_F20_infrastructure_rejects_conflicts(monkeypatch, before, after):
+    monkeypatch.setattr(restore.base, 'main_sha', lambda: 'a'*40)
+    monkeypatch.setattr(restore.base, 'remote', lambda *a,**k: completed(INFRA_OUTPUT.replace(before,after)))
+    with pytest.raises(RuntimeError):
+        restore.restore('yunan-101', BACKUP, '', '', '', infrastructure_only=True)
+
+
+def test_F19_mode_requires_exact_option(monkeypatch):
+    import sys
+    monkeypatch.setattr(sys,'argv',['restore','--target','yunan-101','--backup-path',BACKUP,'--i'])
+    monkeypatch.setattr(restore.base, 'main_sha', lambda: pytest.fail('unexpected network'))
+    with pytest.raises(SystemExit):
+        restore.main()

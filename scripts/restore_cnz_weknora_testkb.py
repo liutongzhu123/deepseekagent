@@ -25,6 +25,8 @@ F17 PostgreSQL health can briefly pass on the initialization-only Unix socket; d
 F18 use an importable contract filename for the post-import table comparison.
 F19 infrastructure-only mode is explicit, never consumes a key, and has distinct verification and cleanup markers.
 
+F20 require unambiguous, mode-specific verification followed by exactly one cleanup marker.
+
 The live restore transaction runs only from a clean checkout of GitHub main. It
 never changes the running CNZ stack and always deletes the temporary copy.
 """
@@ -597,14 +599,19 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
         if not api_key:
             raise ValueError("F7: P0_WEKNORA_API_KEY must be configured in the private local environment")
     print("CNZ_RESTORE_STAGE=verify_github_main", flush=True)
-    base.main_sha()
-    request = {"kb_id": kb_id, "knowledge_id": knowledge_id, "query": query}
-    source = (ROOT / "scripts/cnz_restore_compose_contract.py").read_bytes()
-    script = _render(_INFRA_RESTORE, source) if infrastructure_only else build_remote_script(api_key, request, source)
-    cleaned = b"CNZ_INFRA_CLEANED_OK" if infrastructure_only else b"CNZ_RESTORE_CLEANED_OK"
-    verified = b"CNZ_INFRA_VERIFIED" if infrastructure_only else b"CNZ_RESTORE_VERIFIED"
-    print("CNZ_RESTORE_STAGE=remote_restore_started", flush=True)
-    result = base.remote(target, script, backup_path, timeout=7200)
+    inherited = os.environ.pop("P0_WEKNORA_API_KEY", None)
+    try:
+        base.main_sha()
+        request = {"kb_id": kb_id, "knowledge_id": knowledge_id, "query": query}
+        source = (ROOT / "scripts/cnz_restore_compose_contract.py").read_bytes()
+        script = _render(_INFRA_RESTORE, source) if infrastructure_only else build_remote_script(api_key, request, source)
+        cleaned = b"CNZ_INFRA_CLEANED_OK" if infrastructure_only else b"CNZ_RESTORE_CLEANED_OK"
+        verified = b"CNZ_INFRA_VERIFIED" if infrastructure_only else b"CNZ_RESTORE_VERIFIED"
+        print("CNZ_RESTORE_STAGE=remote_restore_started", flush=True)
+        result = base.remote(target, script, backup_path, timeout=7200)
+    finally:
+        if inherited is not None:
+            os.environ["P0_WEKNORA_API_KEY"] = inherited
     output = (result.stdout + result.stderr).decode("utf-8", "replace")
     if result.returncode != 0 or cleaned not in result.stdout.splitlines():
         match = re.search(r"CNZ_RESTORE_FAILED_PHASE=([a-z_]+)", output)
@@ -639,14 +646,27 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
         if "F17_POSTGRES_SQL_NOT_READY" in output:
             raise RuntimeError("F17: PostgreSQL did not accept an authenticated TCP query before timeout")
         raise RuntimeError(f"F2-F7: isolated restore stopped safely at stage {phase}{diagnostic_suffix}")
-    if not any(line.split(maxsplit=1)[:1] == [verified] for line in result.stdout.splitlines()):
-        raise RuntimeError("F7: cleanup succeeded but the restore verification marker is missing")
-    if not infrastructure_only and b"CNZ_RESTORE_RETRIEVAL_OK=1" not in result.stdout.splitlines():
-        raise RuntimeError("F7: cleanup succeeded but synthetic retrieval was not confirmed")
-    volume_match = re.search(rb"CNZ_RESTORE_VOLUME_ARCHIVES_OK=([34])", result.stdout)
+    lines = result.stdout.splitlines()
+    terminal = [line for line in lines if line.startswith((
+        b"CNZ_INFRA_", b"CNZ_RESTORE_VERIFIED", b"CNZ_RESTORE_CLEANED",
+        b"CNZ_RESTORE_RETRIEVAL", b"CNZ_RESTORE_FAILED", b"CNZ_RESTORE_REMAINS"))]
+    expected = [lines[-2], cleaned] if len(lines) >= 2 else []
+    if not infrastructure_only:
+        expected.insert(0, b"CNZ_RESTORE_RETRIEVAL_OK=1")
+    if (len(lines) < 2 or lines[-1] != cleaned or terminal != expected
+            or not re.fullmatch(verified + rb" project=cnz-restore-[0-9]{8}t[0-9]{6}z-[0-9a-f]{8}", lines[-2])
+            or re.search(rb"(?m)^(?:F[0-9]+_|CNZ_RESTORE_FAILED|CNZ_RESTORE_REMAINS)", result.stdout + b"\n" + result.stderr)):
+        raise RuntimeError("F20: missing or conflicting restore evidence")
+    def unique(prefix, pattern):
+        matches = [row for row in lines if row.startswith(prefix)]
+        return re.fullmatch(pattern, matches[0]) if len(matches) == 1 else None
+
+    volume_match = unique(b"CNZ_RESTORE_VOLUME_ARCHIVES", rb"CNZ_RESTORE_VOLUME_ARCHIVES_OK=([34])")
     if not volume_match:
         raise RuntimeError("F10: cleanup succeeded but restored volume content checks were not confirmed")
-    volume_results = re.findall(rb"CNZ_RESTORE_VOLUME_OK volume=(data-files|docreader-tmp|redis-data|ollama-data) entries=([0-9]+)", result.stdout)
+    volume_results = re.findall(rb"(?m)^CNZ_RESTORE_VOLUME_OK volume=(data-files|docreader-tmp|redis-data|ollama-data) entries=([0-9]+)$", result.stdout)
+    if len(volume_results) != sum(line.startswith(b"CNZ_RESTORE_VOLUME_OK") for line in lines):
+        raise RuntimeError("F10: malformed volume evidence")
     expected_volumes = {b"data-files", b"docreader-tmp", b"redis-data"}
     if volume_match.group(1) == b"4":
         expected_volumes.add(b"ollama-data")
@@ -658,7 +678,7 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
         for name in (b"data-files", b"docreader-tmp", b"redis-data", b"ollama-data")
         if name in entries_by_volume
     )
-    count_match = re.search(rb"DATABASE_TABLE_COUNTS_OK=([0-9]+)", result.stdout)
+    count_match = unique(b"DATABASE_TABLE_COUNTS", rb"DATABASE_TABLE_COUNTS_OK=([1-9][0-9]*)")
     if not count_match:
         raise RuntimeError("F7: cleanup succeeded but database row-count verification was not confirmed")
     retrieval = "not_run" if infrastructure_only else "1"
@@ -667,7 +687,7 @@ def restore(target: str, backup_path: str, kb_id: str, knowledge_id: str, query:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--target", required=True, help="authorized CNZ host alias for zqkb.yunanht.com (currently yunan-101)")
     parser.add_argument("--backup-path", required=True, help="verified CNZ snapshot direct child path")
     parser.add_argument("--kb-id", default="", help="synthetic knowledge base ID")
