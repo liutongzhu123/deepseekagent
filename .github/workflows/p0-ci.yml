@@ -154,3 +154,15 @@ jobs:
           for flow in TestOIDCServiceSyntheticProviderBoundIdentityAndUnboundSameEmail TestOIDCSyntheticProviderThroughStartAndCallbackRoutes; do
             grep -Fq -- "--- PASS: $flow (" "$log"
           done
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check both OIDC callbacks and local logout in the same Chrome context
+        run: |
+          set -euo pipefail
+          python -m pip install -q -r p0/requirements.txt playwright==1.58.0
+          source_dir="$RUNNER_TEMP/cnz-weknora/WeKnora-0.9.1"
+          cp p0/tests/dual_sso/browser_test.go "$source_dir/internal/handler/cnz_browser_test.go"
+          (cd "$source_dir" && go test -c -o "$RUNNER_TEMP/cnz-handler.test" ./internal/handler)
+          python p0/tests/dual_sso/browser.py "$RUNNER_TEMP/cnz-handler.test" | grep '^CNZ_BROWSER_OK '
