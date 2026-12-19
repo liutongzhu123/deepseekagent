@@ -164,7 +164,7 @@ func TestCNZSharedBrowser(t *testing.T) {
 			c.JSON(404, gin.H{"success": false})
 			return
 		}
-		if path == "/" || path == "/login" || strings.HasPrefix(path, "/platform/") {
+		if path == "/" || path == "/login" || path == "/login/session-kept" || strings.HasPrefix(path, "/platform/") {
 			c.File(filepath.Join(dist, "index.html"))
 			return
 		}
@@ -181,7 +181,7 @@ func TestCNZSharedBrowser(t *testing.T) {
 		if _, err := os.Stat("done"); err == nil {
 			server.Close()
 			// F1/F2: the unbound subject did not receive a token pair.
-			if users.lookups != 3 || tokens.count() != 4 {
+			if users.lookups != 4 || tokens.count() != 4 {
 				t.Fatal("unexpected bindings or grants")
 			}
 			counts := map[string]int{}
