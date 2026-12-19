@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	apprepo "github.com/Tencent/WeKnora/internal/application/repository"
 	appservice "github.com/Tencent/WeKnora/internal/application/service"
 	"github.com/Tencent/WeKnora/internal/config"
 	"github.com/Tencent/WeKnora/internal/types"
@@ -23,7 +24,7 @@ import (
 // F7: stale credentials cannot rehydrate the console after logout.
 type browserUsers struct {
 	interfaces.UserRepository
-	issuer string
+	issuer  string
 	lookups int
 }
 
@@ -42,7 +43,7 @@ func (r *browserUsers) GetUserByID(_ context.Context, id string) (*types.User, e
 	case "viewer":
 		return &types.User{ID: id, TenantID: 42, Username: "reader", Email: "reader@example.test", IsActive: true}, nil
 	}
-	return nil, os.ErrNotExist
+	return nil, apprepo.ErrUserNotFound
 }
 
 type browserTenant struct{ interfaces.TenantService }

@@ -17,7 +17,7 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -144,7 +144,12 @@ def exercise(tmp, sock, proc, issuer):
                 return desk.evaluate("async () => (await fetch('/api/v1/auth/me')).status")
             if subject == "other":
                 assert "sso_error=account" in desk.url and status() == 401
-                console.goto(entry)
+                with console.expect_response(lambda r: urlsplit(r.url).path == api + "oidc/callback") as denied:
+                    console.goto(entry)
+                assert denied.value.status == 302
+                error = parse_qs(urlsplit(denied.value.headers["location"]).fragment)
+                assert error["oidc_error"] == ["login_failed"]
+                assert "identity is not bound" in error["oidc_error_description"][0]
                 signed_out()
                 assert len(sessions) == index
                 context.close()
