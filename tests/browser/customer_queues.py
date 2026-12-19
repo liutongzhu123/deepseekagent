@@ -33,6 +33,8 @@ def workspace(tmp):
     for key in list(os.environ):
         if key.startswith(("P0_", "WEKNORA_", "DEEPSEEK_", "OPENAI_")):
             del os.environ[key]
+    os.environ.update(P0_STANDARD_DIR=str(tmp/"standards"), P0_QUOTE_DIR=str(tmp/"quotes"),
+                      P0_REPORT_DIR=str(tmp/"reports"))
     os.environ.update(P0_ENV="test", P0_DATA_DIR=str(tmp), P0_STORE="json", P0_AUTH_DISABLED="0",
                       P0_COOKIE_SECURE="0", P0_CS_CRM_PREVIEW_ENABLED="0", P0_WEKNORA_REQUIRED="0")
     for flag in ("CUSTOMER_DEMO", "CUSTOMER_ORDER_DEMO", "CUSTOMER_SERVICE_DESK_DEMO", "CS_QUOTE_FLOW"):
@@ -41,7 +43,8 @@ def workspace(tmp):
         os.environ[f"P0_CUSTOMER_{name}_PATH"] = str(tmp / (name + ".json"))
     sys.path.insert(0, str(ROOT))
     from app import auth, main
-    assert auth.USERS_PATH.is_relative_to(tmp)
+    for store in (auth.USERS_PATH, main.standard_store.DATA_DIR, main.QUOTE_DIR, main.report_store.REPORT_DIR):
+        assert store.is_relative_to(tmp)
     passwords = {}
     for role in ("admin", "business_manager"):
         passwords[role] = "A1!" + secrets.token_urlsafe(22)
@@ -187,7 +190,7 @@ def run():
             browser = pw.chromium.launch(channel="chrome", args=["--no-proxy-server", "--disable-background-networking"])
             journey(browser, client, origin, passwords)
             browser.close()
-    print("QUEUES_OK queues=4 staff_writes=7 denied=2 widths=1440,390")
+    print("QUEUES_OK queues=4 staff_ui_writes=7 denied=2 widths=1440,390")
 
 
 if __name__ == "__main__":
