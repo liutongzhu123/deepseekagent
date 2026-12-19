@@ -39,12 +39,16 @@ def exercise(tmp, sock, proc, issuer):
     api = "/api/v1/auth/"
     entry = kb + api + "oidc/start"
     callbacks = {name: origin + api + "oidc/callback" for name, origin in (("desk", p0), ("kb", kb))}
+    # F8 the workbench also loads standards and report history on login.
+    os.environ.update(P0_STANDARD_DIR=str(tmp/"standards"), P0_QUOTE_DIR=str(tmp/"quotes"),
+                      P0_REPORT_DIR=str(tmp/"reports"))
     os.environ.update(P0_ENV="test", P0_STORE="json", P0_DATA_DIR=str(tmp), P0_COOKIE_SECURE="1",
                       P0_AUTH_DISABLED="0", P0_OIDC_ISSUER=issuer, P0_OIDC_CLIENT_ID="desk",
                       P0_OIDC_REDIRECT_URI=callbacks["desk"], P0_WEKNORA_ADMIN_URL=entry)
     import test_oidc as fixture
     from app import auth, main
-    assert auth.USERS_PATH.is_relative_to(tmp)
+    for store in (auth.USERS_PATH, main.standard_store.DATA_DIR, main.QUOTE_DIR, main.report_store.REPORT_DIR):
+        assert store.is_relative_to(tmp)
     auth.create_user("staff", "A1!" + secrets.token_urlsafe(20), role="admin", projects=[])
     auth.bind_oidc_identity("staff", issuer, "bound")
     auth.create_user("reader", "A1!" + secrets.token_urlsafe(20), role="admin", projects=[])
@@ -131,7 +135,17 @@ def exercise(tmp, sock, proc, issuer):
             console.on("response", lambda r: print("KB", urlsplit(r.url).path, r.status, flush=True)
                        if urlsplit(r.url).path in {"/api/v1/auth/me", "/api/v1/auth/logout",
                                                    "/api/v1/knowledge-bases", "/api/v1/auth/oidc/callback"} else None)
-            console.on("pageerror", lambda _: print("KB page error", flush=True))
+            # F9 an unbound callback must never mount the protected knowledge list.
+            errors, listing_requests = [], []
+            def page_error(exc):
+                errors.append(True)
+                print("KB page error", exc.name if exc.name in {"Error", "TypeError", "ReferenceError"} else "other", flush=True)
+            console.on("pageerror", page_error)
+            console.on("response", lambda r: print("Fixture missing", urlsplit(r.url).path, flush=True)
+                       if r.status == 404 and r.url.startswith(kb + "/api/") and
+                       all(c in "abcdefghijklmnopqrstuvwxyz-/" for c in urlsplit(r.url).path[8:]) else None)
+            console.on("request", lambda r: listing_requests.append(True)
+                       if urlsplit(r.url).path == "/api/v1/knowledge-bases" else None)
             def signed_out():
                 console.locator(".login-layout").wait_for()
                 assert urlsplit(console.url).path == "/login" and not urlsplit(console.url).fragment
@@ -151,7 +165,7 @@ def exercise(tmp, sock, proc, issuer):
                 assert error["oidc_error"] == ["login_failed"]
                 assert "identity is not bound" in error["oidc_error_description"][0]
                 signed_out()
-                assert len(sessions) == index
+                assert len(sessions) == index and not listing_requests and not errors
                 context.close()
                 continue
             assert status() == 200
@@ -196,6 +210,7 @@ def exercise(tmp, sock, proc, issuer):
             signed_out()
             console.goto(listing)
             signed_out()
+            assert listing_requests and not errors
             context.close()
         assert len(challenges) == 6 and not codes and len(access) == 6
         browser.close()
