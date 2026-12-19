@@ -1,0 +1,32 @@
+name: Customer workspace browser
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "p0/app/**"
+      - "p0/static/**"
+      - "p0/requirements.txt"
+      - "tests/browser/customer_queues.py"
+      - ".github/workflows/customer-browser.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  customer-queues:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: p0/requirements.txt
+      - name: Check four queues in an isolated workspace
+        run: |
+          set -euo pipefail
+          python -m pip install -q -r p0/requirements.txt playwright==1.58.0
+          python tests/browser/customer_queues.py | tee "$RUNNER_TEMP/queues.log"
+          grep -Fxq 'QUEUES_OK queues=4 staff_writes=7 denied=2 widths=1440,390' "$RUNNER_TEMP/queues.log"
