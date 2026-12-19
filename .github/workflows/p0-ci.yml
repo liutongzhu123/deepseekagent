@@ -165,5 +165,5 @@ jobs:
           source_dir="$RUNNER_TEMP/cnz-weknora/WeKnora-0.9.1"
           cp p0/tests/dual_sso/browser_test.go "$source_dir/internal/handler/cnz_browser_test.go"
           (cd "$source_dir" && go test -c -o "$RUNNER_TEMP/cnz-handler.test" ./internal/handler)
-          python p0/tests/dual_sso/browser.py "$RUNNER_TEMP/cnz-handler.test" | tee "$RUNNER_TEMP/cnz-browser.log"
+          python p0/tests/dual_sso/browser.py "$RUNNER_TEMP/cnz-handler.test" "$source_dir/frontend/dist" | tee "$RUNNER_TEMP/cnz-browser.log"
           grep -q '^CNZ_BROWSER_OK ' "$RUNNER_TEMP/cnz-browser.log"

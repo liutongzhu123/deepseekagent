@@ -3,6 +3,9 @@ F1 one login must cover both origins without sharing app cookies.
 F2 a different subject with the same email must fail on both apps.
 F3 local logout must revoke only the intended application's session.
 F4 fail on absent handlers, skipped checks or an unexpected callback.
+F5 the real compiled page must consume the callback and survive reload.
+F6 identical P0 roles must not confer identical KB administration rights.
+F7 logout must remove browser credentials and block a new protected navigation.
 """
 import logging
 import os
@@ -14,7 +17,7 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -36,14 +39,20 @@ def exercise(tmp, sock, proc, issuer):
     api = "/api/v1/auth/"
     entry = kb + api + "oidc/start"
     callbacks = {name: origin + api + "oidc/callback" for name, origin in (("desk", p0), ("kb", kb))}
+    # F8 the workbench also loads standards and report history on login.
+    os.environ.update(P0_STANDARD_DIR=str(tmp/"standards"), P0_QUOTE_DIR=str(tmp/"quotes"),
+                      P0_REPORT_DIR=str(tmp/"reports"))
     os.environ.update(P0_ENV="test", P0_STORE="json", P0_DATA_DIR=str(tmp), P0_COOKIE_SECURE="1",
                       P0_AUTH_DISABLED="0", P0_OIDC_ISSUER=issuer, P0_OIDC_CLIENT_ID="desk",
                       P0_OIDC_REDIRECT_URI=callbacks["desk"], P0_WEKNORA_ADMIN_URL=entry)
     import test_oidc as fixture
     from app import auth, main
-    assert auth.USERS_PATH.is_relative_to(tmp)
+    for store in (auth.USERS_PATH, main.standard_store.DATA_DIR, main.QUOTE_DIR, main.report_store.REPORT_DIR):
+        assert store.is_relative_to(tmp)
     auth.create_user("staff", "A1!" + secrets.token_urlsafe(20), role="admin", projects=[])
     auth.bind_oidc_identity("staff", issuer, "bound")
+    auth.create_user("reader", "A1!" + secrets.token_urlsafe(20), role="admin", projects=[])
+    auth.bind_oidc_identity("reader", issuer, "viewer")
     key = fixture.rsa_key.__wrapped__()
     idp = FastAPI()
     codes, sessions, access = {}, {}, {}
@@ -83,7 +92,9 @@ def exercise(tmp, sock, proc, issuer):
         assert all(form[k] == q[k] for k in ("client_id", "redirect_uri"))
         assert fixture._pkce_s256(form["code_verifier"]) == q["code_challenge"]
         claims = fixture._claims(iss=issuer, sub=sub, aud=q["client_id"], nonce=q["nonce"],
-                                 preferred_username="staff", email="staff@example.test", email_verified=True)
+                                 preferred_username="reader" if sub == "viewer" else "staff",
+                                 email="reader@example.test" if sub == "viewer" else "staff@example.test",
+                                 email_verified=True)
         bearer = secrets.token_urlsafe()
         access["Bearer " + bearer] = claims
         return dict(access_token=bearer, token_type="Bearer", id_token=fixture._token(key, claims))
@@ -109,13 +120,37 @@ def exercise(tmp, sock, proc, issuer):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", args=["--no-proxy-server",
             "--host-resolver-rules=MAP desk.test 127.0.0.1, MAP kb.test 127.0.0.1, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND"])
-        for subject in ("bound", "other"):
-            context = browser.new_context(ignore_https_errors=True)
+        for index, subject in enumerate(("bound", "viewer", "other"), 1):
+            context = browser.new_context(ignore_https_errors=True, locale="zh-CN")
+            # Suppress only the first-run tour, never seed identity or role.
+            context.add_init_script("""if (location.hostname === 'kb.test') {
+                localStorage.setItem('locale','zh-CN');
+                localStorage.setItem('weknora:new-user-guide-done:v1','1');
+            }""")
             context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(
                 (issuer + "/", p0 + "/", kb + "/")) else route.abort())
             context.set_default_timeout(8000)
             desk, console = context.new_page(), context.new_page()
             print("CNZ browser: starting", subject, flush=True)
+            console.on("response", lambda r: print("KB", urlsplit(r.url).path, r.status, flush=True)
+                       if urlsplit(r.url).path in {"/api/v1/auth/me", "/api/v1/auth/logout",
+                                                   "/api/v1/knowledge-bases", "/api/v1/auth/oidc/callback"} else None)
+            # F9 an unbound callback must never mount the protected knowledge list.
+            errors, listing_requests = [], []
+            def page_error(exc):
+                errors.append(True)
+                print("KB page error", exc.name if exc.name in {"Error", "TypeError", "ReferenceError"} else "other", flush=True)
+            console.on("pageerror", page_error)
+            console.on("response", lambda r: print("Fixture missing", urlsplit(r.url).path, flush=True)
+                       if r.status == 404 and r.url.startswith(kb + "/api/") and
+                       all(c in "abcdefghijklmnopqrstuvwxyz-/" for c in urlsplit(r.url).path[8:]) else None)
+            console.on("request", lambda r: listing_requests.append(True)
+                       if urlsplit(r.url).path == "/api/v1/knowledge-bases" else None)
+            def signed_out():
+                console.locator(".login-layout").wait_for()
+                assert urlsplit(console.url).path == "/login" and not urlsplit(console.url).fragment
+                assert console.evaluate("""() => ['weknora_token','weknora_refresh_token','weknora_user','weknora_tenant']
+                    .every(k => !localStorage.getItem(k))""")
             desk.goto(p0 + "/login")
             desk.locator("#ssoBtn").click()
             desk.wait_for_load_state()
@@ -123,16 +158,38 @@ def exercise(tmp, sock, proc, issuer):
                 return desk.evaluate("async () => (await fetch('/api/v1/auth/me')).status")
             if subject == "other":
                 assert "sso_error=account" in desk.url and status() == 401
-                console.goto(entry)
-                assert console.url.startswith(kb + "/#oidc_error=login_failed")
-                assert len(sessions) == 2
+                with console.expect_response(lambda r: urlsplit(r.url).path == api + "oidc/callback") as denied:
+                    console.goto(entry)
+                assert denied.value.status == 302
+                error = parse_qs(urlsplit(denied.value.headers["location"]).fragment)
+                assert error["oidc_error"] == ["login_failed"]
+                assert "identity is not bound" in error["oidc_error_description"][0]
+                signed_out()
+                assert len(sessions) == index and not listing_requests and not errors
+                context.close()
                 continue
             assert status() == 200
-            assert desk.evaluate("async () => (await (await fetch('/api/v1/auth/me')).json()).user.username") == "staff"
+            account = "reader" if subject == "viewer" else "staff"
+            assert desk.evaluate("async () => (await (await fetch('/api/v1/auth/me')).json()).user.username") == account
             link = desk.evaluate("async () => (await (await fetch('/api/v1/system/status')).json()).weknora.admin_console_url")
             assert link == entry
             console.goto(link)
-            assert console.url.startswith(kb + "/#oidc_result=") and len(sessions) == 1
+            listing = kb + "/platform/knowledge-bases"
+            def check_page():
+                console.locator(".kb-list-container").first.wait_for()
+                assert console.url == listing and len(sessions) == index
+                assert console.evaluate("() => JSON.parse(localStorage.weknora_user).username") == account
+                assert console.evaluate("() => !!(localStorage.weknora_token && localStorage.weknora_refresh_token)")
+                assert console.locator('[data-guide="nav-agents"],[data-guide="assistant-entry"]').count() == 0
+                console.locator('[data-guide="user-menu"]:visible').first.click()
+                menu = console.locator(".user-dropdown:visible").first
+                menu.locator(".menu-item.danger").wait_for()
+                labels = [text.strip() for text in menu.locator(".menu-item").all_inner_texts()]
+                for label in ("成员管理", "模型管理", "系统管理"):
+                    assert (label in labels) == (subject == "bound"), label
+                assert "空间信息" not in labels
+                return menu
+            check_page()
             assert not any(c["name"] == auth.COOKIE_NAME for c in context.cookies(kb))
             print("CNZ browser: two callbacks, one IdP session", flush=True)
             saved = next(c for c in context.cookies(p0) if c["name"] == auth.COOKIE_NAME)
@@ -141,17 +198,21 @@ def exercise(tmp, sock, proc, issuer):
             assert status() == 401
             context.add_cookies([saved])
             assert status() == 401
-            assert console.evaluate("""async () => {
-                const data = new URLSearchParams(location.hash.slice(1)).get('oidc_result');
-                const payload = JSON.parse(atob(data.replace(/-/g, '+').replace(/_/g, '/')));
-                history.replaceState(null, '', '/');
-                if (!payload.success || !payload.token || !payload.refresh_token) return false;
-                const res = await fetch('/api/v1/auth/logout', {method:'POST',
-                    headers:{Authorization:'Bearer ' + payload.token}});
-                return res.ok && (await res.json()).success;
-            }""")
+            # P0 logout must not revoke the separate KB session.
+            with console.expect_response(lambda r: r.url == kb + api + "me") as current:
+                console.reload()
+            assert current.value.status == 200
+            menu = check_page()
+            print("KB reload and menu passed", subject, flush=True)
+            with console.expect_response(lambda r: r.url == kb + api + "logout") as logout:
+                menu.locator(".menu-item.danger").click()
+            assert logout.value.ok
+            signed_out()
+            console.goto(listing)
+            signed_out()
+            assert listing_requests and not errors
             context.close()
-        assert len(challenges) == 4 and not codes and len(access) == 4
+        assert len(challenges) == 6 and not codes and len(access) == 6
         browser.close()
     server.should_exit = True
 
@@ -159,6 +220,7 @@ def exercise(tmp, sock, proc, issuer):
 def run():
     if not __debug__:
         raise RuntimeError("assertions required")
+    assert len(sys.argv) == 3 and (Path(sys.argv[2]) / "index.html").is_file()
     logging.disable(logging.CRITICAL)
     for k in list(os.environ):
         if k.startswith("P0_") or k.lower() in {"http_proxy", "https_proxy", "all_proxy"}:
@@ -172,7 +234,8 @@ def run():
                         "-keyout", "tls.key", "-out", "tls.crt"], cwd=tmp, check=True, stderr=subprocess.DEVNULL)
         os.environ.update(SSL_CERT_FILE=str(tmp/"tls.crt"), NO_PROXY="127.0.0.1,desk.test,kb.test")
         proc = subprocess.Popen([sys.argv[1], "-test.run=^TestCNZSharedBrowser$", "-test.timeout=90s"],
-                                env=dict(SSL_CERT_FILE=str(tmp/"tls.crt"), CNZ_TEST_IDP=issuer, JWT_SECRET=secrets.token_urlsafe(48)),
+                                env=dict(CNZ_DIST=str(Path(sys.argv[2]).resolve()),
+                                         SSL_CERT_FILE=str(tmp/"tls.crt"), CNZ_TEST_IDP=issuer, JWT_SECRET=secrets.token_urlsafe(48)),
                                 cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             exercise(tmp, sock, proc, issuer)
@@ -182,7 +245,7 @@ def run():
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-    print("CNZ_BROWSER_OK callbacks=4 sessions=2 bound=2 unbound_denied=2 local_logouts=2")
+    print("CNZ_BROWSER_OK callbacks=6 sessions=3 bound=4 unbound_denied=2 local_logouts=4 menus=4 reloads=2")
 
 
 if __name__ == "__main__":
