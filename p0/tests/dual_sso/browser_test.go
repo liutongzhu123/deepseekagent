@@ -154,6 +154,9 @@ func TestCNZSharedBrowser(t *testing.T) {
 	router.GET("/api/v1/shared-knowledge-bases", authorized, func(c *gin.Context) {
 		c.JSON(200, gin.H{"success": true, "data": []string{}})
 	})
+	router.GET("/api/v1/models", authorized, func(c *gin.Context) {
+		c.JSON(200, gin.H{"success": true, "data": []string{}})
+	})
 	files := http.FileServer(http.Dir(dist))
 	router.NoRoute(func(c *gin.Context) {
 		path := c.Request.URL.Path
