@@ -22,9 +22,10 @@ func (r *browserTokens) RevokeTokensByUserID(_ context.Context, id string) error
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, token := range r.tokens {
-		if token.UserID == id {
-			token.IsRevoked = true
+		if token.UserID != id || token.IsRevoked || len(r.tokens) != 2 {
+			return os.ErrInvalid
 		}
+		token.IsRevoked = true
 	}
 	return nil
 }

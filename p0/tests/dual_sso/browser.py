@@ -107,9 +107,12 @@ def exercise(tmp, sock, proc, issuer):
         time.sleep(.05)
     assert server.started
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel="chrome", args=["--host-resolver-rules=MAP *.test 127.0.0.1"])
+        browser = pw.chromium.launch(channel="chrome", args=["--no-proxy-server",
+            "--host-resolver-rules=MAP desk.test 127.0.0.1, MAP kb.test 127.0.0.1, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND"])
         for subject in ("bound", "other"):
             context = browser.new_context(ignore_https_errors=True)
+            context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(
+                (issuer + "/", p0 + "/", kb + "/")) else route.abort())
             context.set_default_timeout(8000)
             desk, console = context.new_page(), context.new_page()
             print("CNZ browser: starting", subject, flush=True)
@@ -125,6 +128,7 @@ def exercise(tmp, sock, proc, issuer):
                 assert len(sessions) == 2
                 continue
             assert status() == 200
+            assert desk.evaluate("async () => (await (await fetch('/api/v1/auth/me')).json()).user.username") == "staff"
             link = desk.evaluate("async () => (await (await fetch('/api/v1/system/status')).json()).weknora.admin_console_url")
             assert link == entry
             console.goto(link)
@@ -157,7 +161,7 @@ def run():
         raise RuntimeError("assertions required")
     logging.disable(logging.CRITICAL)
     for k in list(os.environ):
-        if k.startswith("P0_"):
+        if k.startswith("P0_") or k.lower() in {"http_proxy", "https_proxy", "all_proxy"}:
             del os.environ[k]
     with tempfile.TemporaryDirectory() as directory, socket.socket() as sock:
         tmp = Path(directory)
@@ -166,8 +170,9 @@ def run():
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                         "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:desk.test",
                         "-keyout", "tls.key", "-out", "tls.crt"], cwd=tmp, check=True, stderr=subprocess.DEVNULL)
-        os.environ.update(SSL_CERT_FILE=str(tmp/"tls.crt"), CNZ_TEST_IDP=issuer)
+        os.environ.update(SSL_CERT_FILE=str(tmp/"tls.crt"), NO_PROXY="127.0.0.1,desk.test,kb.test")
         proc = subprocess.Popen([sys.argv[1], "-test.run=^TestCNZSharedBrowser$", "-test.timeout=90s"],
+                                env=dict(SSL_CERT_FILE=str(tmp/"tls.crt"), CNZ_TEST_IDP=issuer, JWT_SECRET=secrets.token_urlsafe(48)),
                                 cwd=tmp, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             exercise(tmp, sock, proc, issuer)
