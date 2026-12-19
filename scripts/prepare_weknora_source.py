@@ -36,6 +36,7 @@ PATCHES = (
     ROOT / "weknora/patches/0013-cnz-one-time-api-key-delivery.patch",
     ROOT / "weknora/patches/0014-cnz-hide-space-info.patch",
     ROOT / "weknora/patches/0015-cnz-oidc-startup.patch",
+    ROOT / "weknora/patches/0016-cnz-session-switch.patch",
 )
 
 

@@ -1,0 +1,206 @@
+diff --git a/frontend/src/utils/pendingOIDC.ts b/frontend/src/utils/pendingOIDC.ts
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/utils/pendingOIDC.ts
+@@ -0,0 +1,6 @@
++// Match only parameters the App callback consumer can actually handle.
++export function hasPendingOIDCCallback() {
++  if (typeof window === 'undefined') return false
++  const params = new URLSearchParams(window.location.hash.slice(1))
++  return Boolean(params.get('oidc_result') || params.get('oidc_error'))
++}
+diff --git a/frontend/src/router/index.ts b/frontend/src/router/index.ts
+--- a/frontend/src/router/index.ts
++++ b/frontend/src/router/index.ts
+@@ -2,2 +2,3 @@
+ import { defineComponent } from 'vue'
++import { hasPendingOIDCCallback } from '@/utils/pendingOIDC'
+ import type { RouteLocationNormalized } from 'vue-router'
+@@ -39,8 +40,2 @@
+
+-function hasPendingOIDCCallback() {
+-  if (typeof window === 'undefined') return false
+-  const hash = window.location.hash || ''
+-  return hash.includes('oidc_result=') || hash.includes('oidc_error=')
+-}
+-
+ const router = createRouter({
+@@ -51,2 +46,8 @@
+       redirect: "/platform/knowledge-bases",
++    },
++    {
++      path: "/login/session-kept",
++      name: "oidcSessionKept",
++      component: () => import("../views/auth/OIDCSessionKept.vue"),
++      meta: { requiresAuth: false, requiresInit: false }
+     },
+@@ -295,2 +296,7 @@
+     next()
++    return
++  }
++
++  if (to.name === 'oidcSessionKept' && !authStore.isLoggedIn) {
++    next('/login')
+     return
+@@ -428,2 +434,3 @@
+ router.afterEach((to) => {
++  if (hasPendingOIDCCallback()) return
+   if (!isLiteEdition(useAuthStore())) return
+diff --git a/frontend/src/main.ts b/frontend/src/main.ts
+--- a/frontend/src/main.ts
++++ b/frontend/src/main.ts
+@@ -3,2 +3,3 @@
+ import App from "./App.vue";
++import { hasPendingOIDCCallback } from "./utils/pendingOIDC";
+ import router from "./router";
+@@ -50,3 +51,3 @@
+   const authStore = useAuthStore();
+-  if (localStorage.getItem("weknora_token")) {
++  if (!hasPendingOIDCCallback() && localStorage.getItem("weknora_token")) {
+     try {
+diff --git a/frontend/src/App.vue b/frontend/src/App.vue
+--- a/frontend/src/App.vue
++++ b/frontend/src/App.vue
+@@ -3,2 +3,3 @@
+ import { useRouter } from 'vue-router'
++import { hasPendingOIDCCallback } from '@/utils/pendingOIDC'
+ import { useI18n } from 'vue-i18n'
+@@ -10,3 +11,4 @@
+ import { useSettingsStore } from '@/stores/settings'
+-import { getCurrentUser, userInfoFromApi } from '@/api/auth'
++import { getApiBaseUrl } from '@/utils/api-base'
++import { type getCurrentUser, userInfoFromApi } from '@/api/auth'
+ import { consumePendingTenantSwitchToast } from '@/utils/tenantSwitch'
+@@ -30,5 +32,3 @@
+ // Do not mount protected views before the callback has settled, including on rejection.
+-const callbackPending = ref(['oidc_result', 'oidc_error'].some(
+-  key => new URLSearchParams(window.location.hash.slice(1)).get(key),
+-))
++const callbackPending = ref(hasPendingOIDCCallback())
+
+@@ -57,4 +57,3 @@
+
+-const syncOIDCUserContext = async () => {
+-  const currentUserResponse = await getCurrentUser()
++const syncOIDCUserContext = (currentUserResponse: Awaited<ReturnType<typeof getCurrentUser>>) => {
+   if (!currentUserResponse.success || !currentUserResponse.data?.user) {
+@@ -104,3 +103,3 @@
+
+-const persistOIDCLoginResponse = async (response: any) => {
++const persistOIDCLoginResponse = async (response: any, identity: Awaited<ReturnType<typeof getCurrentUser>>) => {
+   if (!response.token) {
+@@ -114,3 +113,3 @@
+
+-  await syncOIDCUserContext()
++  syncOIDCUserContext(identity)
+
+@@ -139,3 +138,2 @@
+   const oidcError = params.get('oidc_error')
+-  const oidcErrorDescription = params.get('oidc_error_description')
+   const oidcResult = params.get('oidc_result')
+@@ -144,14 +142,31 @@
+
+-  if (oidcError) {
+-    clearOIDCCallbackState('/login')
+-    await router.replace('/login')
+-    MessagePlugin.error(oidcErrorDescription || 'OIDC login failed')
+-    return
+-  }
+-
++  // Never redirect a rejected account switch into the previous user's workspace.
++  // A fragment is not authority to revoke a separate signed-in session.
++  const rejectCallback = async () => {
++    const target = authStore.isLoggedIn ? '/login/session-kept' : '/login'
++    clearOIDCCallbackState(target)
++    await router.replace(target)
++    if (target === '/login') MessagePlugin.error('OIDC login failed')
++  }
++  if (oidcError || !oidcResult) return rejectCallback()
++
++  let replacing = false
+   try {
+-    if (!oidcResult) {
+-      clearOIDCCallbackState('/login')
+-      await router.replace('/login')
+-      MessagePlugin.error('OIDC login failed')
++    const response = decodeOIDCResult(oidcResult)
++    if (response.success && typeof response.token === 'string' && response.token &&
++        typeof response.refresh_token === 'string' && response.refresh_token) {
++      clearOIDCCallbackState('/')
++      // F13: check the new access token independently of the current session.
++      // Never let a failed candidate run the shared 401 refresh/logout interceptor.
++      const res = await fetch(`${getApiBaseUrl()}/api/v1/auth/me`, {
++        headers: { Authorization: `Bearer ${response.token}` },
++        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(10000),
++      })
++      if (!res.ok) return rejectCallback()
++      const identity: Awaited<ReturnType<typeof getCurrentUser>> = await res.json()
++      if (!identity.success || !identity.data?.user?.id) return rejectCallback()
++      replacing = true
++      if (authStore.token) authStore.logout()
++      await persistOIDCLoginResponse(response, identity)
++      notifyLoginSuccess(identity.data, t, tm, formatRole, roleIcon)
+       return
+@@ -159,19 +174,6 @@
+
+-    const response = decodeOIDCResult(oidcResult)
+-    if (response.success) {
+-      clearOIDCCallbackState('/')
+-      await persistOIDCLoginResponse(response)
+-      notifyLoginSuccess(response, t, tm, formatRole, roleIcon)
+-      return
+-    }
+-
+-    clearOIDCCallbackState('/login')
+-    await router.replace('/login')
+-    MessagePlugin.error(response.message || 'OIDC login failed')
+-  } catch (error: any) {
+-    console.error('Global OIDC callback handling failed:', error)
+-    authStore.logout()
+-    clearOIDCCallbackState('/login')
+-    await router.replace('/login')
+-    MessagePlugin.error(error.message || 'OIDC login failed')
++    return rejectCallback()
++  } catch {
++    if (replacing) authStore.logout()
++    return rejectCallback()
+   }
+@@ -210,3 +212,3 @@
+ watch(
+-  () => authStore.isLoggedIn,
++  () => !callbackPending.value && authStore.isLoggedIn,
+   (logged) => {
+@@ -283,4 +285,4 @@
+   <t-config-provider :globalConfig="tdGlobalConfig">
+-    <div id="app">
+-      <RouterView v-if="!callbackPending" />
++    <div id="app" v-if="!callbackPending">
++      <RouterView />
+       <ManualKnowledgeEditor />
+diff --git a/frontend/src/views/auth/OIDCSessionKept.vue b/frontend/src/views/auth/OIDCSessionKept.vue
+new file mode 100644
+--- /dev/null
++++ b/frontend/src/views/auth/OIDCSessionKept.vue
+@@ -0,0 +1,22 @@
++<template>
++  <main class="login-notice" role="alert">
++    <h1>本次登录未完成</h1>
++    <p>浏览器仍保留原账号的登录状态。若要切换账号，请先退出原账号，再从业务工作台重新登录。</p>
++    <RouterLink to="/platform/knowledge-bases" replace>返回原账号</RouterLink>
++  </main>
++</template>
++
++<style scoped>
++.login-notice {
++  max-width: 28rem;
++  margin: 15vh auto;
++  padding: 2rem;
++  border: 1px solid var(--td-component-stroke);
++  border-radius: 12px;
++  color: var(--td-text-color-primary);
++  background: var(--td-bg-color-container);
++}
++h1 { font-size: 1.4rem; margin: 0; }
++p { line-height: 1.75; margin: 1rem 0 1.5rem; }
++a { color: var(--td-brand-color); }
++</style>

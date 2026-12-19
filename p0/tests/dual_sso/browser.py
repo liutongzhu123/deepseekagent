@@ -120,9 +120,9 @@ def exercise(tmp, sock, proc, issuer):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome", args=["--no-proxy-server",
             "--host-resolver-rules=MAP desk.test 127.0.0.1, MAP kb.test 127.0.0.1, EXCLUDE 127.0.0.1, MAP * ~NOTFOUND"])
-        for index, subject in enumerate(("bound", "viewer", "other"), 1):
+        for index, subject in ((1, "bound"), (2, "viewer"), (4, "other")):
             context = browser.new_context(ignore_https_errors=True, locale="zh-CN")
-            # Suppress only the first-run tour, never seed identity or role.
+            # Suppress the tour. Valid identities must come from the provider.
             context.add_init_script("""if (location.hostname === 'kb.test') {
                 localStorage.setItem('locale','zh-CN');
                 localStorage.setItem('weknora:new-user-guide-done:v1','1');
@@ -165,6 +165,12 @@ def exercise(tmp, sock, proc, issuer):
                 assert error["oidc_error"] == ["login_failed"]
                 assert "identity is not bound" in error["oidc_error_description"][0]
                 signed_out()
+                # F11: empty and look-alike parameters must not bypass the normal login guard.
+                for suffix in ("#oidc_result=", "#not_oidc_error=invalid"):
+                    console.goto(kb + "/platform/knowledge-bases" + suffix)
+                    signed_out()
+                console.goto(kb + "/login/session-kept")
+                signed_out()
                 assert len(sessions) == index and not listing_requests and not errors
                 context.close()
                 continue
@@ -173,6 +179,26 @@ def exercise(tmp, sock, proc, issuer):
             assert desk.evaluate("async () => (await (await fetch('/api/v1/auth/me')).json()).user.username") == account
             link = desk.evaluate("async () => (await (await fetch('/api/v1/system/status')).json()).weknora.admin_console_url")
             assert link == entry
+            # F14: stale storage must not trigger an old-session refresh over a valid callback.
+            stale = []
+            if subject == "viewer":
+                console.add_init_script("""if (location.hash.startsWith('#oidc_result=')) {
+                    sessionStorage.staleFixture = 'yes';
+                    // F15: Lite history must not persist a callback fragment.
+                    localStorage.weknora_lite_mode = 'true';
+                    const save = Storage.prototype.setItem;
+                    Storage.prototype.setItem = function(key, value) {
+                        if (key === 'weknora_lite_last_path' && value.includes('oidc_result='))
+                            sessionStorage.callbackSaved = 'yes';
+                        return save.call(this, key, value)
+                    };
+                    localStorage.weknora_token = 'expired';
+                    localStorage.weknora_refresh_token = 'expired';
+                    localStorage.weknora_user = JSON.stringify({id:'old', username:'old'});
+                    localStorage.weknora_current_kb = JSON.stringify({id:'old'});
+                }""")
+                console.on("request", lambda r: stale.append(True)
+                           if r.headers.get("authorization") == "Bearer expired" else None)
             console.goto(link)
             listing = kb + "/platform/knowledge-bases"
             def check_page():
@@ -203,7 +229,49 @@ def exercise(tmp, sock, proc, issuer):
                 console.reload()
             assert current.value.status == 200
             menu = check_page()
+            if subject == "viewer":
+                assert console.evaluate("() => sessionStorage.staleFixture === 'yes'")
+                assert console.evaluate("() => !sessionStorage.callbackSaved")
+                assert not stale and console.evaluate("() => !localStorage.weknora_current_kb?.includes('old')")
             print("KB reload and menu passed", subject, flush=True)
+            if subject == "viewer":
+                # F10/F12: retain the original tab while an unbound identity tries to sign in.
+                console.evaluate("() => { window.beforeSwitch = localStorage.weknora_refresh_token }")
+                context.clear_cookies(name="idp")
+                subject = "other"
+                switch = context.new_page()
+                switch.on("pageerror", page_error)
+                leaked = []
+                switch.on("request", lambda r: leaked.append(True)
+                          if urlsplit(r.url).path == "/api/v1/knowledge-bases" else None)
+                with switch.expect_response(lambda r: urlsplit(r.url).path == api + "oidc/callback") as callback:
+                    switch.goto(entry)
+                failure = parse_qs(urlsplit(callback.value.headers["location"]).fragment)
+                assert "identity is not bound" in failure["oidc_error_description"][0]
+                for refresh in (False, True):
+                    if refresh:
+                        switch.reload()
+                    switch.get_by_role("heading", name="本次登录未完成").wait_for()
+                    assert switch.url == kb + "/login/session-kept"
+                    assert not leaked and not switch.locator(".kb-list-container").count()
+                # F13: even a well-formed result with invalid credentials must leave the old tab alone.
+                fake = switch.evaluate("""() => btoa(JSON.stringify({
+                    success: true, token: 'invalid', refresh_token: 'invalid'
+                }))""")
+                with switch.expect_response(lambda r: r.url == kb + api + "me" and r.status == 401):
+                    switch.goto(kb + "/#oidc_result=" + fake)
+                switch.get_by_role("heading", name="本次登录未完成").wait_for()
+                assert switch.url == kb + "/login/session-kept" and not leaked
+                switch.close()
+                assert len(sessions) == 3 and not errors
+                assert console.evaluate("""async () => {
+                    const res = await fetch('/api/v1/auth/me', {
+                        headers: {Authorization: 'Bearer ' + localStorage.weknora_token}
+                    })
+                    return res.ok && (await res.json()).data.user.username === 'reader'
+                        && window.beforeSwitch === localStorage.weknora_refresh_token
+                }""")
+                print("KB rejected switch, old tab intact", flush=True)
             with console.expect_response(lambda r: r.url == kb + api + "logout") as logout:
                 menu.locator(".menu-item.danger").click()
             assert logout.value.ok
@@ -212,7 +280,7 @@ def exercise(tmp, sock, proc, issuer):
             signed_out()
             assert listing_requests and not errors
             context.close()
-        assert len(challenges) == 6 and not codes and len(access) == 6
+        assert len(challenges) == 7 and not codes and len(access) == 7
         browser.close()
     server.should_exit = True
 
@@ -245,7 +313,7 @@ def run():
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
-    print("CNZ_BROWSER_OK callbacks=6 sessions=3 bound=4 unbound_denied=2 local_logouts=4 menus=4 reloads=2")
+    print("CNZ_BROWSER_OK callbacks=7 sessions=4 bound=4 unbound_denied=3 local_logouts=4 menus=4 reloads=2")
 
 
 if __name__ == "__main__":
