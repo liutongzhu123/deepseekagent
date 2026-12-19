@@ -2183,6 +2183,31 @@ function readPendingQuoteInquiryAction(inquiryId) {
   const value = sessionStorage.getItem(quoteInquiryActionPendingKey(inquiryId));
   return value ? JSON.parse(value) : null;
 }
+// F18/F20: keep the version the user actually opened, independent of list refreshes.
+let inquiryFormRecord = null;
+function bindInquiryForm(item) {
+  inquiryFormRecord = item;
+  state.quoteInquiryId = item?.inquiry_id || '';
+  $('inquiryProject').readOnly = Boolean(item);
+  const single = !item || item.lines?.length === 1;
+  $('inquirySaveDraft').disabled = !single;
+  $('inquirySubmit').disabled = !single;
+  for (const field of ['Item', 'Sample', 'Standard', 'Quantity', 'Unit', 'Context']) {
+    $('inquiry' + field).readOnly = !single;
+  }
+}
+function inquiryRevision(item) {
+  if (!item?.history?.length || item.lines?.length !== 1) {
+    throw new Error('仅支持编辑单行询价，请重新打开工单核对');
+  }
+  return { 'X-Inquiry-Revision': String(item.history.length) };
+}
+async function runInquiryAction(action) {
+  const card = $('quoteInquiryClientCard');
+  if (card.inert) return;
+  card.inert = true;
+  try { await action(); } finally { card.inert = false; }
+}
 function collectQuoteInquiryPayload() {
   const project_name = $('inquiryProject').value.trim();
   if (!project_name) throw new Error('请填写已授权的项目标识');
@@ -2247,16 +2272,22 @@ async function loadMyQuoteInquiries() {
     target.innerHTML = `<div class="muted">${escapeHtml(error.message || '询价工单暂不可用')}；服务端需启用本地询价流程。</div>`;
   }
 }
-async function saveQuoteInquiryDraft() {
+async function saveQuoteInquiryDraft(forSubmit = false) {
   const payload = collectQuoteInquiryPayload();
   let result;
   if (state.quoteInquiryId) {
-    const current = state.myQuoteInquiries.find((item) => item.inquiry_id === state.quoteInquiryId);
+    const current = inquiryFormRecord;
+    if (current?.inquiry_id !== state.quoteInquiryId) throw new Error('请重新打开工单核对');
     if (current && !['draft', 'need_info', 'needs_human'].includes(current.status)) {
       throw new Error('当前工单状态不可修改；请新建询价或联系人工处理');
     }
+    const revision = inquiryRevision(current);
+    const source = current.lines[0];
+    for (const field of ['source_row', 'confidence']) {
+      if (source[field] != null) payload.lines[0][field] = source[field];
+    }
     result = await jsonFetch(`api/v1/customer-service/quote-inquiries/${encodeURIComponent(state.quoteInquiryId)}`, {
-      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      method: 'PATCH', headers: { 'Content-Type': 'application/json', ...revision }, body: JSON.stringify(payload),
     });
   } else {
     const actor = String(state.me?.username || '');
@@ -2306,9 +2337,13 @@ async function saveQuoteInquiryDraft() {
     }
   }
   const inquiry = result.inquiry;
-  state.quoteInquiryId = inquiry.inquiry_id;
+  bindInquiryForm(inquiry);
+  if (result.idempotent_replay) restoreQuoteInquiryPayload(inquiry);
   renderQuoteInquiryPreview(inquiry);
   await loadMyQuoteInquiries();
+  if (forSubmit && result.idempotent_replay) {
+    throw new Error('已恢复服务器上的最新询价，请核对后再提交');
+  }
   return inquiry;
 }
 async function submitQuoteInquiry() {
@@ -2317,7 +2352,9 @@ async function submitQuoteInquiry() {
   try {
     if (state.quoteInquiryId) {
       const latest = await jsonFetch(`api/v1/customer-service/quote-inquiries/${encodeURIComponent(state.quoteInquiryId)}`);
-      if (latest.inquiry.status !== 'draft') {
+      if (!['draft', 'need_info', 'needs_human'].includes(latest.inquiry.status)) {
+        bindInquiryForm(latest.inquiry);
+        restoreQuoteInquiryPayload(latest.inquiry);
         const inquiry = latest.inquiry;
         renderQuoteInquiryPreview(inquiry);
         $('inquiryStatus').textContent = `工单 ${inquiry.inquiry_id} · ${QUOTE_INQUIRY_STATUS_LABELS[inquiry.status] || inquiry.status}`;
@@ -2326,7 +2363,7 @@ async function submitQuoteInquiry() {
         return;
       }
     }
-    const draft = await saveQuoteInquiryDraft();
+    const draft = await saveQuoteInquiryDraft(true);
     if (draft.status !== 'draft') {
       renderQuoteInquiryPreview(draft);
       $('inquiryStatus').textContent = `工单 ${draft.inquiry_id} · ${QUOTE_INQUIRY_STATUS_LABELS[draft.status] || draft.status}`;
@@ -2334,7 +2371,10 @@ async function submitQuoteInquiry() {
       await loadMyQuoteInquiries();
       return;
     }
-    const result = await jsonFetch(`api/v1/customer-service/quote-inquiries/${encodeURIComponent(draft.inquiry_id)}/submit`, { method: 'POST' });
+    const result = await jsonFetch(`api/v1/customer-service/quote-inquiries/${encodeURIComponent(draft.inquiry_id)}/submit`, {
+      method: 'POST', headers: inquiryRevision(draft),
+    });
+    bindInquiryForm(result.inquiry);
     renderQuoteInquiryPreview(result.inquiry);
     $('inquiryStatus').textContent = `工单 ${result.inquiry.inquiry_id} · ${QUOTE_INQUIRY_STATUS_LABELS[result.inquiry.status] || result.inquiry.status}`;
     toast('询价已保存，按来源状态转入内部处理');
@@ -2344,22 +2384,17 @@ async function submitQuoteInquiry() {
     toast(error.message, 'error');
   } finally {
     busy(button, false);
+    if (inquiryFormRecord?.lines?.length > 1) button.disabled = true;
   }
 }
 async function openMyQuoteInquiry(inquiryId) {
   try {
     const result = await jsonFetch(`api/v1/customer-service/quote-inquiries/${encodeURIComponent(inquiryId)}`);
     const inquiry = result.inquiry;
-    state.quoteInquiryId = inquiry.inquiry_id;
-    $('inquiryProject').value = inquiry.project_name || '';
-    $('inquiryContext').value = inquiry.context || '';
-    const line = (inquiry.lines || [])[0] || {};
-    $('inquiryItem').value = line.item_name || '';
-    $('inquirySample').value = line.sample_name || '';
-    $('inquiryStandard').value = line.standard || '';
-    $('inquiryQuantity').value = line.quantity === null ? '' : (line.quantity || '');
-    $('inquiryUnit').value = line.unit || '';
-    $('inquiryStatus').textContent = `${inquiry.inquiry_id} · ${QUOTE_INQUIRY_STATUS_LABELS[inquiry.status] || inquiry.status}`;
+    bindInquiryForm(inquiry);
+    restoreQuoteInquiryPayload(inquiry);
+    const note = inquiry.lines.length > 1 ? ` · 共 ${inquiry.lines.length} 行，当前表单仅展示首行，整单只读` : '';
+    $('inquiryStatus').textContent = `${inquiry.inquiry_id} · ${QUOTE_INQUIRY_STATUS_LABELS[inquiry.status] || inquiry.status}${note}`;
     renderQuoteInquiryPreview(inquiry);
   } catch (error) {
     toast(error.message, 'error');
@@ -4088,7 +4123,7 @@ function bindEvents() {
     const kind = button.dataset.kind === 'crm' ? 'crm' : 'sales';
     window.location = `api/v1/quotes/${encodeURIComponent(button.dataset.quoteDownload)}/${kind}.xlsx`;
   });
-  $('inquirySaveDraft').addEventListener('click', async () => {
+  $('inquirySaveDraft').addEventListener('click', () => runInquiryAction(async () => {
     try {
       const inquiry = await saveQuoteInquiryDraft();
       $('inquiryStatus').textContent = `草稿已保存：${inquiry.inquiry_id}`;
@@ -4097,10 +4132,10 @@ function bindEvents() {
       $('inquiryStatus').textContent = error.message;
       toast(error.message, 'error');
     }
-  });
-  $('inquirySubmit').addEventListener('click', submitQuoteInquiry);
+  }));
+  $('inquirySubmit').addEventListener('click', () => runInquiryAction(submitQuoteInquiry));
   $('inquiryRefresh').addEventListener('click', loadMyQuoteInquiries);
-  $('inquiryNew').addEventListener('click', async () => {
+  $('inquiryNew').addEventListener('click', () => runInquiryAction(async () => {
     const actor = String(state.me?.username || '');
     const pendingKey = actor ? `p0-quote-inquiry-create:${actor}` : '';
     if (pendingKey) {
@@ -4112,7 +4147,7 @@ function bindEvents() {
         catch (error) { toast('旧询价已确认，但本机重试记录无法清理；请稍后重试新建', 'error'); return; }
       } else if (pending) {
         try {
-          state.quoteInquiryId = '';
+          bindInquiryForm(null);
           restoreQuoteInquiryPayload(pending.payload);
           const confirmed = await saveQuoteInquiryDraft();
           if (!confirmed || confirmed.inquiry_id !== state.quoteInquiryId) {
@@ -4126,14 +4161,14 @@ function bindEvents() {
         }
       }
     }
-    state.quoteInquiryId = '';
+    bindInquiryForm(null);
     ['inquiryProject', 'inquiryItem', 'inquirySample', 'inquiryStandard', 'inquiryQuantity', 'inquiryUnit', 'inquiryContext'].forEach((id) => { $(id).value = ''; });
     $('inquiryStatus').textContent = '新建草稿';
     $('inquiryPreview').classList.add('hidden');
-  });
+  }));
   $('myQuoteInquiries').addEventListener('click', (event) => {
     const button = event.target.closest('[data-my-inquiry]');
-    if (button) openMyQuoteInquiry(button.dataset.myInquiry);
+    if (button) runInquiryAction(() => openMyQuoteInquiry(button.dataset.myInquiry));
   });
 
   $('askBtn').addEventListener('click', askQuestion);

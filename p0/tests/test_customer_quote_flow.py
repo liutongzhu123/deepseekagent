@@ -437,3 +437,89 @@ def test_conflicting_quote_claims_are_serialized_across_processes(monkeypatch, t
     final = customer_quote_flow.get(record["inquiry_id"])
     assert final["assigned_to"] in {"sales-a", "sales-b"}
     assert len([event for event in final["history"] if event["action"] == "claimed"]) == 1
+
+
+# F16: an inquiry's project binds all existing history and operation keys.
+@pytest.mark.parametrize("projects", [["项目甲"], ["项目甲", "项目乙"]])
+def test_saved_inquiry_cannot_be_moved_to_another_project(monkeypatch, tmp_path, projects):
+    _enable_flow(monkeypatch, tmp_path)
+    client = _login_sales(monkeypatch, tmp_path, projects=projects)
+    draft = _create_inquiry(client).json()["inquiry"]
+    url = "/api/v1/customer-service/quote-inquiries/" + draft["inquiry_id"]
+    before = (tmp_path / "inquiries.json").read_bytes()
+    assert client.patch(url, json=_payload("项目乙")).status_code == 409
+    assert (tmp_path / "inquiries.json").read_bytes() == before
+    assert _create_inquiry(client).json()["inquiry"] == draft
+
+
+# F17: editing during a slow CRM read must invalidate both success and fallback.
+@pytest.mark.parametrize("outage", [False, True])
+def test_concurrent_edit_during_preview_keeps_latest_draft(monkeypatch, tmp_path, outage):
+    _enable_flow(monkeypatch, tmp_path)
+    client = TestClient(main.app)
+    draft = _create_inquiry(client).json()["inquiry"]
+    key = draft["inquiry_id"]
+    url = "/api/v1/customer-service/quote-inquiries/" + key
+    def preview(*args):
+        latest = _payload()
+        latest["lines"][0]["quantity"] = 11
+        customer_quote_flow.update(key, latest, draft["created_by"])
+        if outage:
+            raise main.HTTPException(503)
+        return {"lines": [{"line_id": "INQUIRY-001", "action": "preview_only"}]}
+    monkeypatch.setattr(main, "_resolve_crm_quote_preview_for_user", preview)
+    assert client.post(url + "/submit").status_code == 409
+    record = customer_quote_flow.get(key)
+    assert record["status"] == "draft" and record["preview"] is None
+    assert record["lines"][0]["quantity"] == 11
+    assert [h["action"] for h in record["history"]] == ["created", "updated"]
+
+
+# F18: stale or malformed form revisions cannot overwrite newly saved edits.
+@pytest.mark.parametrize("rev", ["1", "0", "02", "bad", ""])
+def test_stale_edit_or_submit_does_not_reach_crm(monkeypatch, tmp_path, rev):
+    _enable_flow(monkeypatch, tmp_path)
+    client = TestClient(main.app)
+    draft = _create_inquiry(client).json()["inquiry"]
+    url = "/api/v1/customer-service/quote-inquiries/" + draft["inquiry_id"]
+    headers = {"X-Inquiry-Revision": "1"}
+    edited = _payload()
+    edited["context"] = "补充说明"
+    assert client.patch(url, headers=headers, json=edited).status_code == 200
+    headers["X-Inquiry-Revision"] = rev
+    monkeypatch.setattr(main, "_resolve_crm_quote_preview_for_user", lambda *_: pytest.fail("stale request"))
+    assert client.patch(url, headers=headers, json=_payload()).status_code == 409
+    assert client.post(url + "/submit", headers=headers).status_code == 409
+    assert client.get(url).json()["inquiry"]["context"] == "补充说明"
+    assert len(client.get(url).json()["inquiry"]["history"]) == 2
+
+
+# F19: incomplete or mismatched CRM output must never present an internal price.
+@pytest.mark.parametrize("lines", [[], [None], [{"action":"unknown","line_id":"INQUIRY-001"}],
+                                    [{"action":"preview_only","line_id":"INQUIRY-002"}],
+                                    [{"action":"preview_only","line_id":"INQUIRY-001"}] * 2])
+def test_invalid_preview_rows_require_manual_review(monkeypatch, tmp_path, lines):
+    _enable_flow(monkeypatch, tmp_path)
+    draft = customer_quote_flow.create(_payload(), "owner")
+    record = customer_quote_flow.submit(draft["inquiry_id"], "owner", preview={"lines": lines})
+    assert record["status"] == "needs_human" and record["preview"] is None
+
+
+def test_stale_update_snapshot_is_rejected_inside_lock(monkeypatch, tmp_path):
+    _enable_flow(monkeypatch, tmp_path)
+    draft = customer_quote_flow.create(_payload(), "owner")
+    key = draft["inquiry_id"]
+    newer = customer_quote_flow.update(key, _payload(complete=False), "owner", expected=draft)
+    with pytest.raises(customer_quote_flow.QuoteFlowConflict):
+        customer_quote_flow.update(key, _payload(), "owner", expected=draft)
+    assert customer_quote_flow.get(key) == newer
+
+
+def test_reordered_preview_requires_review(monkeypatch, tmp_path):
+    _enable_flow(monkeypatch, tmp_path)
+    payload = _payload()
+    payload["lines"].append({"item_name": "振动试验"})
+    draft = customer_quote_flow.create(payload, "owner")
+    rows = [{"action": "preview_only", "line_id": line["line_id"]} for line in reversed(draft["lines"])]
+    result = customer_quote_flow.submit(draft["inquiry_id"], "owner", preview={"lines": rows})
+    assert result["status"] == "needs_human" and result["preview"] is None

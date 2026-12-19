@@ -4089,14 +4089,22 @@ def get_customer_quote_inquiry(inquiry_id: str, request: Request) -> dict:
     return {"demo": True, "inquiry": _customer_quote_inquiry(inquiry_id, user)}
 
 
+def _check_inquiry_revision(request: Request, record: dict) -> None:
+    # Each mutation appends to this inquiry's history, even within the same second.
+    revision = request.headers.get("X-Inquiry-Revision")
+    if revision is not None and revision != str(len(record["history"])):
+        raise HTTPException(status_code=409, detail="询价已变更，请重新打开工单核对后再操作")
+
+
 @app.patch("/api/v1/customer-service/quote-inquiries/{inquiry_id}")
 def update_customer_quote_inquiry(inquiry_id: str, request: Request, payload: dict) -> dict:
     _require_quote_flow()
     user = _require_permission(request, "quote:parse")
     record = _customer_quote_inquiry(inquiry_id, user)
     _assert_project_access(user, {"project": record["project_name"]})
+    _check_inquiry_revision(request, record)
     try:
-        updated = customer_quote_flow.update(inquiry_id, payload, user.get("username", ""))
+        updated = customer_quote_flow.update(inquiry_id, payload, user.get("username", ""), expected=record)
     except customer_quote_flow.QuoteFlowError as exc:
         raise _quote_flow_error(exc) from exc
     _audit_event(request, user, "customer_quote_inquiry_updated", inquiry_id=inquiry_id)
@@ -4110,6 +4118,7 @@ def submit_customer_quote_inquiry(inquiry_id: str, request: Request) -> dict:
     _require_permission(request, "crm:read")
     record = _customer_quote_inquiry(inquiry_id, user)
     _assert_project_access(user, {"project": record["project_name"]})
+    _check_inquiry_revision(request, record)
     failure_code = ""
     preview = None
     try:
@@ -4125,7 +4134,7 @@ def submit_customer_quote_inquiry(inquiry_id: str, request: Request) -> dict:
             raise
     try:
         updated = customer_quote_flow.submit(
-            inquiry_id, user.get("username", ""), preview=preview, failure_code=failure_code,
+            inquiry_id, user.get("username", ""), preview=preview, failure_code=failure_code, expected=record,
         )
     except customer_quote_flow.QuoteFlowError as exc:
         raise _quote_flow_error(exc) from exc
