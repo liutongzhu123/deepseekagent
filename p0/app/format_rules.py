@@ -876,7 +876,8 @@ def r26_value_range(data: ReportData):
     if not (bad or manual or ok):
         return table
     summary = f"正文超限判合格 {len(bad)} 处，待复核 {len(manual)} 处，一致 {len(ok)} 处"
-    details = "；".join(dict.fromkeys(entry for group in (bad, manual, ok) for _, _, entry in group[:2]))
+    excerpts = (list(dict.fromkeys(entry for _, _, entry in group))[:2] for group in (bad, manual, ok))
+    details = "；".join(dict.fromkeys(entry for group in excerpts for entry in group))
     if (table.status == "fail" or (not bad and table.status == "warn")
             or (not bad and not manual and table.status == "skip" and table.evidence)):
         table.message += "；" + summary
@@ -1074,7 +1075,7 @@ def _r26_table(data: ReportData):
     coverage_text = "；".join(f"{reason}×{count}" for reason, count in coverage.items()) if coverage else "无"
     evidence = (
         f"数值范围={range_checked}行; 单位比对={unit_checked}行; 换算={converted}次; "
-        f"小数位组={decimal_groups}; 未覆盖：{coverage_text}; 问题={len(problems)}"
+        f"小数位组={decimal_groups}; 数值检查未覆盖：{coverage_text}; 明确错误={len(problems)}"
     )
     if case_notes or pending:
         if pending:

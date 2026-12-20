@@ -128,3 +128,7 @@ def test_f4_counts_and_unique_evidence(tmp_path):
     assert f.evidence.count("第3行") == 1
     text = "位移≤2mm，实测3mm，判定合格。拉力≥2N，实测3N，判定合格。"
     assert r26_value_range(docx(tmp_path, [text])).evidence.count(text) == 1
+    assert "数值检查未覆盖：无" in r26_value_range(docx(tmp_path, [], rows[1:])).evidence
+    second = "厚度≤1mm，实测2mm，判定合格。"
+    finding = r26_value_range(docx(tmp_path, [text.replace("≥2N", "≥4N"), second]))
+    assert "超限判合格 3 处" in finding.message and second in finding.evidence
