@@ -33,8 +33,10 @@ def configure(payload: dict, *, audit: bool) -> None:
             "severity": {"type": "string", "enum": ["high", "medium", "low"]},
             "message": text, "evidence": text, "suggestion": text,
         })
-        fields = {"findings": {"type": "array", "items": row}}
+        fields = {"evidence_check": text, "findings": {"type": "array", "items": row}}
         payload["max_tokens"] = 768
+        user = payload["messages"][-1]
+        user["content"] = user["content"].replace('只输出 JSON：{"findings"', '只输出 JSON：{"evidence_check":"核对摘要","findings"', 1)
         payload["messages"][-1]["content"] += (
             "\n复核步骤：先逐项对照限值、单位、实测值和最终判定。若规定为上限且测量值更大，"
             "或规定为下限且测量值更小，同时结论写合格或符合，必须报告 S03。"
@@ -42,11 +44,13 @@ def configure(payload: dict, *, audit: bool) -> None:
             "再复核文字、名称及项目。只返回报告原文支持的缺陷。"
         )
         instruction = ('证据必须逐字摘录报告中一段连续原文。每条说明具体错误。'
-                       '项目名称与样品名称可以不同。不能确认存在错误时返回 {"findings":[]}。')
+                       '项目名称与样品名称可以不同。不能确认存在错误时也要填写 evidence_check，findings 返回空数组。')
     else:
         fields = {"query": text}
         instruction = '只返回含 query 字段的 JSON 对象。不得输出分析过程，保持全部数字原样。'
     payload["messages"][0]["content"] += "\n" + instruction
+    if audit:
+        payload["messages"][0]["content"] += "先在 evidence_check 中用一句话列出报告里的实测值、限值、判定及其是否矛盾，无数值填无。再在 findings 数组列出具体问题。"
     payload["reasoning_effort"] = "none"
     payload["response_format"] = {"type": "json_schema", "json_schema": {
         "name": "review" if audit else "query", "strict": True, "schema": _object(fields),
@@ -60,6 +64,11 @@ def decode(choice: dict, field: str):
     if not isinstance(message, dict) or not isinstance(message.get("content"), str):
         raise ValueError("invalid local message")
     data = json.loads(message["content"])
+    # F7: comparison assists classification only, never publish it as evidence.
+    if field == "findings" and isinstance(data, dict):
+        check = data.pop("evidence_check", None)
+        if not isinstance(check, str) or not check.strip():
+            raise ValueError("missing measurement comparison")
     if not isinstance(data, dict) or set(data) != {field}:
         raise ValueError("invalid local response")
     return data[field]

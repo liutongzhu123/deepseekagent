@@ -87,9 +87,9 @@ def test_f2_f4_only_submitted_evidence(data, reason, expected):
     def post(url, payload, headers, timeout):
         assert payload["response_format"]["type"] == "json_schema"
         assert "13800138000" not in str(payload) and "尾部" not in str(payload)
-        return response(data, reason)
+        return response({"evidence_check": "临时核对字段", **data}, reason)
     result = sa.audit_semantics("超出限值 13800138000 " + "样品"*15 + "尾部", config=cfg, post=post)
-    assert result["status"] == expected
+    assert result["status"] == expected and "临时核对字段" not in str(result)
 
 
 @pytest.mark.parametrize("original,invalid", [
@@ -115,5 +115,10 @@ def test_f6_empty_trial_finding_never_passes_stage_two():
     from app.docx_parser import ReportData
     cfg = sa.SemanticConfig(enabled=True, api_key="placeholder", base_url=URL, model=MODEL)
     report = ReportData(file_name="synthetic.docx", paragraphs=["超出限值"])
-    rows, _ = rules._stage2_findings(report, None, cfg, lambda *_: response({"findings":[]}))
+    rows, _ = rules._stage2_findings(report, None, cfg, lambda *_: response({"evidence_check":"无", "findings":[]}))
     assert [(r.status, r.severity) for r in rows if r.rule_id == "SEM"] == [("warn", "medium")]
+
+
+def test_f7_missing_comparison_is_not_a_result():
+    with pytest.raises(ValueError, match="measurement comparison"):
+        qwen_local.audit_content(response({"findings":[]})["choices"][0], "示例")
