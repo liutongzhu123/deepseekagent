@@ -766,6 +766,7 @@ function reportPills(summary) {
   ].filter(Boolean).join('');
 }
 function renderReportBatch(data) {
+  state.currentReportData = null;
   const items = data.items || [];
   const summary = data.summary || {};
   const rows = items.map((item) => {
