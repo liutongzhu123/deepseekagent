@@ -771,7 +771,7 @@ def _cell_number(text: str) -> tuple[Fraction, str, str, int] | None:
     )
 
 
-# 仅比较同一段中单一项目、单侧限值和明确的实测判定。不要把不同段落的结论拼接。
+# 每次只比较一个项目的单侧限值、实测值和判定。复杂版式 F1–F5 见 test_limit_scope.py。
 _PROSE_LIMIT = re.compile(
     rf"(?:[\u4e00-\u9fff]{{1,16}}。)?(?P<item>[\u4e00-\u9fff:：]{{1,36}}?)\s*"
     rf"(?P<op>{_BOUND_OP})\s*(?P<limit>{_NUM})\s*(?P<unit>{_UNIT_PART})\s*[,。；;]\s*"
@@ -803,34 +803,96 @@ def _prose_status(text: str) -> str:
     return "fail" if outside else "pass"
 
 
+_CONDITION = re.compile("常温|室温|高温|低温")
+_CASE_LIMIT = re.compile(rf"({_CONDITION.pattern})(?:限值)?\s*[:：]?\s*"
+                         rf"((?:{_BOUND_OP})\s*{_NUM}\s*{_UNIT_PART})")
+
+
+def _select_case(text, target):
+    """Only an exact, unique, explicit condition may select a bound."""
+    parts = re.split(r"[,;；]", text.translate(_REQ_TRANS))
+    choices = {}
+    for part in parts:
+        m = _CASE_LIMIT.fullmatch(part.strip())
+        if not m or m[1] in choices:
+            return ""
+        choices[m[1]] = m[2]
+    return choices.get(target, "")
+
+
+def _prose_cases(text):
+    if len(text) > 256:
+        return ["warn"]
+    if text.count("实测") > 1:
+        # No splitting on decimals, or sharing the last verdict with another item.
+        parts = re.split(r"(?<=合格|符合|通过|要求)[。；;]\s*", text.rstrip("。；;"))
+        if len(parts) == text.count("实测") and all(_PROSE_LIMIT.fullmatch(p) for p in parts):
+            return [_prose_status(p) for p in parts]
+        return ["warn"]
+    if len(_CONDITION.findall(text)) >= 2:
+        m = re.fullmatch(rf"(.+)[,;；]\s*({_CONDITION.pattern})(实测.+)", text)
+        bound = _select_case(m[1], m[2]) if m else ""
+        if not bound or not re.match(r"实测(?:值|结果)?(?:为|[:：])?\s*[-+\d]", m[3]):
+            return ["warn"]
+        text = f"{m[2]}{bound},{m[3]}"
+    return [_prose_status(text)]
+
+
+def _paragraph_checks(data):
+    for i, line in enumerate(data.paragraphs):
+        text = line.strip().translate(_REQ_TRANS)
+        if not re.search(r"\d", text):
+            continue
+        excluded = i > 0 and re.search(r"示例|举例|反例|不适用|作废|无需判定|仅供参考", data.paragraphs[i-1])
+        if "实测" in text and re.search(rf"{_BOUND_OP}|限值|上限|下限|不得|超过", text):
+            for status in (["warn"] if excluded else _prose_cases(text)):
+                yield status, i, i, line
+            continue
+        if "实测" in text or not _BOUND.search(_norm_cell(text)):
+            continue
+        lines = data.paragraphs[i:i+3]
+        if len(lines) < 3 or not lines[1].startswith("实测") or not re.match(r"^(?:该项|本项)?(?:判定|结论)", lines[2]):
+            continue
+        styles = data.paragraph_styles[i:i+3]
+        pos = [s.get("body_position") for s in styles]
+        verdict = re.fullmatch(r"(?:该项|本项)((?:判定|结论).+)", lines[2])
+        status = "warn"
+        if (not excluded and len(pos) == 3 and pos[0] is not None and pos == list(range(pos[0], pos[0]+3))
+                and verdict and sum(map(len, lines)) <= 256):
+            joined = ",".join([text.rstrip("。;；,"), lines[1].rstrip("。;；，,"), verdict[1]])
+            if "。" not in text.rstrip("。") and joined.count(",") == 2:
+                status = _prose_status(joined.translate(_REQ_TRANS))
+        yield status, i, i+2, " / ".join(lines)
+
+
 def r26_value_range(data: ReportData):
     table = _r26_table(data)
     results = {"fail": [], "warn": [], "pass": []}
-    for index, line in enumerate(data.paragraphs, 1):
-        if "实测" not in line or not re.search(r"\d", line):
-            continue
-        text = line.strip().translate(_REQ_TRANS)
-        if not re.search(rf"{_BOUND_OP}|限值|上限|下限|不得|超过", text):
-            continue
-        status = _prose_status(text) if len(text) <= 256 else "warn"
-        results[status].append((index, line))
+    for status, start, end, line in _paragraph_checks(data):
+        span = f"第{start+1}段" if start == end else f"第{start+1}–{end+1}段"
+        reason = "项目、工况、单位或结论需复核：" if status == "warn" else ""
+        results[status].append((start, span, f"{span}{reason}「{line[:260]}」"))
     bad, manual, ok = results["fail"], results["warn"], results["pass"]
     if not (bad or manual or ok):
         return table
     summary = f"正文超限判合格 {len(bad)} 处，待复核 {len(manual)} 处，一致 {len(ok)} 处"
-    details = "；".join(f"第{i}段「{line[:256]}」" for group in (bad, manual, ok) for i, line in group[:2])
-    if table.status == "fail" or (not bad and not manual and table.status == "skip" and table.evidence):
+    excerpts = (list(dict.fromkeys(entry for _, _, entry in group))[:2] for group in (bad, manual, ok))
+    details = "；".join(dict.fromkeys(entry for group in excerpts for entry in group))
+    if (table.status == "fail" or (not bad and table.status == "warn")
+            or (not bad and not manual and table.status == "skip" and table.evidence)):
         table.message += "；" + summary
         table.evidence += "；" + details
         return table
     status = "fail" if bad else "warn" if manual else "pass"
-    index, line = (bad or manual or ok)[0]
-    page = next((p.get("index", 0) for p in data.pages if line in p.get("lines", [])), 0)
+    index, span, _ = (bad or manual or ok)[0]
+    line = data.paragraphs[index]
+    pages = [p.get("index", 0) for p in data.pages if line in p.get("lines", [])]
+    page = pages[0] if len(pages) == 1 else 0
     if table.evidence:
         details += "；检验结果表 " + table.evidence
     finding = _finding("R26", table.title, status, "info" if status == "pass" else "medium", summary,
                        details, "按原文核对项目、限值、实测值、单位和判定" if status != "pass" else "",
-                       section="报告正文", cell=f"第{index}段")
+                       section="报告正文", cell=span)
     finding.location["page"] = page
     return finding
 
@@ -870,6 +932,7 @@ def _r26_table(data: ReportData):
     }
     problems: list[str] = []
     uncovered: list[str] = []
+    case_notes, pending = [], []
     range_checked = unit_checked = converted = 0
     groups: dict[tuple[str, str], list[tuple[str, int]]] = {}
     for row_index, row in enumerate(rows[1:], start=2):
@@ -882,6 +945,28 @@ def _r26_table(data: ReportData):
 
         label = next((cell(key) for key in ("item", "sample") if cell(key)), f"第{row_index}行")
         limit_text, judgment = cell("limit"), cell("judgment")
+        multi_case = len(_CONDITION.findall(limit_text)) >= 2
+        if multi_case:
+            name = cell("item")
+            conditions = [row[j].strip() for j, h in enumerate(header) if j < len(row)
+                          and re.search(r"工况|条件|温度", h) and j != columns["item"]]
+            tags = _CONDITION.findall(name)
+            valid = (not _AMBIGUOUS.search(name) and len(tags) <= 1 and (not tags or name.startswith(tags[0]))
+                     and all(_CONDITION.fullmatch(c) for c in conditions))
+            choices = set(tags + conditions)
+            target = next(iter(choices)) if valid and len(choices) == 1 else ""
+            bound = _select_case(limit_text, target) if len(limit_text) <= 256 else ""
+            labels = "、".join(conditions)[:32]
+            note = (f"第{row_index}行 {name[:36]} {labels}「{limit_text[:256]}」"
+                    f"实测「{cell('result')[:64]}」判定「{judgment[:16]}」")
+            if (not bound or not re.fullmatch(r"不?(?:符合(?:要求)?|合格|通过)", judgment)
+                    or re.search(r"\d\s+\d", cell("result")) or not _cell_number(cell("result"))):
+                uncovered.append("工况、实测或判定不明确")
+                pending.append(note + "，工况、实测或判定不明确")
+                continue
+            selected_note = note + f"，取{target}「{bound}」"
+            case_notes.append(selected_note)
+            limit_text = bound
         requirement = _parse_requirement(limit_text) if limit_text else None
         measurements = []
         for key in ("result", "mean"):
@@ -971,6 +1056,8 @@ def _r26_table(data: ReportData):
                     continue
                 row_compared = True
                 if _NEG_JUDGMENT.search(judgment):
+                    if multi_case and not _outside(number, requirement) and case_notes[-1:] == [selected_note]:
+                        pending.append(case_notes.pop() + "，数值符合所选工况但判定为否")
                     continue
                 if _outside(number, requirement):
                     problems.append(f"{label} {header[columns[key]]}「{raw}」超出判定要求「{limit_text}」")
@@ -988,8 +1075,15 @@ def _r26_table(data: ReportData):
     coverage_text = "；".join(f"{reason}×{count}" for reason, count in coverage.items()) if coverage else "无"
     evidence = (
         f"数值范围={range_checked}行; 单位比对={unit_checked}行; 换算={converted}次; "
-        f"小数位组={decimal_groups}; 未覆盖：{coverage_text}; 问题={len(problems)}"
+        f"小数位组={decimal_groups}; 数值检查未覆盖：{coverage_text}; 明确错误={len(problems)}"
     )
+    if case_notes or pending:
+        if pending:
+            evidence += f"；分工况待复核={len(pending)}行"
+        evidence += "；" + "；".join(pending[:3] + case_notes[:3])
+    if not problems and (pending or (case_notes and uncovered)):
+        return _finding("R26", title, "warn", "medium", "分工况限值需人工复核", evidence,
+                        "核对工况、限值、实测单位和判定", section="检验结果表", cell="分工况限值")
     if problems:
         return _finding(
             "R26", title, "fail", "medium", f"数值/单位/小数位问题 {len(problems)} 处：" + "；".join(problems[:6]),

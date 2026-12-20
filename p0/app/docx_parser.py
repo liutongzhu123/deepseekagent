@@ -377,6 +377,12 @@ def _style_summary(root: ET.Element) -> tuple[list[float], list[str]]:
 def _paragraph_styles(root: ET.Element) -> list[dict]:
     """Dominant explicit font/size per paragraph; used by R17."""
     styles: list[dict] = []
+    body = root.find(_q("body"))
+    # Only adjacent, uninterrupted top-level paragraphs may share an R26 verdict.
+    positions = {p: i for i, p in enumerate(body if body is not None else [])
+                 if p.tag == _q("p") and not any(n.tag in {
+                     _q("br"), _q("lastRenderedPageBreak"), _q("pageBreakBefore"), _q("sectPr"),
+                     _q("drawing"), _q("pict"), _q("numPr"), _q("pStyle"), _q("outlineLvl")} for n in p.iter())}
     for index, paragraph in enumerate(root.iter(_q("p")), start=1):
         text = _text(paragraph)
         if not text:
@@ -408,6 +414,7 @@ def _paragraph_styles(root: ET.Element) -> list[dict]:
         styles.append(
             {
                 "paragraph": index,
+                "body_position": positions.get(paragraph),
                 "text": text[:80],
                 "font": max(fonts, key=fonts.get) if fonts else "",
                 "size": max(sizes, key=sizes.get) if sizes else None,
