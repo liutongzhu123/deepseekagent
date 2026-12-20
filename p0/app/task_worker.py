@@ -175,10 +175,69 @@ def _handle_report_batch(
     }
 
 
+# F1–F5 see tests/test_report_jobs.py. Never rely on grants copied at enqueue time.
+def report_allowed(task, user):
+    if not task["kind"].startswith("report_"):
+        return True
+    return (bool(user and user.get("active", True)) and user["username"] == task["created_by"]
+            and auth.can_access_project(user, task["project"], task["created_by"])
+            and auth.has_permission(user, "report:audit")
+            and (task["kind"] != "report_audit" or auth.has_permission(user, "report:read")))
+
+
+def _handle_report_audit(task, report):
+    import hashlib
+    from urllib.error import URLError
+    from . import main, semantic_audit, model_endpoint, report_store
+
+    payload = task["payload"]
+    owner = task["created_by"]
+    rid = payload["report_id"]
+
+    def check(stage, percent):
+        report(stage, percent)
+        if not report_allowed(task, auth.find_user(owner)):
+            raise PermissionError("审核授权已失效")
+        current = tasks.get(task["id"])
+        if current["status"] != "running" or current["worker_id"] != task["worker_id"]:
+            raise TaskCancelled("任务已由其他执行器接管")
+
+    def post(url, body, headers, timeout):
+        check("semantic", 50)
+        try:
+            return semantic_audit._post_json(url, body, headers, timeout)
+        except (TimeoutError, URLError) as exc:
+            if not isinstance(getattr(exc, "reason", exc), TimeoutError) or not model_endpoint.is_local_endpoint(url):
+                raise
+            check("semantic_retry", 70)
+            return semantic_audit._post_json(url, body, headers, max(timeout, 75))
+
+    check("load", 5)
+    with db.engine().connect() as conn:
+        meta, data = objects.read_file(conn, payload["file_id"])
+    name = payload["file_name"]
+    if (meta["owner_type"] != "task" or meta["owner_id"] != task["id"]
+            or hashlib.sha256(name.encode() + b"\0" + data).hexdigest() != payload["digest"]):
+        raise ValueError("任务附件不匹配")
+    check("audit", 20)
+    try:
+        stored = report_store.load(rid)
+    except KeyError:
+        main._audit_report_bytes(data, name, user={"username": owner}, project=task["project"],
+                                 claim=task, semantic_post=post, before_save=lambda: check("save", 95))
+    else:
+        if (stored["created_by"], stored["project"], stored["file_sha256"]) != (
+                owner, task["project"], hashlib.sha256(data).hexdigest()):
+            raise ValueError("已存报告不匹配")
+    _audit_task(task, "report_audited", report_id=rid, project=task["project"])
+    return {"report_id": rid}
+
+
 DEFAULT_HANDLERS: dict[str, Handler] = {
     "standard_parse": _handle_standard_parse,
     "standard_publish": _handle_standard_publish,
     "report_batch": _handle_report_batch,
+    "report_audit": _handle_report_audit,
 }
 
 
@@ -258,6 +317,7 @@ class TaskWorker:
         task_id = task["id"]
         with self._lock:
             self._active += 1
+        claim = task if task.get("kind") == "report_audit" else None
         try:
             handler = self.handlers.get(task.get("kind", ""))
             if handler is None:
@@ -268,21 +328,21 @@ class TaskWorker:
                     raise WorkerStopping("worker stopping")
                 if tasks.cancel_requested(task_id):
                     raise TaskCancelled("cancelled")
-                tasks.heartbeat(task_id, stage, progress)
+                tasks.heartbeat(task_id, stage, progress, claim=claim)
 
             report(task.get("stage") or "running", int(task.get("progress", 0)))
             result = handler(task, report)
             # A cancellation request is checked before every stage; once the
             # handler returns its side effects exist, so record success rather
             # than a misleading cancelled status.
-            tasks.finish(task_id, "succeeded", result=result or {})
+            tasks.finish(task_id, "succeeded", claim=claim, result=result or {})
         except WorkerStopping:
-            tasks.requeue(task_id, "worker stopping")
+            tasks.requeue(task_id, "worker stopping", claim=claim)
         except TaskCancelled:
-            tasks.finish(task_id, "cancelled", error="任务已取消")
+            tasks.finish(task_id, "cancelled", claim=claim, error="任务已取消")
         except Exception as exc:  # noqa: BLE001 - report any handler failure
-            message = f"{type(exc).__name__}: {exc}"
-            tasks.finish(task_id, "failed", error=message)
+            message = "报告审核失败，请核对文件及授权" if claim else f"{type(exc).__name__}: {exc}"
+            tasks.finish(task_id, "failed", claim=claim, error=message)
             _audit_failure(task, message)
             if os.getenv("P0_TASKS_LOG_TRACEBACK", "0").lower() in {"1", "true", "yes"}:
                 traceback.print_exc()

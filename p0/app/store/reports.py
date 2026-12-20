@@ -73,17 +73,25 @@ def _mirror_record(record: dict, result: dict, source: bytes | None) -> None:
         _mirror_write(record["id"], "source.docx", source)
 
 
-def create(record: dict, result: dict, source: bytes | None = None) -> dict:
+def create(record: dict, result: dict, source: bytes | None = None, *, claim=None) -> dict:
     """Store one review plus its original document; return the full record."""
     _check_id(record["id"])
     db.ensure_schema()
     stored = {**record, "result": result}
     source_file_id: str | None = None
     with db.engine().begin() as conn:
+        if claim:
+            locked = conn.execute(db.tasks.update().where(
+                db.tasks.c.id == claim["id"], db.tasks.c.status == "running",
+                db.tasks.c.worker_id == claim["worker_id"], db.tasks.c.cancel_requested.is_(False)
+            ).values(stage="save"))
+            if not locked.rowcount:
+                from ..task_worker import TaskCancelled
+                raise TaskCancelled("任务已变更")
         if source is not None:
             file_record = objects.upsert_file(
                 conn,
-                owner_type="report",
+                owner_type="report", create_only=True,
                 owner_id=record["id"],
                 name="source.docx",
                 data=source,

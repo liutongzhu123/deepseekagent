@@ -19,7 +19,7 @@ from sqlalchemy import delete, func, select, update
 
 from . import config, db
 
-KINDS = {"standard_parse", "standard_publish", "report_batch"}
+KINDS = {"standard_parse", "standard_publish", "report_batch", "report_audit"}
 STATUSES = {"queued", "running", "succeeded", "failed", "cancelled"}
 _ID_RE = re.compile(r"^task_[0-9]{14}_[0-9a-f]{8}$")
 
@@ -62,6 +62,7 @@ def create(
     created_by: str = "",
     project: str = "",
     max_attempts: int = 2,
+    upload: bytes | None = None,
 ) -> dict:
     if kind not in KINDS:
         raise ValueError(f"unsupported task kind: {kind}")
@@ -92,6 +93,23 @@ def create(
     with db.engine().begin() as conn:
         from sqlalchemy import insert
 
+        if upload is not None:
+            from . import objects
+            operation = payload["operation"]
+            if conn.dialect.name == "postgresql":
+                conn.execute(select(func.pg_advisory_xact_lock(int(operation[:15], 16))))
+            else:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+            old = conn.execute(select(db.tasks).where(
+                db.tasks.c.kind == kind, db.tasks.c.created_by == created_by,
+                db.tasks.c.payload["operation"].as_string() == operation)).mappings().first()
+            if old:
+                if old["project"] != project or old["payload"]["digest"] != payload["digest"]:
+                    raise ValueError("操作号与原始报告不匹配")
+                return public(dict(old))
+            meta = objects.upsert_file(conn, owner_type="task", owner_id=task_id,
+                                       name="source.docx", data=upload, create_only=True)
+            row["payload"] = {**payload, "file_id": meta["id"]}
         conn.execute(insert(db.tasks).values(**row))
     return public(row)
 
@@ -178,6 +196,8 @@ def claim_next(worker_id: str) -> dict | None:
         ).mappings().first()
         if row is None:
             return None
+        if row["kind"] == "report_audit":
+            worker_id = secrets.token_hex(16)
         conn.execute(
             update(db.tasks)
             .where(db.tasks.c.id == row["id"])
@@ -210,7 +230,7 @@ def claim_next(worker_id: str) -> dict | None:
     return claimed
 
 
-def heartbeat(task_id: str, stage: str, progress: int) -> None:
+def heartbeat(task_id: str, stage: str, progress: int, *, claim=None) -> None:
     _check_id(task_id)
     now = _now()
     with db.engine().begin() as conn:
@@ -219,6 +239,7 @@ def heartbeat(task_id: str, stage: str, progress: int) -> None:
             .where(
                 db.tasks.c.id == task_id,
                 db.tasks.c.status == "running",
+                db.tasks.c.worker_id == claim["worker_id"] if claim else True,
             )
             .values(
                 stage=stage[:64],
@@ -238,15 +259,17 @@ def cancel_requested(task_id: str) -> bool:
     return bool(value)
 
 
-def finish(task_id: str, status: str, *, result: dict | None = None, error: str = "") -> dict:
+def finish(task_id: str, status: str, *, claim=None, result: dict | None = None, error: str = "") -> dict:
     if status not in STATUSES - {"queued", "running"}:
         raise ValueError(f"unsupported final status: {status}")
     _check_id(task_id)
     now = _now()
     with db.engine().begin() as conn:
+        stmt = update(db.tasks).where(db.tasks.c.id == task_id)
+        if claim:
+            stmt = stmt.where(db.tasks.c.status == "running", db.tasks.c.worker_id == claim["worker_id"])
         conn.execute(
-            update(db.tasks)
-            .where(db.tasks.c.id == task_id)
+            stmt
             .values(
                 status=status,
                 stage=status,
@@ -271,7 +294,8 @@ def cancel(task_id: str) -> dict:
         if task["status"] == "queued":
             conn.execute(
                 update(db.tasks)
-                .where(db.tasks.c.id == task_id)
+                .where(db.tasks.c.id == task_id, db.tasks.c.status == task["status"],
+                       db.tasks.c.updated_at == task["updated_at"])
                 .values(
                     status="cancelled",
                     cancel_requested=True,
@@ -284,7 +308,8 @@ def cancel(task_id: str) -> dict:
         else:
             conn.execute(
                 update(db.tasks)
-                .where(db.tasks.c.id == task_id)
+                .where(db.tasks.c.id == task_id, db.tasks.c.status == task["status"],
+                       db.tasks.c.worker_id == task["worker_id"])
                 .values(cancel_requested=True, updated_at=now)
             )
     return public(get(task_id))
@@ -297,9 +322,9 @@ def retry(task_id: str) -> dict:
         raise ValueError("只有失败或已取消的任务可以重试")
     now = _now()
     with db.engine().begin() as conn:
-        conn.execute(
+        changed = conn.execute(
             update(db.tasks)
-            .where(db.tasks.c.id == task_id)
+            .where(db.tasks.c.id == task_id, db.tasks.c.status == task["status"], db.tasks.c.updated_at == task["updated_at"])
             .values(
                 status="queued",
                 stage="queued",
@@ -315,10 +340,12 @@ def retry(task_id: str) -> dict:
                 updated_at=now,
             )
         )
+        if not changed.rowcount:
+            raise ValueError("任务状态已变化")
     return public(get(task_id))
 
 
-def requeue(task_id: str, reason: str = "") -> None:
+def requeue(task_id: str, reason: str = "", *, claim=None) -> None:
     """Return a running task to the queue without counting it as a failure.
 
     Used on graceful worker shutdown so a restart can pick the job up
@@ -329,7 +356,8 @@ def requeue(task_id: str, reason: str = "") -> None:
     with db.engine().begin() as conn:
         conn.execute(
             update(db.tasks)
-            .where(db.tasks.c.id == task_id, db.tasks.c.status == "running")
+            .where(db.tasks.c.id == task_id, db.tasks.c.status == "running",
+                   db.tasks.c.worker_id == claim["worker_id"] if claim else True)
             .values(
                 status="queued",
                 stage="requeued",
