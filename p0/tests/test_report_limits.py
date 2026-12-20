@@ -49,7 +49,7 @@ def test_f1_prose(text, status):
     (">0.1cm", "1 mm", "fail"), ("≤1mm", "1.0000000001mm", "fail"),
     ("不得高于10mm", "10mm", "pass"), ("不应高于10mm", "11mm", "fail"),
     ("禁止小于10mm", "12mm", "skip"), ("≤4mm或≤2mm", "3mm", "skip"),
-    ("室温≤5mm，高温≤2mm", "4mm", "skip"), ("室温≥2mm，高温≤5mm", "6mm", "skip"),
+    ("室温≤5mm，高温≤2mm", "4mm", "warn"), ("室温≥2mm，高温≤5mm", "6mm", "warn"),
     ("应不小于1mm且不大于3mm", "4mm", "fail"), ("≥1mm并≤3mm", "4mm", "fail"),
     ("≥1mm且应≤3mm", "4mm", "fail"), ("厚度≥1mm且≤3mm", "4mm", "fail"),
     ("应不小于1mm且不大于3mm", "2mm", "pass"), ("厚度≥1mm且≤3mm", "1mm", "pass"),

@@ -23,7 +23,8 @@ def sample(text):
     stream = io.BytesIO()
     doc = Document()
     doc.add_paragraph("合成试验记录")
-    doc.add_paragraph(text)
+    for line in text.splitlines():
+        doc.add_paragraph(line)
     doc.save(stream)
     return stream.getvalue()
 
@@ -46,9 +47,13 @@ def journey(browser, origin, passwords):
     page = login(browser, origin, passwords, "admin", "registrations")
     page.locator('.nav-item[data-tab="report"]').click()
     page.locator("#reportProject").fill(PROJECT)
-    for state, text in (("fail", excess), ("pass", "厚度≤1cm，实测10mm，判定合格。"),
-                        ("warn", "压力≤10 MPa，实测95 bar，判定符合。")):
-        upload = dict(file, name=f"synthetic-{state}.docx", buffer=sample(text))
+    # F6 Cross-paragraph evidence and explicitly selected conditions must survive upload.
+    cases = [("fail", excess), ("pass", "厚度≤1cm，实测10mm，判定合格。"),
+             ("warn", "压力≤10 MPa，实测95 bar，判定符合。"),
+             ("fail", "位移要求≤2mm。\n实测3mm。\n该项判定合格。"),
+             ("pass", "常温限值≤2mm，高温限值≤5mm，高温实测3mm，判定合格。")]
+    for i, (state, text) in enumerate(cases):
+        upload = dict(file, name=f"synthetic-{i}-{state}.docx", buffer=sample(text))
         page.locator("#reportFile").set_input_files(upload)
         with page.expect_response(endpoint + "audit") as audit:
             page.locator("#auditBtn").click()
@@ -56,9 +61,10 @@ def journey(browser, origin, passwords):
         rid = audit.value.json()["report_id"]
         expect(page.locator(f'[data-report-export="{rid}"]')).to_be_visible()
         card = page.locator(f'.finding.{state}').filter(has=page.locator('[data-review-rule="R26"]'))
-        expect(card).to_contain_text(text)
-        expect(card).to_contain_text("第2段")
-        if state == "fail":
+        for line in text.splitlines():
+            expect(card).to_contain_text(line)
+        expect(card).to_contain_text("第2–4段" if "\n" in text else "第2段")
+        if text == excess:
             selected = rid
             with page.expect_response(endpoint + rid + "/reviews") as review:
                 card.locator('[data-review-status="accepted"]').click()
@@ -89,7 +95,7 @@ def run():
             browser = pw.chromium.launch(channel="chrome", args=["--no-proxy-server", "--disable-background-networking"])
             journey(browser, origin, passwords)
             browser.close()
-    print("REPORT_LIMITS_OK denied=1 uploads=3 review_reload=1 excel=1")
+    print("REPORT_LIMITS_OK denied=1 uploads=5 review_reload=1 excel=1")
 
 
 if __name__ == "__main__":
