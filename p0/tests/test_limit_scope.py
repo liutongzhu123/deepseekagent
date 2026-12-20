@@ -119,3 +119,12 @@ def test_f3_conflicts(item, condition, verdict, expected):
 ])
 def test_f2_previous_example_excludes_single_paragraph(tmp_path, text):
     assert r26_value_range(docx(tmp_path, ["反面示例", text])).status == "warn"
+
+
+def test_f4_counts_and_unique_evidence(tmp_path):
+    rows = [["位移", "", "3mm", CASES, "合格"], ["位移", "高温", "3mm", CASES, "不合格"]]
+    f = r26_value_range(docx(tmp_path, [], rows))
+    assert "未覆盖：无" not in f.evidence and "分工况待复核=2行" in f.evidence
+    assert f.evidence.count("第3行") == 1
+    text = "位移≤2mm，实测3mm，判定合格。拉力≥2N，实测3N，判定合格。"
+    assert r26_value_range(docx(tmp_path, [text])).evidence.count(text) == 1

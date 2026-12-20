@@ -876,7 +876,7 @@ def r26_value_range(data: ReportData):
     if not (bad or manual or ok):
         return table
     summary = f"正文超限判合格 {len(bad)} 处，待复核 {len(manual)} 处，一致 {len(ok)} 处"
-    details = "；".join(entry for group in (bad, manual, ok) for _, _, entry in group[:2])
+    details = "；".join(dict.fromkeys(entry for group in (bad, manual, ok) for _, _, entry in group[:2]))
     if (table.status == "fail" or (not bad and table.status == "warn")
             or (not bad and not manual and table.status == "skip" and table.evidence)):
         table.message += "；" + summary
@@ -960,9 +960,11 @@ def _r26_table(data: ReportData):
                     f"实测「{cell('result')[:64]}」判定「{judgment[:16]}」")
             if (not bound or not re.fullmatch(r"不?(?:符合(?:要求)?|合格|通过)", judgment)
                     or re.search(r"\d\s+\d", cell("result")) or not _cell_number(cell("result"))):
+                uncovered.append("工况、实测或判定不明确")
                 pending.append(note + "，工况、实测或判定不明确")
                 continue
-            case_notes.append(note + f"，取{target}「{bound}」")
+            selected_note = note + f"，取{target}「{bound}」"
+            case_notes.append(selected_note)
             limit_text = bound
         requirement = _parse_requirement(limit_text) if limit_text else None
         measurements = []
@@ -1053,8 +1055,8 @@ def _r26_table(data: ReportData):
                     continue
                 row_compared = True
                 if _NEG_JUDGMENT.search(judgment):
-                    if multi_case and not _outside(number, requirement):
-                        pending.append(note + "，数值符合所选工况但判定为否")
+                    if multi_case and not _outside(number, requirement) and case_notes[-1:] == [selected_note]:
+                        pending.append(case_notes.pop() + "，数值符合所选工况但判定为否")
                     continue
                 if _outside(number, requirement):
                     problems.append(f"{label} {header[columns[key]]}「{raw}」超出判定要求「{limit_text}」")
@@ -1075,6 +1077,8 @@ def _r26_table(data: ReportData):
         f"小数位组={decimal_groups}; 未覆盖：{coverage_text}; 问题={len(problems)}"
     )
     if case_notes or pending:
+        if pending:
+            evidence += f"；分工况待复核={len(pending)}行"
         evidence += "；" + "；".join(pending[:3] + case_notes[:3])
     if not problems and (pending or (case_notes and uncovered)):
         return _finding("R26", title, "warn", "medium", "分工况限值需人工复核", evidence,
