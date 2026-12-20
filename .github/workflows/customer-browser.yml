@@ -36,3 +36,5 @@ jobs:
           set -euo pipefail
           python tests/browser/report_limits.py | tee "$RUNNER_TEMP/report.log"
           grep -Fxq 'REPORT_LIMITS_OK denied=1 uploads=5 review_reload=1 excel=1' "$RUNNER_TEMP/report.log"
+          python tests/browser/report_limits.py --jobs | tee "$RUNNER_TEMP/jobs.log"
+          grep -Fxq 'REPORT_JOBS_OK uploads=2 replay=1 reload=1 resume=1 cancel_retry=1 isolation=2' "$RUNNER_TEMP/jobs.log"

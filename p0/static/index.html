@@ -128,6 +128,14 @@
                 <button class="btn btn-primary" id="auditBtn"><svg class="icon" aria-hidden="true"><use href="#i-activity"/></svg>开始审核</button>
                 <span class="muted" id="reportStatus"></span>
               </div>
+              <div id="reportJob" class="task-box hidden" aria-live="polite">
+                <div class="task-box-head"><b id="reportJobName"></b><span id="reportJobPercent"></span></div>
+                <progress id="reportJobProgress" max="100" value="0" aria-label="报告审核进度"></progress>
+                <div class="task-box-foot">
+                  <span id="reportJobStage"></span>
+                  <button id="reportJobAction" class="btn btn-secondary btn-sm" type="button" disabled>更新中</button>
+                </div>
+              </div>
             </section>
             <section class="card card-pad" id="reportResultCard">
               <div class="empty" id="reportEmpty">

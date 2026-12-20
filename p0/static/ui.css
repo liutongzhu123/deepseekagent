@@ -1158,6 +1158,9 @@ dialog.modal.config-modal[open] { display: flex; flex-direction: column; overflo
 
 /* P1-2 background task progress */
 .task-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
+#reportJobName { overflow-wrap: anywhere; }
+#reportJobProgress { display: block; width: 100%; height: 8px; margin: 8px 0; accent-color: #1769aa; }
+#reportJobAction { flex: none; }
 .task-box.compact { margin: 0 0 14px; }
 .task-box-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
 .task-box .progress { margin: 7px 0; height: 6px; }

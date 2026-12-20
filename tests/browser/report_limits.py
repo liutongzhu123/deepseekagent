@@ -86,16 +86,94 @@ def journey(browser, origin, passwords):
     page.close()
 
 
+# F1 Retry the same upload after dropping the accepted response.
+# F2 Restore the queued job after reload. Discard a mismatched owner.
+# F3 Resume after failed poll, cancel and retry before starting a real worker.
+# F4 A late completion leaves the history selection intact until explicit navigation.
+def jobs_journey(browser, origin, passwords):
+    from app import auth, task_worker
+    from app.store import tasks
+
+    auth.set_review_permissions("test-admin", ["report:read", "report:audit"],
+                                granted_by="fixture", reason="Synthetic job check")
+    page = login(browser, origin, passwords, "admin", "registrations")
+    page.locator('.nav-item[data-tab="report"]').click()
+    page.locator("#reportProject").fill(PROJECT)
+    audit = origin + "/api/v1/reports/audit"
+    file = {"name": "first.docx", "mimeType": "application/octet-stream",
+            "buffer": sample("位移要求≤2mm，实测3mm，判定合格。")}
+    button = page.locator("#reportJobAction")
+    submit = page.locator("#auditBtn")
+    page.locator("#reportFile").set_input_files(file)
+    def drop(route):
+        assert route.fetch().status == 202
+        route.abort()
+    page.route(audit, drop, times=1)
+    submit.click()
+    expect(page.locator("#reportStatus")).to_contain_text("未确认提交结果")
+    with page.expect_response(audit) as accepted:
+        submit.click()
+    assert accepted.value.status == 202 and len(tasks.list_recent()) == 1
+    tid = accepted.value.json()["task_id"]
+    path = origin + "/api/v1/tasks/" + tid
+    expect(button).to_have_text("取消任务")
+    expect(submit).to_be_disabled()
+    page.reload()
+    expect(page.locator("#reportJobName")).to_have_text("first.docx")
+    page.route(path, lambda route: route.abort(), times=1)
+    expect(button).to_have_text("恢复进度")
+    expect(submit).to_be_disabled()
+    button.click()
+    expect(button).to_have_text("取消任务")
+    button.click()
+    expect(button).to_have_text("重试审核")
+    assert tasks.get(tid)["status"] == "cancelled"
+    button.click()
+    expect(button).to_have_text("取消任务")
+    worker = task_worker.TaskWorker()
+    worker._run(tasks.claim_next("fixture"))
+    rid = tasks.get(tid)["result"]["report_id"]
+    expect(page.locator(f'[data-report-export="{rid}"]')).to_be_visible()
+    expect(page.locator("#reportJobPercent")).to_have_text("100%")
+    page.locator("#reportProject").fill(PROJECT)
+    page.locator("#reportFile").set_input_files(dict(file, name="second.docx"))
+    with page.expect_response(audit) as second:
+        submit.click()
+    tid2 = second.value.json()["task_id"]
+    assert tid != tid2
+    expect(button).to_have_text("取消任务")
+    with page.expect_response(origin + "/api/v1/reports/" + rid):
+        page.locator(f'#reportHistory [data-report-id="{rid}"]').click()
+    rid2 = tasks.get(tid2)["payload"]["report_id"]
+    opened = []
+    page.on("request", lambda r: opened.append(r.url) if r.url == origin + "/api/v1/reports/" + rid2 else None)
+    worker._run(tasks.claim_next("fixture"))
+    expect(button).to_have_text("查看结果")
+    expect(page.locator(f'[data-report-export="{rid}"]')).to_be_visible()
+    assert not opened
+    button.click()
+    expect(page.locator(f'[data-report-export="{rid2}"]')).to_be_visible()
+    page.route(path, lambda route: route.fulfill(json=dict(tasks.public(tasks.get(tid)), created_by="other")))
+    page.evaluate("id => sessionStorage.setItem('report-job:test-admin', id)", tid)
+    page.reload()
+    expect(page.locator("#reportStatus")).to_contain_text("任务不可用")
+    expect(page.locator("#reportJob")).to_be_hidden()
+    assert not page.page_errors()
+    page.close()
+
+
 def run():
     if not __debug__:
         raise RuntimeError("assertions required")
     logging.disable(logging.CRITICAL)
-    with tempfile.TemporaryDirectory() as tmp, workspace(Path(tmp)) as (origin, passwords):
+    jobs = "--jobs" in sys.argv
+    with tempfile.TemporaryDirectory() as tmp, workspace(Path(tmp), jobs=jobs) as (origin, passwords):
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="chrome", args=["--no-proxy-server", "--disable-background-networking"])
-            journey(browser, origin, passwords)
+            (jobs_journey if jobs else journey)(browser, origin, passwords)
             browser.close()
-    print("REPORT_LIMITS_OK denied=1 uploads=5 review_reload=1 excel=1")
+    print("REPORT_JOBS_OK uploads=2 replay=1 reload=1 resume=1 cancel_retry=1 isolation=2" if jobs else
+          "REPORT_LIMITS_OK denied=1 uploads=5 review_reload=1 excel=1")
 
 
 if __name__ == "__main__":

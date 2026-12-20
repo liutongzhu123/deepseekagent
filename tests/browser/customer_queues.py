@@ -29,7 +29,7 @@ REPLY = "合成样件已收到，仅供演示"
 
 
 @contextmanager
-def workspace(tmp):
+def workspace(tmp, *, jobs=False):
     for key in list(os.environ):
         if key.startswith(("P0_", "WEKNORA_", "DEEPSEEK_", "OPENAI_")):
             del os.environ[key]
@@ -41,6 +41,9 @@ def workspace(tmp):
         os.environ[f"P0_{flag}_ENABLED"] = "1"
     for name in ("REGISTRATION", "ORDER", "SERVICE_DESK", "QUOTE_FLOW"):
         os.environ[f"P0_CUSTOMER_{name}_PATH"] = str(tmp / (name + ".json"))
+    if jobs:
+        os.environ.update(P0_STORE="postgres", P0_DATABASE_URL=f"sqlite:///{tmp}/jobs.db",
+                          P0_TASKS_ENABLED="1", P0_STORE_MIRROR="0", P0_OBJECT_STORE="local")
     sys.path.insert(0, str(ROOT))
     from app import auth, main
     for store in (auth.USERS_PATH, main.standard_store.DATA_DIR, main.QUOTE_DIR, main.report_store.REPORT_DIR):
