@@ -1549,7 +1549,8 @@ def _load_report_inputs():
 
 
 def _audit_report_bytes(
-    data: bytes, filename: str, *, user: dict, project: str, batch_id: str = "", inputs=None
+    data: bytes, filename: str, *, user: dict, project: str, batch_id: str = "", inputs=None,
+    report_id="", semantic_post=None, before_save=None
 ) -> dict:
     config = admin_config.load()
     rules_revision = int(config.get("revision", 0) or 0)
@@ -1562,11 +1563,13 @@ def _audit_report_bytes(
         parsed.file_name = filename
         if inputs is None:
             inputs = _load_report_inputs()
-        result = audit_report(parsed, config.get("report") or {}, inputs=inputs, stage2=True)
+        result = audit_report(parsed, config.get("report") or {}, inputs=inputs, stage2=True, semantic_post=semantic_post)
     finally:
         if tmp_path:
             Path(tmp_path).unlink(missing_ok=True)
-    report_id = _new_report_id("rp_")
+    if before_save:
+        before_save()
+    report_id = report_id or _new_report_id("rp_")
     created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     record = {
         "id": report_id,
@@ -1601,11 +1604,29 @@ def _report_project(user: dict, project: str) -> str:
 
 @app.post("/api/v1/reports/audit")
 async def audit_report_file(
-    request: Request, file: UploadFile = File(...), project: str = Form("")
+    request: Request, file: UploadFile = File(...), project: str = Form(""), background: bool = Form(False)
 ) -> dict:
     user = _require_permission(request, "report:audit")
     project = _report_project(user, project)
     data = await _read_report_upload(file)
+    if background and _task_switch("P0_TASKS_REPORT_AUDIT_ASYNC"):
+        _require_permission(request, "report:read")
+        if not auth.can_access_project(user, project, user["username"]):
+            raise HTTPException(403, "无项目权限")
+        key = request.headers.get("Idempotency-Key", "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,96}", key):
+            raise HTTPException(400, "需要有效的操作号")
+        name = file.filename or "report.docx"
+        payload = {"file_name": name, "report_id": _new_report_id("rp_"),
+                   "operation": hashlib.sha256(key.encode()).hexdigest(),
+                   "digest": hashlib.sha256(name.encode() + b"\0" + data).hexdigest()}
+        try:
+            task = tasks.create("report_audit", payload, created_by=user["username"], project=project,
+                                uploads=[(name, data)])
+        except ValueError as exc:
+            raise HTTPException(409, "操作号冲突") from exc
+        _audit_event(request, user, "report_audit_queued", task_id=task["id"], project=project)
+        return _task_response(task)
     try:
         result = _audit_report_bytes(
             data, file.filename or "report.docx", user=user, project=project
@@ -1759,29 +1780,14 @@ def _enqueue_report_batch(
     project: str,
     batch_id: str,
 ) -> JSONResponse:
-    from .store import objects
-
     payload = {"batch_id": batch_id, "project": project, "created_by": user["username"], "files": []}
     task = tasks.create(
         "report_batch",
-        payload,
+        payload, uploads=entries,
         created_by=user["username"],
         project=project,
         max_attempts=int(os.getenv("P0_TASKS_MAX_ATTEMPTS", "2")),
     )
-    metas = []
-    with store.db.engine().begin() as conn:
-        for index, (name, data) in enumerate(entries):
-            record = objects.upsert_file(
-                conn,
-                owner_type="task",
-                owner_id=task["id"],
-                name=f"{index:03d}-{name}",
-                data=data,
-                content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            )
-            metas.append({"file_id": record["id"], "file_name": name})
-    task = tasks.set_payload(task["id"], {**payload, "files": metas})
     _audit_event(
         request, user, "report_batch_queued", task_id=task["id"],
         batch_id=batch_id, files=len(entries), project=project,
@@ -2467,7 +2473,8 @@ def list_tasks(request: Request, limit: int = 10) -> dict:
     _require_tasks_enabled()
     user = _require_permission(request, "standard:read")
     created_by = "" if user.get("role") == "admin" else user["username"]
-    return {"tasks": tasks.list_recent(created_by=created_by, limit=limit)}
+    rows = tasks.list_recent(created_by=created_by, limit=limit)
+    return {"tasks": [r for r in rows if task_worker.report_allowed(r, user)]}
 
 
 def _visible_task(task_id: str, user: dict) -> dict:
@@ -2475,6 +2482,8 @@ def _visible_task(task_id: str, user: dict) -> dict:
         task = tasks.get(task_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="task not found") from exc
+    if not task_worker.report_allowed(task, user):
+        raise HTTPException(404, "task not found")
     if user.get("role") == "admin":
         return task
     if task.get("created_by") != user.get("username"):
@@ -2489,15 +2498,16 @@ def _visible_task(task_id: str, user: dict) -> dict:
 @app.get("/api/v1/tasks/{task_id}")
 def get_task(task_id: str, request: Request) -> dict:
     _require_tasks_enabled()
-    user = _require_permission(request, "standard:read")
-    return tasks.public(_visible_task(task_id, user))
+    task = _visible_task(task_id, _require_user(request))
+    _require_permission(request, "report:audit" if task["kind"].startswith("report_") else "standard:read")
+    return tasks.public(task)
 
 
 @app.post("/api/v1/tasks/{task_id}/cancel")
 def cancel_task(task_id: str, request: Request) -> dict:
     _require_tasks_enabled()
-    user = _require_permission(request, "standard:parse")
-    _visible_task(task_id, user)
+    current = _visible_task(task_id, _require_user(request))
+    user = _require_permission(request, "report:audit" if current["kind"].startswith("report_") else "standard:parse")
     task = tasks.cancel(task_id)
     _audit_event(request, user, "task_cancelled", task_id=task_id)
     return task
@@ -2506,8 +2516,8 @@ def cancel_task(task_id: str, request: Request) -> dict:
 @app.post("/api/v1/tasks/{task_id}/retry")
 def retry_task(task_id: str, request: Request) -> dict:
     _require_tasks_enabled()
-    user = _require_permission(request, "standard:parse")
-    _visible_task(task_id, user)
+    current = _visible_task(task_id, _require_user(request))
+    user = _require_permission(request, "report:audit" if current["kind"].startswith("report_") else "standard:parse")
     try:
         task = tasks.retry(task_id)
     except ValueError as exc:
