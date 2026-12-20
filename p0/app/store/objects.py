@@ -189,6 +189,7 @@ def upsert_file(
     owner_id: str,
     name: str,
     data: bytes,
+    create_only: bool = False,
     content_type: str = "application/octet-stream",
 ) -> dict:
     """Store bytes and replace any previous file with the same owner/name."""
@@ -200,6 +201,8 @@ def upsert_file(
         )
     ).mappings().all()
     store = get_object_store()
+    if create_only and existing:
+        raise ObjectStoreError("原件已存在")
     for old in existing:
         if old["object_key"]:
             try:

@@ -1550,7 +1550,7 @@ def _load_report_inputs():
 
 def _audit_report_bytes(
     data: bytes, filename: str, *, user: dict, project: str, batch_id: str = "", inputs=None,
-    report_id="", semantic_post=None, before_save=None
+    claim=None, semantic_post=None, before_save=None
 ) -> dict:
     config = admin_config.load()
     rules_revision = int(config.get("revision", 0) or 0)
@@ -1569,7 +1569,7 @@ def _audit_report_bytes(
             Path(tmp_path).unlink(missing_ok=True)
     if before_save:
         before_save()
-    report_id = report_id or _new_report_id("rp_")
+    report_id = claim["payload"]["report_id"] if claim else _new_report_id("rp_")
     created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     record = {
         "id": report_id,
@@ -1584,7 +1584,10 @@ def _audit_report_bytes(
         "rules_revision": rules_revision,
         "summary": dict(result.get("summary") or {}),
     }
-    report_store.create(record, result, data)
+    if claim:
+        store.reports.create(record, result, data, claim=claim)
+    else:
+        report_store.create(record, result, data)
     return {
         **result,
         "report_id": report_id,
@@ -1621,8 +1624,7 @@ async def audit_report_file(
                    "operation": hashlib.sha256(key.encode()).hexdigest(),
                    "digest": hashlib.sha256(name.encode() + b"\0" + data).hexdigest()}
         try:
-            task = tasks.create("report_audit", payload, created_by=user["username"], project=project,
-                                uploads=[(name, data)])
+            task = tasks.create("report_audit", payload, created_by=user["username"], project=project, upload=data)
         except ValueError as exc:
             raise HTTPException(409, "操作号冲突") from exc
         _audit_event(request, user, "report_audit_queued", task_id=task["id"], project=project)
@@ -1780,14 +1782,29 @@ def _enqueue_report_batch(
     project: str,
     batch_id: str,
 ) -> JSONResponse:
+    from .store import objects
+
     payload = {"batch_id": batch_id, "project": project, "created_by": user["username"], "files": []}
     task = tasks.create(
         "report_batch",
-        payload, uploads=entries,
+        payload,
         created_by=user["username"],
         project=project,
         max_attempts=int(os.getenv("P0_TASKS_MAX_ATTEMPTS", "2")),
     )
+    metas = []
+    with store.db.engine().begin() as conn:
+        for index, (name, data) in enumerate(entries):
+            record = objects.upsert_file(
+                conn,
+                owner_type="task",
+                owner_id=task["id"],
+                name=f"{index:03d}-{name}",
+                data=data,
+                content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+            metas.append({"file_id": record["id"], "file_name": name})
+    task = tasks.set_payload(task["id"], {**payload, "files": metas})
     _audit_event(
         request, user, "report_batch_queued", task_id=task["id"],
         batch_id=batch_id, files=len(entries), project=project,

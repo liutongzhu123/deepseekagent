@@ -214,7 +214,7 @@ def _handle_report_audit(task, report):
 
     check("load", 5)
     with db.engine().connect() as conn:
-        meta, data = objects.read_file(conn, payload["files"][0]["file_id"])
+        meta, data = objects.read_file(conn, payload["file_id"])
     name = payload["file_name"]
     if (meta["owner_type"] != "task" or meta["owner_id"] != task["id"]
             or hashlib.sha256(name.encode() + b"\0" + data).hexdigest() != payload["digest"]):
@@ -224,7 +224,7 @@ def _handle_report_audit(task, report):
         stored = report_store.load(rid)
     except KeyError:
         main._audit_report_bytes(data, name, user={"username": owner}, project=task["project"],
-                                 report_id=rid, semantic_post=post, before_save=lambda: check("save", 95))
+                                 claim=task, semantic_post=post, before_save=lambda: check("save", 95))
     else:
         if (stored["created_by"], stored["project"], stored["file_sha256"]) != (
                 owner, task["project"], hashlib.sha256(data).hexdigest()):

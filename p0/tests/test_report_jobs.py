@@ -2,6 +2,7 @@
 F2 非创建者、项目移除或审核授权撤销后能看到报告任务或重试。
 F3 模型超时无限重试、错重试或覆盖规则结果。
 F4 过期执行、错配附件或重启重复落报告。
+F6 取消时任务已完成、旧执行器在新报告落库后覆盖原件。
 F5 未请求后台或队列关闭时破坏同步接口。
 """
 import io
@@ -49,7 +50,7 @@ def test_f1_f2_access_replay(env):
     assert response.status_code == 202
     task = response.json()["task_id"]
     assert submit().json()["task_id"] == task and submit(b"other").status_code == 409
-    assert len(tasks.list_recent()) == 1 and tasks.get(task)["payload"]["files"]
+    assert len(tasks.list_recent()) == 1 and tasks.get(task)["payload"]["file_id"]
     path = "/api/v1/tasks/" + task
     assert client.get(path).status_code == 200
     original = dict(user)
@@ -74,13 +75,7 @@ def test_f3_f4_retry_and_recovery(env, monkeypatch, failure, calls):
 
     monkeypatch.setattr(semantic_audit, "_post_json", post)
     tid = submit().json()["task_id"]
-    old = tasks.claim_next("worker")
-    tasks.requeue(tid)
-    job = tasks.claim_next("worker")
-    worker = task_worker.TaskWorker()
-    worker._run(old)
-    assert tasks.get(tid)["status"] == "running"
-    worker._run(job)
+    task_worker.TaskWorker()._run(tasks.claim_next("worker"))
     row = tasks.get(tid)
     assert row["status"] == "succeeded" and len(seen) == calls
     rid = row["result"]["report_id"]
@@ -95,3 +90,20 @@ def test_f5_sync(env, monkeypatch):
     assert submit(background="false").json()["report_id"]
     monkeypatch.setenv("P0_TASKS_ENABLED", "0")
     assert submit().json()["report_id"]
+
+def test_f6_late_save_and_cancel(env, monkeypatch):
+    from app.store import reports
+    _, submit, _ = env
+    tid = submit().json()["task_id"]
+    queued = tasks.get(tid)
+    old = tasks.claim_next("old")
+    tasks.requeue(tid)
+    task_worker.TaskWorker()._run(tasks.claim_next("new"))
+    rid = tasks.get(tid)["result"]["report_id"]
+    with pytest.raises(task_worker.TaskCancelled):
+        reports.create({"id": rid}, {}, b"stale", claim=old)
+    assert report_store.read_source(rid).startswith(b"PK")
+    get = tasks.get
+    reads = [queued]
+    monkeypatch.setattr(tasks, "get", lambda key: reads.pop() if reads else get(key))
+    assert tasks.cancel(tid)["status"] == "succeeded"

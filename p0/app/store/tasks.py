@@ -62,7 +62,7 @@ def create(
     created_by: str = "",
     project: str = "",
     max_attempts: int = 2,
-    uploads: list[tuple[str, bytes]] | None = None,
+    upload: bytes | None = None,
 ) -> dict:
     if kind not in KINDS:
         raise ValueError(f"unsupported task kind: {kind}")
@@ -93,28 +93,23 @@ def create(
     with db.engine().begin() as conn:
         from sqlalchemy import insert
 
-        if uploads:
+        if upload is not None:
             from . import objects
-            operation = payload.get("operation")
-            if operation:
-                if conn.dialect.name == "postgresql":
-                    conn.execute(select(func.pg_advisory_xact_lock(int(operation[:15], 16))))
-                else:
-                    conn.exec_driver_sql("BEGIN IMMEDIATE")
-                old = conn.execute(select(db.tasks).where(
-                    db.tasks.c.kind == kind, db.tasks.c.created_by == created_by,
-                    db.tasks.c.payload["operation"].as_string() == operation)).mappings().first()
-                if old:
-                    if old["project"] != project or old["payload"]["digest"] != payload["digest"]:
-                        raise ValueError("操作号与原始报告不匹配")
-                    return public(dict(old))
-            files = []
-            for index, (name, data) in enumerate(uploads):
-                meta = objects.upsert_file(conn, owner_type="task", owner_id=task_id,
-                    name=f"{index:03d}-{name}", data=data,
-                    content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-                files.append({"file_id": meta["id"], "file_name": name})
-            row["payload"] = {**payload, "files": files}
+            operation = payload["operation"]
+            if conn.dialect.name == "postgresql":
+                conn.execute(select(func.pg_advisory_xact_lock(int(operation[:15], 16))))
+            else:
+                conn.exec_driver_sql("BEGIN IMMEDIATE")
+            old = conn.execute(select(db.tasks).where(
+                db.tasks.c.kind == kind, db.tasks.c.created_by == created_by,
+                db.tasks.c.payload["operation"].as_string() == operation)).mappings().first()
+            if old:
+                if old["project"] != project or old["payload"]["digest"] != payload["digest"]:
+                    raise ValueError("操作号与原始报告不匹配")
+                return public(dict(old))
+            meta = objects.upsert_file(conn, owner_type="task", owner_id=task_id,
+                                       name="source.docx", data=upload, create_only=True)
+            row["payload"] = {**payload, "file_id": meta["id"]}
         conn.execute(insert(db.tasks).values(**row))
     return public(row)
 
@@ -299,7 +294,8 @@ def cancel(task_id: str) -> dict:
         if task["status"] == "queued":
             conn.execute(
                 update(db.tasks)
-                .where(db.tasks.c.id == task_id)
+                .where(db.tasks.c.id == task_id, db.tasks.c.status == task["status"],
+                       db.tasks.c.updated_at == task["updated_at"])
                 .values(
                     status="cancelled",
                     cancel_requested=True,
@@ -312,7 +308,8 @@ def cancel(task_id: str) -> dict:
         else:
             conn.execute(
                 update(db.tasks)
-                .where(db.tasks.c.id == task_id)
+                .where(db.tasks.c.id == task_id, db.tasks.c.status == task["status"],
+                       db.tasks.c.worker_id == task["worker_id"])
                 .values(cancel_requested=True, updated_at=now)
             )
     return public(get(task_id))
