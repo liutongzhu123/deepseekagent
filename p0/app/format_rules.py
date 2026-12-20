@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
+from fractions import Fraction
 
 from .docx_parser import ReportData, _expand_table
 from .format_checks._shared import (
@@ -656,7 +657,7 @@ _UNIT_CONVERSIONS: dict[str, tuple[str, float | None]] = {
 
 def _canonical_unit(token: str) -> str:
     text = (token or "").strip().replace("°C", "℃").replace("°c", "℃").replace("µ", "μ")
-    return text if text in {"%", "‰"} else _UNIT_CANONICAL.get(text.lower(), "")
+    return text if text in _UNIT_CONVERSIONS else ""
 
 
 def _unit_parts(text: str) -> tuple[set[str], list[str]]:
@@ -696,57 +697,145 @@ def _unit_relation(from_unit: str, to_unit: str) -> str:
     return "convertible"
 
 
-def _convert_value(value: float, from_unit: str, to_unit: str) -> float | None:
+def _convert_value(value: Fraction, from_unit: str, to_unit: str) -> Fraction | None:
     """Convert within one dimension only when both units have a reliable factor."""
     relation = _unit_relation(from_unit, to_unit)
     if relation == "same":
         return value
     if relation != "convertible":
         return None
-    return value * _UNIT_CONVERSIONS[from_unit][1] / _UNIT_CONVERSIONS[to_unit][1]
+    return value * Fraction(str(_UNIT_CONVERSIONS[from_unit][1])) / Fraction(str(_UNIT_CONVERSIONS[to_unit][1]))
 
 
-def _parse_requirement(text: str) -> tuple[float | None, float | None] | None:
-    """Return the allowed (low, high) from a 限值/判定要求 cell; None if absent."""
+# R26 F1–F5 见 tests/test_report_limits.py。整词取运算符，避免“不小于”同时命中“小于”。
+_UPPER = {"<=", "不应超过", "不得超过", "不得大于", "不应大于", "不应高于", "不得高于",
+          "不高于", "不大于", "不超过", "最多", "最高", "最大", "小于", "低于", "<"}
+_LOWER = {">=", "不得小于", "不得低于", "不应低于", "不应小于", "不小于", "不低于",
+          "最少", "最低", "最小", "大于", "高于", ">"}
+_STRICT = {"<", ">", "小于", "低于", "大于", "高于"}
+_BOUND_OP = "|".join(sorted(_UPPER | _LOWER, key=len, reverse=True))
+_BOUND = re.compile(rf"({_BOUND_OP})({_NUM})")
+_AMBIGUOUS = re.compile(r"不|未|禁止|或|任选|分别|除外|非|无需|严禁|无须|若|假如|如果|示例|举例|例如|假设|仅供|作废|取消|不得")
+
+
+def _outside(number: Fraction, bounds: list[tuple[str, Fraction]]) -> bool:
+    for op, limit in bounds:
+        if number == limit:
+            if op in _STRICT:
+                return True
+        elif (op in _UPPER and number > limit) or (op in _LOWER and number < limit):
+            return True
+    return False
+
+
+def _parse_requirement(text: str) -> list[tuple[str, Fraction]] | None:
     norm = _norm_cell(text).translate(_REQ_TRANS)
+    if len(norm) > 512 or _AMBIGUOUS.search(_BOUND.sub("", norm)):
+        return None
     match = re.search(rf"({_NUM})\s*(?:{_UNIT_PART})?\s*±\s*({_NUM})", norm)
     if match:
-        center, spread = float(match.group(1)), abs(float(match.group(2)))
-        return center - spread, center + spread
+        center, spread = Fraction(match.group(1)), abs(Fraction(match.group(2)))
+        return [(">=", center - spread), ("<=", center + spread)]
     match = re.search(rf"({_NUM})\s*(?:{_UNIT_PART})?\s*(?:~|至|到)\s*({_NUM})", norm) or re.search(
         rf"({_NUM})\s*(?:{_UNIT_PART})?\s*-\s*({_NUM})", norm
     )
     if match:
-        low, high = float(match.group(1)), float(match.group(2))
-        return min(low, high), max(low, high)
-    upper = re.search(rf"(?:<=|不大于|不超过|最多|最高|最大|小于|低于|<)\s*({_NUM})", norm)
-    lower = re.search(rf"(?:>=|不小于|不低于|最少|最低|最小|大于|高于|>)\s*({_NUM})", norm)
-    if upper or lower:
-        return (float(lower.group(1)) if lower else None, float(upper.group(1)) if upper else None)
+        low, high = Fraction(match.group(1)), Fraction(match.group(2))
+        return [(">=", min(low, high)), ("<=", max(low, high))]
+    bounds = [(op, Fraction(raw)) for op, raw in _BOUND.findall(norm)]
+    if len(bounds) > 1:
+        pair = rf"(?:{_BOUND_OP}){_NUM}(?:{_UNIT_PART})?"
+        if (len(bounds) != 2 or (bounds[0][0] in _UPPER) == (bounds[1][0] in _UPPER)
+                or not re.fullmatch(rf"[\u4e00-\u9fff]{{0,16}}?{pair}(?:且|并且|并|,|；|;)?应?{pair}", norm)):
+            return None
+    if bounds:
+        return bounds
     at_least = re.search(rf"({_NUM})\s*(?:{_UNIT_PART})?\s*(?:及)?以上", norm)
     at_most = re.search(rf"({_NUM})\s*(?:{_UNIT_PART})?\s*(?:及)?(?:以下|以内)", norm)
-    if at_least or at_most:
-        return (float(at_least.group(1)) if at_least else None, float(at_most.group(1)) if at_most else None)
-    return None
+    return [(op, Fraction(m.group(1))) for op, m in ((">=", at_least), ("<=", at_most)) if m] or None
 
 
-def _cell_number(text: str) -> tuple[float, str, str, int] | None:
+def _cell_number(text: str) -> tuple[Fraction, str, str, int] | None:
     """Return (value, raw unit token, canonical unit or "", decimal places)."""
     norm = _norm_cell(text).translate(_REQ_TRANS).replace("（", "(").replace("）", ")")
-    match = _PLAIN_NUM.match(norm)
+    match = _PLAIN_NUM.match(norm) if len(norm) <= 512 else None
     if not match:
         return None
     number = match.group(1)
     raw_unit = match.group(2) or ""
     return (
-        float(number),
+        Fraction(number),
         raw_unit,
         _canonical_unit(raw_unit),
         len(number.split(".", 1)[1]) if "." in number else 0,
     )
 
 
+# 仅比较同一段中单一项目、单侧限值和明确的实测判定。不要把不同段落的结论拼接。
+_PROSE_LIMIT = re.compile(
+    rf"(?:[\u4e00-\u9fff]{{1,16}}。)?(?P<item>[\u4e00-\u9fff:：]{{1,36}}?)\s*"
+    rf"(?P<op>{_BOUND_OP})\s*(?P<limit>{_NUM})\s*(?P<unit>{_UNIT_PART})\s*[,。；;]\s*"
+    rf"实测(?P<name>[\u4e00-\u9fff]{{0,16}}?)(?:为|[:：])?\s*(?P<value>{_NUM})\s*(?P<actual>{_UNIT_PART})"
+    r"\s*[,。；;]\s*(?:检验|检测)?(?:结论|判定)(?:为|[:：])?\s*(?P<result>不?(?:符合(?:要求)?|合格|通过))。?"
+)
+
+
+def _prose_status(text: str) -> str:
+    match = _PROSE_LIMIT.fullmatch(text.replace("°C", "℃").replace("µ", "μ"))
+    if not match:
+        return "warn"
+    item = match["item"]
+    context = match.string[:match.start("op")]
+    if _AMBIGUOUS.search(context) or re.search(r"且|以及|和|实测|大于|小于|低于|高于|超过", context):
+        return "warn"
+    subject = re.sub(r"(?:检测|指标|规定|合格|限值|要求|应|[:：])+$", "", item)
+    if match["name"] not in {"", "值", "结果", subject, subject + "值"}:
+        return "warn"
+    unit, actual = match["unit"], match["actual"]
+    if unit not in _UNIT_CONVERSIONS or actual not in _UNIT_CONVERSIONS:
+        return "warn"
+    value = _convert_value(Fraction(match["value"]), actual, unit)
+    if value is None:
+        return "warn"
+    outside = _outside(value, [(match["op"], Fraction(match["limit"]))])
+    if match["result"].startswith("不"):
+        return "pass" if outside else "warn"
+    return "fail" if outside else "pass"
+
+
 def r26_value_range(data: ReportData):
+    table = _r26_table(data)
+    results = {"fail": [], "warn": [], "pass": []}
+    for index, line in enumerate(data.paragraphs, 1):
+        if "实测" not in line or not re.search(r"\d", line):
+            continue
+        text = line.strip().translate(_REQ_TRANS)
+        if not re.search(rf"{_BOUND_OP}|限值|上限|下限|不得|超过", text):
+            continue
+        status = _prose_status(text) if len(text) <= 256 else "warn"
+        results[status].append((index, line))
+    bad, manual, ok = results["fail"], results["warn"], results["pass"]
+    if not (bad or manual or ok):
+        return table
+    summary = f"正文超限判合格 {len(bad)} 处，待复核 {len(manual)} 处，一致 {len(ok)} 处"
+    details = "；".join(f"第{i}段「{line[:256]}」" for group in (bad, manual, ok) for i, line in group[:2])
+    if table.status == "fail" or (not bad and not manual and table.status == "skip" and table.evidence):
+        table.message += "；" + summary
+        table.evidence += "；" + details
+        return table
+    status = "fail" if bad else "warn" if manual else "pass"
+    index, line = (bad or manual or ok)[0]
+    page = next((p.get("index", 0) for p in data.pages if line in p.get("lines", [])), 0)
+    if table.evidence:
+        details += "；检验结果表 " + table.evidence
+    finding = _finding("R26", table.title, status, "info" if status == "pass" else "medium", summary,
+                       details, "按原文核对项目、限值、实测值、单位和判定" if status != "pass" else "",
+                       section="报告正文", cell=f"第{index}段")
+    finding.location["page"] = page
+    return finding
+
+
+def _r26_table(data: ReportData):
     title = "数值合理性与单位/小数位"
     rows = data.result_cells
     if not rows:
@@ -803,6 +892,8 @@ def r26_value_range(data: ReportData):
             if parsed is not None:
                 measurements.append((key, row[index].strip(), *parsed))
         if not measurements:
+            if limit_text and re.search(r"\d", limit_text):
+                uncovered.append("有限值但未识别到可比较的实测值")
             continue
         primary = next((item for item in measurements if item[0] == "result"), None)
         if primary is not None and (cell("item") or cell("sample")):
@@ -851,8 +942,9 @@ def r26_value_range(data: ReportData):
                 )
             else:
                 uncovered.append(f"单位「{value_unit}」与「{requirement_unit}」无法可靠换算")
+        if requirement is None and re.search(rf"{_BOUND_OP}|以上|以下|±|~", _norm_cell(limit_text).translate(_REQ_TRANS)):
+            uncovered.append("判定要求存在歧义或格式不支持")
         if requirement is not None:
-            low, high = requirement
             limit_label = header[columns["limit"]] if columns["limit"] is not None else "判定要求"
             row_compared = False
             for key, raw, number, _raw_unit, canonical_unit, _decimals in measurements:
@@ -880,7 +972,7 @@ def r26_value_range(data: ReportData):
                 row_compared = True
                 if _NEG_JUDGMENT.search(judgment):
                     continue
-                if (low is not None and number < low - 1e-9) or (high is not None and number > high + 1e-9):
+                if _outside(number, requirement):
                     problems.append(f"{label} {header[columns[key]]}「{raw}」超出判定要求「{limit_text}」")
             if row_compared:
                 range_checked += 1
