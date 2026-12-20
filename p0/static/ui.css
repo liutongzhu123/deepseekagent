@@ -1158,6 +1158,15 @@ dialog.modal.config-modal[open] { display: flex; flex-direction: column; overflo
 
 /* P1-2 background task progress */
 .task-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-2); }
+#myAuditJobs { border-top: 1px solid var(--line); padding-top: 12px; }
+#myAuditJobs summary { color: var(--ink-2); cursor: pointer; font-size: 13px; font-weight: 600; }
+#auditJobFilter { width: auto; }
+#auditJobList { max-height: 310px; overflow-y: auto; }
+.audit-job-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 12px 2px; font-size: 13px; }
+.audit-job-row + .audit-job-row { border-top: 1px solid var(--line); }
+.audit-job-row > div { min-width: 0; overflow-wrap: anywhere; }
+.audit-job-row .muted { display: block; margin-top: 3px; }
+.audit-job-row .btn { flex: none; }
 #reportJobName { overflow-wrap: anywhere; }
 #reportJobProgress { display: block; width: 100%; height: 8px; margin: 8px 0; accent-color: #1769aa; }
 #reportJobAction { flex: none; }

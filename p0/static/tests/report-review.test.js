@@ -121,3 +121,27 @@ test('F1 a paused poll keeps submission locked until the job is resolved', async
   assert.equal(nodes.reportJobAction.textContent, '恢复进度');
   assert.equal(nodes.auditBtn.disabled, true);
 });
+
+test('F3 previous job refresh cannot restore the list after permission loss', async () => {
+  let resolve;
+  const data = new Promise(done => { resolve = done; });
+  const page = screen(() => data);
+  page.uiState.me = {username: 'self'};
+  const nodes = {};
+  page.document.getElementById = key => nodes[key] ??= {value: 'all', replaceChildren() {}};
+  const first = page.refreshAuditJobs();
+  page.jsonFetch = async () => { throw Object.assign(new Error(), {statusCode: 403}); };
+  await page.refreshAuditJobs();
+  resolve({tasks: []});
+  await first;
+  assert.equal(nodes.auditJobNotice.textContent, '无权查看任务');
+});
+
+test('F3 another task cannot replace an active submission', () => {
+  const page = screen(() => assert.fail('unexpected request'));
+  const nodes = {auditBtn: {disabled: true}, auditJobNotice: {}};
+  page.document.getElementById = id => nodes[id];
+  page.watchReportJob = () => assert.fail('stole a pending submission');
+  for (const status of ['queued', 'running', 'failed', 'cancelled']) page.openAuditJob({status});
+  assert.match(nodes.auditJobNotice.textContent, /当前审核/);
+});

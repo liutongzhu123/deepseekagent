@@ -107,3 +107,24 @@ def test_f6_late_save_and_cancel(env, monkeypatch):
     reads = [queued]
     monkeypatch.setattr(tasks, "get", lambda key: reads.pop() if reads else get(key))
     assert tasks.cancel(tid)["status"] == "succeeded"
+
+
+def test_f1_f2_personal_jobs_scope(env):
+    client, submit, user = env
+    path = "/api/v1/reports/tasks/recent"
+    tid = submit().json()["task_id"]
+    tasks.create("report_audit", {}, created_by="peer", project="甲")
+    tasks.create("report_audit", {}, created_by="staff", project="乙")
+    tasks.create("report_batch", {}, created_by="staff", project="甲")
+    for _ in range(51):
+        tasks.create("standard_parse", {}, created_by="staff", project="甲")
+    assert [r["id"] for r in client.get(path).json()["tasks"]] == [tid]
+    tasks.cancel(tid)
+    row, = client.get(path).json()["tasks"]
+    assert row["status"] == "cancelled" and "payload" not in row
+    user["role"] = "admin"
+    assert all(t["created_by"] == "staff" for t in client.get(path).json()["tasks"])
+    user["role"] = "technical"
+    for scope in ["report:read", "report:audit"]:
+        user["_approved_review_permissions"] = [scope]
+        assert client.get(path).status_code == 403

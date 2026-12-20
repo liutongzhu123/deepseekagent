@@ -2485,6 +2485,17 @@ def _require_tasks_enabled() -> None:
         raise HTTPException(status_code=503, detail="后台任务队列未启用")
 
 
+# F1/F2 report history uses current report grants, independent of standard parsing.
+@app.get("/api/v1/reports/tasks/recent")
+def recent_report_tasks(request: Request) -> dict:
+    _require_tasks_enabled()
+    user = _require_permission(request, "report:audit")
+    _require_permission(request, "report:read")
+    rows = tasks.list_recent(created_by=user["username"], kind="report_audit", limit=50)
+    visible = [row for row in rows if task_worker.report_allowed(row, user)]
+    return {"tasks": visible}
+
+
 @app.get("/api/v1/tasks")
 def list_tasks(request: Request, limit: int = 10) -> dict:
     _require_tasks_enabled()

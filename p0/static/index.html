@@ -136,6 +136,20 @@
                   <button id="reportJobAction" class="btn btn-secondary btn-sm" type="button" disabled>更新中</button>
                 </div>
               </div>
+              <details class="mt-10 hidden" id="myAuditJobs">
+                <summary>我的后台审核任务</summary>
+                <div class="row mt-10">
+                  <select id="auditJobFilter" aria-label="按任务状态筛选">
+                    <option value="all">全部任务</option>
+                    <option value="active">排队与执行中</option>
+                    <option value="retry">失败与已取消</option>
+                    <option value="done">已生成结果</option>
+                  </select>
+                  <button type="button" class="btn btn-secondary btn-sm" id="auditJobRefresh">刷新</button>
+                  <span class="muted" id="auditJobNotice" role="status"></span>
+                </div>
+                <div id="auditJobList"></div>
+              </details>
             </section>
             <section class="card card-pad" id="reportResultCard">
               <div class="empty" id="reportEmpty">
