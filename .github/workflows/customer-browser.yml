@@ -7,6 +7,7 @@ on:
       - "p0/static/**"
       - "p0/requirements.txt"
       - "tests/browser/customer_queues.py"
+      - "tests/browser/report_limits.py"
       - ".github/workflows/customer-browser.yml"
   workflow_dispatch:
 
@@ -30,3 +31,8 @@ jobs:
           python -m pip install -q -r p0/requirements.txt playwright==1.58.0
           python tests/browser/customer_queues.py | tee "$RUNNER_TEMP/queues.log"
           grep -Fxq 'QUEUES_OK queues=4 staff_ui_writes=7 denied=2 widths=1440,390' "$RUNNER_TEMP/queues.log"
+      - name: Check report audit, review and Excel evidence
+        run: |
+          set -euo pipefail
+          python tests/browser/report_limits.py | tee "$RUNNER_TEMP/report.log"
+          grep -Fxq 'REPORT_LIMITS_OK denied=1 uploads=3 review_reload=1 excel=1' "$RUNNER_TEMP/report.log"
