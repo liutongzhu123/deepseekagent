@@ -885,11 +885,10 @@ async function reviewFinding(reportId, ruleId, status) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ rule_id: ruleId, status }),
   });
-  if (state.currentReportData) {
-    state.currentReportData.reviews = data.reviews || {};
-    state.currentReportData.review_coverage = data.review_coverage;
-    renderReport(state.currentReportData);
-  }
+  if (state.currentReportData?.report_id !== reportId) return;
+  state.currentReportData.reviews = data.reviews || {};
+  state.currentReportData.review_coverage = data.review_coverage;
+  renderReport(state.currentReportData);
   toast(`已标记 ${ruleId}：${REVIEW_LABELS[status] || status}`, 'info');
 }
 async function waitForReportTask(taskId) {
@@ -930,6 +929,8 @@ async function loadReport(reportId) {
     project: record.project,
     created_at: record.created_at,
     created_by: record.created_by,
+    reviews: record.reviews || {},
+    review_coverage: record.review_coverage,
   });
   $('reportStatus').textContent = `已打开历史记录 ${record.id}`;
   renderReportHistory();

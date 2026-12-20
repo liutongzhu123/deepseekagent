@@ -39,12 +39,11 @@ def journey(browser, origin, passwords):
     expect(page.locator("#reportUploadCard")).to_be_hidden()
     file = {"name": "denied.docx", "mimeType": "application/octet-stream", "buffer": sample(excess)}
     assert page.request.post(endpoint + "audit", multipart={"file": file}).status == 403
+    assert not page.page_errors()
     page.close()
     auth.set_review_permissions("test-admin", ["report:read", "report:audit"],
                                 granted_by="fixture", reason="Synthetic report check")
     page = login(browser, origin, passwords, "admin", "registrations")
-    errors = []
-    page.on("pageerror", lambda exc: errors.append(type(exc).__name__))
     page.locator('.nav-item[data-tab="report"]').click()
     page.locator("#reportProject").fill(PROJECT)
     for state, text in (("fail", excess), ("pass", "厚度≤1cm，实测10mm，判定合格。"),
@@ -68,7 +67,8 @@ def journey(browser, origin, passwords):
 
     page.reload()
     page.locator(f'#reportHistory [data-report-id="{selected}"]').click()
-    saved = page.locator('.finding.fail').filter(has_text=excess)
+    saved = page.locator('.finding.fail').filter(has=page.locator('[data-review-rule="R26"]'))
+    expect(saved).to_contain_text(excess)
     expect(saved).to_contain_text("已采纳")
     with page.expect_download() as download:
         page.locator(f'[data-report-export="{selected}"]').click()
@@ -76,7 +76,7 @@ def journey(browser, origin, passwords):
     row, = [r for r in book["问题清单"].values if r[1] == "R26"]
     assert row[3] == "失败" and "第2段" in row[5] and excess in row[7] and row[9] == "采纳"
     book.close()
-    assert not errors
+    assert not page.page_errors()
     page.close()
 
 
