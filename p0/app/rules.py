@@ -1269,6 +1269,10 @@ def _stage2_findings(
     if semantic.get("status") == "ok":
         if semantic_findings:
             findings.extend(_finding_from_dict(item) for item in semantic_findings)
+        elif semantic.get("manual_review_required"):
+            # F6: an empty local trial result cannot certify a report.
+            findings.append(_semantic_finding("warn", "medium", "本地试验模型未返回缺陷，需人工复核",
+                                              suggestion="请核对原报告的限值、实测值和结论"))
         else:
             findings.append(_semantic_finding("pass", "info", "语义审核完成，未发现明确问题"))
     else:

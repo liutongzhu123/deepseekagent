@@ -15,7 +15,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable
 
-from . import model_endpoint
+from . import model_endpoint, qwen_local
 
 DEFAULT_MODEL = "deepseek-chat"
 DEFAULT_BASE_URL = "https://api.deepseek.com"
@@ -93,14 +93,18 @@ def clean_output(text: str, max_chars: int = 500) -> str:
 
 
 def _http_transport(question: str, cfg: RewriteConfig, model: str) -> str:
+    payload = {
+        "model": model,
+        "messages": [{"role": "system", "content": SYSTEM_PROMPT},
+                     {"role": "user", "content": question}],
+        "temperature": 0, "max_tokens": cfg.max_tokens, "stream": False,
+    }
+    structured = qwen_local.enabled(cfg.base_url, model)
+    if structured:
+        qwen_local.configure(payload, audit=False)
     request = urllib.request.Request(
         f"{cfg.base_url}/chat/completions",
-        data=json.dumps({
-            "model": model,
-            "messages": [{"role": "system", "content": SYSTEM_PROMPT},
-                         {"role": "user", "content": question}],
-            "temperature": 0, "max_tokens": cfg.max_tokens, "stream": False,
-        }).encode("utf-8"),
+        data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {cfg.api_key}"},
         method="POST",
     )
@@ -112,7 +116,13 @@ def _http_transport(question: str, cfg: RewriteConfig, model: str) -> str:
     except json.JSONDecodeError as exc:
         raise RewriteError(f"改写模型返回非 JSON：{exc}") from exc
     try:
-        return str(data["choices"][0]["message"]["content"])
+        choice = data["choices"][0]
+        if structured:
+            return qwen_local.decode(choice, "query")
+        content = choice["message"]["content"]
+        if not isinstance(content, str):
+            raise RewriteError("改写模型没有返回文本")
+        return content
     except (KeyError, IndexError, TypeError) as exc:
         raise RewriteError("改写模型响应缺少 choices[0].message.content") from exc
 
@@ -140,14 +150,19 @@ def rewrite(question: str, *, config: RewriteConfig | None = None,
     model, reason = cfg.model, ""
     if is_reasoning_model(model):
         model, reason = DEFAULT_MODEL, "reasoning_model_replaced"
+    structured = qwen_local.enabled(cfg.base_url, model)
     cache_key = ""
+    def valid(value):
+        return (qwen_local.valid_query(value, original, cfg.max_chars)
+                and qwen_local.valid_query(clean_output(value, cfg.max_chars), original, cfg.max_chars))
+
     if cache is not None:
         try:
-            cache_key = cache.key(model, original)
+            cache_key = cache.key(model + ":structured-v1" if structured else model, original)
             cached = cache.get(cache_key)
         except Exception:  # noqa: BLE001 - cache is best effort
             cached = None
-        if cached:
+        if cached and (not structured or valid(cached)):
             return RewriteResult(original, str(cached), True, True, model, reason or "cache_hit")
 
     try:
@@ -155,6 +170,8 @@ def rewrite(question: str, *, config: RewriteConfig | None = None,
     except Exception as exc:  # noqa: BLE001 - fall back to the original query
         return RewriteResult(original, original, False, False, model,
                              reason or f"error: {type(exc).__name__}")
+    if structured and not valid(raw):
+        return RewriteResult(original, original, False, False, model, "invalid_local_query")
     cleaned = clean_output(raw, cfg.max_chars)
     if not cleaned:
         return RewriteResult(original, original, False, False, model, reason or "empty_output")

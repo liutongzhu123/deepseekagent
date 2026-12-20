@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import model_endpoint
+from . import model_endpoint, qwen_local
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config" / "semantic.yaml"
@@ -177,15 +177,19 @@ def audit_semantics(
     if not (report_text or "").strip():
         return {"status": "skipped", "reason": "empty_report", "findings": []}
     system_prompt, instruction = build_prompt(cfg)
+    submitted = redact(report_text)[:cfg.max_chars]
     payload = {
         "model": cfg.model,
         "temperature": 0,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"{instruction}\n\n报告文本：\n{redact(report_text)[:cfg.max_chars]}"},
+            {"role": "user", "content": f"{instruction}\n\n报告文本：\n{submitted}"},
         ],
     }
+    structured = qwen_local.enabled(cfg.base_url, cfg.model)
+    if structured:
+        qwen_local.configure(payload, audit=True)
     try:
         response = (post or _post_json)(
             f"{cfg.base_url.rstrip('/')}/chat/completions",
@@ -193,11 +197,17 @@ def audit_semantics(
             {"Authorization": f"Bearer {cfg.api_key}"},
             cfg.timeout_seconds,
         )
-        content = response["choices"][0]["message"]["content"]
+        choice = response["choices"][0]
+        content = qwen_local.audit_content(choice, submitted) if structured else choice["message"]["content"]
+        if not isinstance(content, str):
+            raise ValueError("invalid semantic content")
         findings = _parse_findings(content, cfg.checks)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         return {"status": "error", "reason": f"transport: {exc}", "findings": []}
     except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
         return {"status": "error", "reason": f"schema: {exc}", "findings": []}
     provider = "local" if model_endpoint.is_local_endpoint(cfg.base_url) else "deepseek"
-    return {"status": "ok", "provider": provider, "model": cfg.model, "findings": findings}
+    result = {"status": "ok", "provider": provider, "model": cfg.model, "findings": findings}
+    if structured and not findings:
+        result["manual_review_required"] = True
+    return result
