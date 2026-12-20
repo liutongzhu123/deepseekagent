@@ -843,8 +843,9 @@ def _paragraph_checks(data):
         text = line.strip().translate(_REQ_TRANS)
         if not re.search(r"\d", text):
             continue
+        excluded = i > 0 and re.search(r"示例|举例|反例|不适用|作废|无需判定|仅供参考", data.paragraphs[i-1])
         if "实测" in text and re.search(rf"{_BOUND_OP}|限值|上限|下限|不得|超过", text):
-            for status in _prose_cases(text):
+            for status in (["warn"] if excluded else _prose_cases(text)):
                 yield status, i, i, line
             continue
         if "实测" in text or not _BOUND.search(_norm_cell(text)):
@@ -856,7 +857,6 @@ def _paragraph_checks(data):
         pos = [s.get("body_position") for s in styles]
         verdict = re.fullmatch(r"(?:该项|本项)((?:判定|结论).+)", lines[2])
         status = "warn"
-        excluded = i > 0 and re.search(r"示例|举例|反例|不适用|作废|无需判定|仅供参考", data.paragraphs[i-1])
         if (not excluded and len(pos) == 3 and pos[0] is not None and pos == list(range(pos[0], pos[0]+3))
                 and verdict and sum(map(len, lines)) <= 256):
             joined = ",".join([text.rstrip("。;；,"), lines[1].rstrip("。;；，,"), verdict[1]])

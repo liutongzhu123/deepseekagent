@@ -111,3 +111,11 @@ def test_f1_no_join_on_style_boundary(tmp_path, style):
 def test_f3_conflicts(item, condition, verdict, expected):
     rows = [[HEADER[0], "温度工况", *HEADER[2:]], [item, condition, "3mm", CASES, verdict]]
     assert r26_value_range(ReportData(file_name="case", result_cells=rows)).status == expected
+
+
+@pytest.mark.parametrize("text", [
+    "位移≤2mm，实测3mm。判定合格。拉力≥2N，实测3N。判定合格。",
+    "常温限值≤2mm，高温限值≤5mm，高温实测3mm，判定合格。",
+])
+def test_f2_previous_example_excludes_single_paragraph(tmp_path, text):
+    assert r26_value_range(docx(tmp_path, ["反面示例", text])).status == "warn"
