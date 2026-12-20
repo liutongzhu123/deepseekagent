@@ -97,3 +97,67 @@ test('conversation and inquiry transfers request an eligible manager', async () 
   await ui.handleCustomerQuoteInquiryAction({dataset:{inquiryId:'demo',inquiryAction:'assign'}});
   assert.match(prompts.at(-1), /项目授权.*业务经理账号/);
 });
+
+// F18: a background queue refresh must not advance the open editor.
+test('inquiry sends the displayed revision and submits only the newly saved version', async () => {
+  const ui = workspace([]);
+  const fields = {};
+  ui.document = {getElementById(id) {
+    return fields[id] ||= {value:'',dataset:{},classList:{remove(){},add(){}}};
+  }};
+  const draft = {inquiry_id:'Q1', project_name:'项目甲', lines:[{item_name:'外观',source_row:7,confidence:0.4}],
+    status:'need_info', history:[{}, {}, {}]};
+  const calls = [];
+  ui.toast = () => {};
+  ui.loadMyQuoteInquiries = async () => {};
+  ui.renderQuoteInquiryPreview = () => {};
+  ui.jsonFetch = async (url, options) => {
+    if (!options) return {inquiry:draft};
+    if (options.method === 'PATCH') {
+      const line = JSON.parse(options.body).lines[0];
+      assert.deepEqual([line.source_row,line.confidence],[7,0.4]);
+    }
+    calls.push([options.method,options.headers['X-Inquiry-Revision']]);
+    return {inquiry:{...draft,status:'draft',history:[...draft.history,{}]}};
+  };
+  await ui.openMyQuoteInquiry('Q1');
+  assert.equal(fields.inquiryProject.readOnly,true);
+  vm.runInContext("state.myQuoteInquiries = [{inquiry_id:'Q1',history:[{}]}]",ui);
+  await ui.submitQuoteInquiry();
+  assert.deepEqual(calls,[['PATCH','3'],['POST','4']]);
+});
+
+// F20: the editor and its actions cannot silently replace a multi-line inquiry.
+test('multi-line records are read only and opening a new form restores editing', async () => {
+  const ui = workspace([]);
+  const fields = {};
+  ui.document = {getElementById(id) { return fields[id] ||= {}; }};
+  const record = {inquiry_id:'Q2',history:[{}],lines:[{},{}]};
+  ui.bindInquiryForm(record);
+  assert.ok(fields.inquiryItem.readOnly && fields.inquirySaveDraft.disabled && fields.inquirySubmit.disabled);
+  assert.throws(() => ui.inquiryRevision(record), /单行/);
+  ui.bindInquiryForm(null);
+  assert.ok(!fields.inquiryProject.readOnly && !fields.inquiryItem.readOnly && !fields.inquirySubmit.disabled);
+  await assert.rejects(ui.runInquiryAction(async () => {
+    await ui.runInquiryAction(() => assert.fail('concurrent open'));
+    throw new Error('offline');
+  }), /offline/);
+  assert.equal(fields.quoteInquiryClientCard.inert,false);
+});
+
+// F20: a create retry may return a newer draft edited by a second tab.
+test('replayed creation restores the live values before asking for review', async () => {
+  const ui = workspace([]);
+  const fields = {};
+  ui.document = {getElementById(id) { return fields[id] ||= {value:''}; }};
+  vm.runInContext("state.me.username='manager'",ui);
+  ui.restoreQuoteInquiryPayload({project_name:'甲',lines:[{quantity:1}]});
+  const payload = ui.collectQuoteInquiryPayload();
+  const pending = JSON.stringify({payload,operationId:'op-1234567890123456',fingerprint:JSON.stringify(payload)});
+  ui.sessionStorage = {getItem:()=>pending,setItem(){},removeItem(){}};
+  ui.renderQuoteInquiryPreview = ui.loadMyQuoteInquiries = () => {};
+  ui.jsonFetch = async () => ({idempotent_replay:true,inquiry:{
+    inquiry_id:'Q9',project_name:'甲',status:'draft',history:[{},{}],lines:[{quantity:99}]}});
+  await assert.rejects(ui.saveQuoteInquiryDraft(true),/核对后再提交/);
+  assert.equal(fields.inquiryQuantity.value,'99');
+});

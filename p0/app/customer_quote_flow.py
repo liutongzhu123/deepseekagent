@@ -18,6 +18,11 @@ close actions require a stable operation key, replay the current record for
 matching retries, conflict on changed payloads, and reject malformed or
 over-limit action metadata before mutation; assignment target validation runs
 inside the same local write lock after replay detection.
+F16 keep project history and operation keys within one project.
+F17 reject stale snapshots under the file lock, including CRM failure paths.
+F18 check the optional UI revision before a CRM read. F19 require one ordered
+preview action per requested line. F20 prevent single-line editing from
+dropping other inquiry rows or overwriting a newer form session.
 File-backed mutations use a process lock plus POSIX flock for local multi-worker
 serialization; this JSON store does not support multi-host production writes.
 See test_customer_quote_flow.py for the regression cases.
@@ -275,11 +280,19 @@ def create(payload: dict, actor: str, operation_id: str | None = None, *, with_r
     return (result, False) if with_replay else result
 
 
-def update(inquiry_id: str, payload: dict, actor: str) -> dict:
+def _check_snapshot(record: dict, expected: dict | None) -> None:
+    if expected is not None and _public(record) != expected:
+        raise QuoteFlowConflict("询价已变更，请重新打开工单核对后再操作")
+
+
+def update(inquiry_id: str, payload: dict, actor: str, *, expected: dict | None = None) -> dict:
     data = _clean_payload(payload)
     with _locked():
         document = _read()
         record = _record(document, inquiry_id)
+        _check_snapshot(record, expected)
+        if data["project_name"] != record["project_name"]:
+            raise QuoteFlowConflict("已保存的工单不能更换项目，请新建询价")
         if record["status"] not in {"draft", "need_info", "needs_human"}:
             raise QuoteFlowConflict("当前状态不可修改询价内容")
         old_status = record["status"]
@@ -289,12 +302,23 @@ def update(inquiry_id: str, payload: dict, actor: str) -> dict:
         return _public(record)
 
 
-def submit(inquiry_id: str, actor: str, *, preview: dict | None = None, failure_code: str = "") -> dict:
+def _matches_lines(preview: dict | None, lines: list) -> bool:
+    rows = preview.get("lines") if isinstance(preview, dict) else None
+    return bool(lines) and isinstance(rows, list) and len(rows) == len(lines) and all(
+        isinstance(row, dict) and row.get("line_id") == line["line_id"]
+        and row.get("action") in ("ask_customer", "manual_review", "preview_only")
+        for row, line in zip(rows, lines)
+    )
+
+
+def submit(inquiry_id: str, actor: str, *, preview: dict | None = None, failure_code: str = "",
+           expected: dict | None = None) -> dict:
     if failure_code and failure_code not in _FAILURE_REASONS:
         raise QuoteFlowError("预览失败类型无效")
     with _locked():
         document = _read()
         record = _record(document, inquiry_id)
+        _check_snapshot(record, expected)
         if record["status"] != "draft":
             raise QuoteFlowConflict("当前状态不能重复提交；如需修改请先补充信息")
         previous = record["status"]
@@ -302,8 +326,8 @@ def submit(inquiry_id: str, actor: str, *, preview: dict | None = None, failure_
         _event(document, record, actor, "submitted", "询价已提交", from_status=previous)
         if failure_code:
             record.update(status="needs_human", preview=None, manual_reason=_FAILURE_REASONS[failure_code])
-        elif not isinstance(preview, dict) or not isinstance(preview.get("lines"), list):
-            record.update(status="needs_human", preview=None, manual_reason="报价预览结果缺失")
+        elif not _matches_lines(preview, record["lines"]):
+            record.update(status="needs_human", preview=None, manual_reason="报价预览结果缺失或明细不匹配")
         else:
             actions = {line.get("action") for line in preview["lines"] if isinstance(line, dict)}
             status = "need_info" if "ask_customer" in actions else "needs_human" if "manual_review" in actions else "preview"
