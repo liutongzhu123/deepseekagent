@@ -66,3 +66,58 @@ test('F4 a late review cannot replace batch results with the previous report', a
   assert.equal(page.uiState.currentReportData, null);
   assert.ok(!page.notified);
 });
+
+test('F4 a slow history request cannot replace the latest selection', async () => {
+  let release;
+  const page = screen(url => url.endsWith('/B') ? {id: 'B'} : new Promise(resolve => { release = resolve; }));
+  const slow = page.loadReport('A');
+  await page.loadReport('B');
+  release({id: 'A'});
+  await slow;
+  assert.equal(page.uiState.currentReportData.report_id, 'B');
+});
+
+test('F3 a cancelled task ignores an older poll and exposes a retry', async () => {
+  const id = 'task_20261220000000_1234abcd';
+  const task = {id, kind: 'report_audit', created_by: 'self', file_name: 'A.docx'};
+  let release;
+  const slow = new Promise(resolve => { release = resolve; });
+  const results = [slow, {}, {...task, status: 'cancelled'}];
+  const page = screen(() => results.shift());
+  page.uiState.me = {username: 'self'};
+  const nodes = {};
+  page.document.getElementById = key => nodes[key] ??= {classList: {remove() {}}};
+  const pending = page.watchReportJob(id, 0);
+  await page.watchReportJob(id, 0, 'cancel');
+  release({...task, status: 'succeeded', result: {report_id: 'old'}});
+  await pending;
+  assert.equal(nodes.reportJobAction.textContent, '重试审核');
+  assert.equal(nodes.auditBtn.disabled, false);
+  assert.ok(!page.uiState.currentReportData);
+});
+
+test('F2 permission loss clears the resume marker and hides the old job', async () => {
+  const page = screen(async () => { throw Object.assign(new Error(), {statusCode: 404}); });
+  page.uiState.me = {username: 'self'};
+  const markers = new Map();
+  page.sessionStorage = {setItem: (k, v) => markers.set(k, v), removeItem: k => markers.delete(k)};
+  const hidden = new Set();
+  const nodes = {};
+  page.document.getElementById = key => nodes[key] ??= {classList: {
+    remove() {}, add: cls => { if (cls === 'hidden') hidden.add(key); },
+  }};
+  await page.watchReportJob('task_20261220000000_1234abcd', 0);
+  assert.equal(markers.size, 0);
+  assert.ok(hidden.has('reportJob'));
+  assert.equal(nodes.auditBtn.disabled, false);
+});
+
+test('F1 a paused poll keeps submission locked until the job is resolved', async () => {
+  const page = screen(async () => { throw new Error('offline'); });
+  page.uiState.me = {username: 'self'};
+  const nodes = {};
+  page.document.getElementById = key => nodes[key] ??= {classList: {remove() {}}};
+  await page.watchReportJob('task_20261220000000_1234abcd', 0);
+  assert.equal(nodes.reportJobAction.textContent, '恢复进度');
+  assert.equal(nodes.auditBtn.disabled, true);
+});

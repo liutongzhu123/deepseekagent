@@ -892,6 +892,115 @@ async function reviewFinding(reportId, ruleId, status) {
   renderReport(state.currentReportData);
   toast(`已标记 ${ruleId}：${REVIEW_LABELS[status] || status}`, 'info');
 }
+// F1 Duplicate uploads after a lost response must reuse the operation for this file and project.
+// F2 Restore only this user's own single-report job. Discard inaccessible jobs.
+// F3 Lost polls are resumable. Cancel and retry invalidate older polls.
+// F4 A late result must never replace a more recently selected history item.
+// F5 Synchronous and batch uploads keep their existing contracts.
+let reportView = 0;
+let jobWatch = 0;
+let pendingReport;
+const reportStages = {
+  queued: '等待审核', requeued: '重新排队', starting: '准备审核', load: '读取原件',
+  audit: '核对报告规则', semantic: '模型复核中', semantic_retry: '模型超时，正在重试一次',
+  save: '保存结果', succeeded: '审核完成', cancelled: '已取消', failed: '审核失败，请核对文件及授权',
+};
+function rememberReportJob(id) {
+  const key = 'report-job:' + state.me.username;
+  try {
+    if (id === undefined) return sessionStorage.getItem(key);
+    if (id) sessionStorage.setItem(key, id);
+    else sessionStorage.removeItem(key);
+  } catch { /* Browser storage is optional. */ }
+}
+async function submitReport(file, project) {
+  const form = new FormData();
+  form.append('file', file);
+  if (project) form.append('project', project);
+  const headers = {};
+  if (can('report:read')) {
+    if (pendingReport?.file !== file || pendingReport.project !== project) {
+      pendingReport = {file, project, key: createSecureOperationId('report', window.crypto)};
+    }
+    form.append('background', 'true');
+    headers['Idempotency-Key'] = pendingReport.key;
+  }
+  const result = await jsonFetch('api/v1/reports/audit', {method: 'POST', body: form, headers});
+  if (!result?.task_id && !result?.report_id) throw new Error('未收到审核编号');
+  pendingReport = null;
+  return result;
+}
+async function watchReportJob(id, view, action = '') {
+  if (!/^task_\d{14}_[a-f0-9]{8}$/.test(id)) {
+    rememberReportJob(null);
+    $('reportStatus').textContent = '任务编号无效，请查看审核历史';
+    return;
+  }
+  const token = ++jobWatch;
+  const path = 'api/v1/tasks/' + id;
+  const btn = $('reportJobAction');
+  const box = $('reportJob');
+  const label = $('reportJobStage');
+  function offer(text, handler) {
+    btn.textContent = text;
+    btn.disabled = false;
+    btn.onclick = handler;
+  }
+  rememberReportJob(id);
+  $('auditBtn').disabled = true;
+  box.classList.remove('hidden');
+  btn.disabled = true;
+  label.textContent = '正在更新进度…';
+  try {
+    if (action) await jsonFetch(path + '/' + action, {method: 'POST'});
+    for (let i = 0; i < 200 && token === jobWatch; i++) {
+      const task = await jsonFetch(path);
+      if (token !== jobWatch) return;
+      if (task.id !== id || task.kind !== 'report_audit' || task.created_by !== state.me.username) {
+        throw Object.assign(new Error(), {statusCode: 404});
+      }
+      $('reportJobName').textContent = task.file_name;
+      $('reportJobProgress').value = task.progress;
+      $('reportJobPercent').textContent = task.progress + '%';
+      label.textContent = reportStages[task.stage] || reportStages[task.status] || '审核中';
+      if (task.status === 'succeeded') {
+        const rid = task.result?.report_id;
+        if (!rid) throw new Error();
+        rememberReportJob(null);
+        $('auditBtn').disabled = false;
+        offer('查看结果', () => loadReport(rid).catch(showError));
+        if (view === reportView) loadReport(rid).catch(showError);
+        loadReports().catch(showError);
+        return;
+      }
+      if (['failed', 'cancelled'].includes(task.status)) {
+        rememberReportJob(null);
+        $('auditBtn').disabled = false;
+        offer('重试审核', () => watchReportJob(id, ++reportView, 'retry'));
+        return;
+      }
+      if (task.cancel_requested) {
+        label.textContent = '正在取消，等待当前步骤结束';
+        btn.disabled = true;
+      } else offer('取消任务', () => watchReportJob(id, view, 'cancel'));
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+  } catch (error) {
+    if (token !== jobWatch) return;
+    if ([403, 404].includes(error.statusCode)) {
+      rememberReportJob(null);
+      box.classList.add('hidden');
+      $('auditBtn').disabled = false;
+      $('reportStatus').textContent = '任务不可用，请确认项目与审核权限';
+      return;
+    }
+  }
+  if (token !== jobWatch) return;
+  label.textContent = '进度更新已暂停，后台可能仍在审核';
+  // F1 The accepted job still owns the submission slot until we know its outcome.
+  offer('恢复进度', () => watchReportJob(id, view));
+}
+
 async function waitForReportTask(taskId) {
   const stageLabels = { queued: '排队', load: '读取文件', audit: '审核中', save: '保存结果' };
   for (let attempt = 0; attempt < 150; attempt += 1) {
@@ -920,7 +1029,9 @@ async function loadReports() {
   renderReportHistory();
 }
 async function loadReport(reportId) {
+  const view = ++reportView;
   const record = await jsonFetch(`api/v1/reports/${encodeURIComponent(reportId)}`);
+  if (view !== reportView || record.id !== reportId) return;
   state.currentReport = record;
   const result = record.result || {};
   renderReport({
@@ -3590,6 +3701,12 @@ function bindEvents() {
     const files = Array.from($('reportFile').files || []);
     if (!files.length) { toast('请先选择 .docx 报告', 'info'); return; }
     const project = ($('reportProject').value || '').trim();
+    const view = ++reportView;
+    ++jobWatch;
+    rememberReportJob(null);
+    $('reportJob').classList.add('hidden');
+    $('reportJobName').textContent = $('reportJobPercent').textContent = '';
+    $('reportJobProgress').value = 0;
     busy($('auditBtn'), true, files.length > 1 ? '批量审核中…' : '审核中…');
     $('reportStatus').textContent = '';
     try {
@@ -3607,10 +3724,13 @@ function bindEvents() {
         $('reportStatus').textContent = `完成：${data.summary.stored} 份成功，${data.summary.failed} 份失败`;
         toast(`批量审核完成：${data.summary.stored} 份`);
       } else {
-        const form = new FormData();
-        form.append('file', files[0]);
-        if (project) form.append('project', project);
-        const data = await jsonFetch('api/v1/reports/audit', { method: 'POST', body: form });
+        const data = await submitReport(files[0], project);
+        if (data.task_id) {
+          busy($('auditBtn'), false);
+          watchReportJob(data.task_id, view);
+          return;
+        }
+        if (view !== reportView) return;
         state.currentReport = {
           id: data.report_id,
           project: data.project,
@@ -3628,10 +3748,12 @@ function bindEvents() {
         await loadReports();
       }
     } catch (error) {
-      $('reportStatus').textContent = '审核失败';
+      $('reportStatus').textContent = files.length === 1 && pendingReport?.file === files[0]
+        && (!error.statusCode || error.statusCode >= 500)
+        ? '未确认提交结果，请先查看审核历史。确认未完成后用原文件和项目重试' : '审核失败';
       showError(error);
     } finally {
-      busy($('auditBtn'), false);
+      if ($('reportJob').classList.contains('hidden')) busy($('auditBtn'), false);
     }
   });
   $('reportHistory').addEventListener('click', (event) => {
@@ -4579,6 +4701,10 @@ function boot() {
   loadMe().then((signedIn) => {
     if (!signedIn) return;
     switchTab(initialTab);
+    if (can('report:audit') && can('report:read')) {
+      const id = rememberReportJob();
+      if (id) watchReportJob(id, reportView);
+    }
     if (initialConfigSection && canConfig(initialConfigSection) && !$('panel-admin').classList.contains('hidden')) {
       syncAdminLocation('config', initialConfigSection);
       adminConfigLoad.then(() => {
