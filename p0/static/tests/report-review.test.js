@@ -161,3 +161,10 @@ test('F3 a noncontiguous selection remains partial in the workbench', () => {
   assert.match(html, /已摘录送审 44\/812 字符，请复核其余内容/);
   assert.match(html, /部分覆盖/);
 });
+
+test('segmented review flags cross-section checks and interrupted calls', () => {
+  const render = screen().renderStage2Strip;
+  const data = {status: 'ok', segments: 3, submitted_chars: 300, total_chars: 300};
+  assert.match(render({semantic: data}), /3 段.*跨段/);
+  assert.match(render({semantic: {...data, truncated: true, reason: 'segment_failed'}}), /分段失败.*300\/300/);
+});

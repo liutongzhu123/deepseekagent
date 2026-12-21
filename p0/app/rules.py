@@ -1270,7 +1270,15 @@ def _stage2_findings(
         if semantic_findings:
             findings.extend(_finding_from_dict(item) for item in semantic_findings)
         # F5 Preserve any model findings and flag partial coverage independently.
-        if semantic.get("truncated"):
+        if "segments" in semantic:
+            message = f"语义审核已完成 {semantic['segments']} 段，送审 {semantic['submitted_chars']}/{semantic['total_chars']} 字符"
+            if semantic["skipped_delimiters"]:
+                message += f"，另有 {semantic['skipped_delimiters']} 个换行用作分隔"
+            if semantic["truncated"]:
+                message += "，分段失败" if semantic["reason"] else "，达到分段上限"
+            findings.append(_semantic_finding("warn", "medium", message + "，需复核跨段关联",
+                                              suggestion="请核对跨段表头、结论和未覆盖部分"))
+        elif semantic.get("truncated"):
             scope = "摘录" if semantic.get("excerpted") else "前"
             message = f"语义审核仅覆盖脱敏文本{scope} {semantic['submitted_chars']} 字符，共 {semantic['total_chars']} 字符"
             findings.append(_semantic_finding("warn", "medium", message,
@@ -1283,6 +1291,8 @@ def _stage2_findings(
             findings.append(_semantic_finding("pass", "info", "语义审核完成，未发现明确问题"))
     else:
         reason = str(semantic.get("reason") or "semantic_unavailable")
+        if reason == "segment_failed":
+            reason = "首段审核失败，请人工复核全文"
         status = "skip" if semantic.get("status") == "skipped" else "warn"
         findings.append(
             _semantic_finding(
@@ -1297,7 +1307,7 @@ def _stage2_findings(
         "reason": semantic.get("reason", ""),
         "model": semantic.get("model", ""),
         "findings": len(semantic_findings),
-        **{name: semantic[name] for name in ("truncated", "excerpted", "submitted_chars", "total_chars") if name in semantic},
+        **{name: semantic[name] for name in ("truncated", "excerpted", "submitted_chars", "total_chars", "segments", "skipped_delimiters") if name in semantic},
     }
 
     return findings, {

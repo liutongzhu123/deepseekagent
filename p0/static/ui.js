@@ -681,9 +681,11 @@ function renderStage2Strip(stage2) {
   const dsl = stage2.dsl || {};
   const semantic = stage2.semantic || {};
   const statuses = partial.statuses || {};
-  const semanticTone = semantic.truncated ? 'warn' : semantic.status === 'ok' ? 'success' : semantic.status === 'error' ? 'warn' : 'neutral';
-  const semanticText = semantic.truncated ? '部分覆盖' : semantic.status === 'ok' ? '已运行' : semantic.status === 'error' ? '调用失败' : '未启用';
-  const semanticReason = semantic.truncated ? ` · ${semantic.excerpted ? '已摘录送审' : '已送审'} ${semantic.submitted_chars}/${semantic.total_chars} 字符，请复核其余内容`
+  const semanticTone = semantic.truncated || semantic.segments ? 'warn' : semantic.status === 'ok' ? 'success' : semantic.status === 'error' ? 'warn' : 'neutral';
+  const semanticText = semantic.reason === 'segment_failed' ? '分段失败' : semantic.truncated ? '部分覆盖' : semantic.status === 'ok' ? '已运行' : semantic.status === 'error' ? '调用失败' : '未启用';
+  const semanticReason = semantic.segments != null
+    ? ` · 完成 ${semantic.segments} 段 · ${semantic.submitted_chars}/${semantic.total_chars} 字符${semantic.skipped_delimiters ? `（另有 ${semantic.skipped_delimiters} 个分隔换行）` : ''}，请复核跨段关联${semantic.truncated ? '与未覆盖内容' : ''}`
+    : semantic.truncated ? ` · ${semantic.excerpted ? '已摘录送审' : '已送审'} ${semantic.submitted_chars}/${semantic.total_chars} 字符，请复核其余内容`
     : semantic.status === 'ok' ? '' : ` · ${semantic.reason || '未配置'}`;
   return `<div class="stage2-strip">
     <span class="pill info">阶段 2</span>

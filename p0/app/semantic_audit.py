@@ -45,6 +45,7 @@ class SemanticConfig:
     checks: dict[str, str] = field(default_factory=lambda: {key: key for key in CHECK_IDS})
     criteria: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_CRITERIA))
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    max_segments: int = 1
 
 
 def _yaml_config() -> dict:
@@ -65,7 +66,9 @@ def load_config() -> SemanticConfig:
     data = _yaml_config()
     checks = data.get("checks") if isinstance(data.get("checks"), dict) else {}
     criteria = data.get("criteria") if isinstance(data.get("criteria"), dict) else {}
+    segments = os.getenv("P0_SEMANTIC_SEGMENTS", "")
     return SemanticConfig(
+        max_segments=int(segments) if segments in tuple("12345678") else 1,
         enabled=os.getenv("P0_SEMANTIC_ENABLED", "0") == "1" or bool(data.get("enabled")),
         api_key=os.getenv("DEEPSEEK_API_KEY", ""),
         base_url=os.getenv("P0_SEMANTIC_BASE_URL", str(data.get("base_url") or "https://api.deepseek.com")),
@@ -228,6 +231,72 @@ def _verify_quotes(findings: list[dict], parts: list[str]) -> None:
             raise ValueError("语义证据无法在单段送审原文中定位，请人工复核")
 
 
+# F1 Opt in, never exceed the per-report cap. F2 Keep rows together and
+# count source characters once. F3 Stop on failure, retaining earlier evidence.
+# F4 Keep one review key per rule without discarding independent findings.
+def _segments(text, cfg, data, post):
+    headers = {}
+    if data:
+        start = len(text)
+        for table in reversed(data.tables):
+            rows = [redact(" | ".join(c.text.strip() for c in row if c and c.text.strip())) for row in table]
+            rows = [r for r in rows if r]
+            if not rows:
+                continue
+            block = "\n".join(rows)
+            if not text.endswith(block, 0, start):
+                break
+            start -= len(block)
+            offset = start + len(rows[0]) + 1
+            header = rows[0] + "\n"
+            for row in rows[1:]:
+                if len(header) >= cfg.max_chars or offset >= cfg.max_chars * cfg.max_segments + 8:
+                    break
+                headers[offset] = header
+                offset += len(row) + 1
+            start -= 1
+    offset = count = skipped = 0
+    merged = {}
+    reason = ""
+    while offset < len(text) and count < cfg.max_segments:
+        header = headers.get(offset, "")
+        size = cfg.max_chars
+        if len(header) + len(text[offset:offset + size].split("\n", 1)[0]) > size:
+            header = ""
+        end = min(len(text), offset + size - len(header))
+        if end < len(text) and text[end] != "\n":
+            boundary = text.rfind("\n", offset, end)
+            if boundary >= offset and text[offset:boundary].strip():
+                end = boundary + 1
+        chunk = text[offset:end]
+        result = _submit([header, chunk] if header else [chunk], cfg, post, True, separator="")
+        if result["status"] != "ok":
+            reason = "segment_failed"
+            break
+        count += 1
+        offset = end
+        if text[offset:offset+1] == "\n":
+            offset += 1
+            skipped += 1
+        for item in result["findings"]:
+            key = item["rule_id"]
+            if key not in merged:
+                merged[key] = item.copy()
+                for name in ("evidence", "message", "suggestion"):
+                    merged[key][name] = ""
+            current = merged[key]
+            for name in ("evidence", "message", "suggestion"):
+                if item[name]:
+                    current[name] += f"【第{count}段】{item[name]}\n"
+            if item["status"] == "fail":
+                current["status"] = "fail"
+            levels = ["low", "medium", "high"]
+            current["severity"] = max(current["severity"], item["severity"], key=levels.index)
+    return dict(status="ok" if count else "error", model=cfg.model, segments=count, reason=reason,
+                findings=list(merged.values()), manual_review_required=True, truncated=offset < len(text),
+                submitted_chars=offset-skipped, skipped_delimiters=skipped, total_chars=len(text))
+
+
 def audit_semantics(
     report_text: str,
     config: SemanticConfig | None = None,
@@ -243,13 +312,19 @@ def audit_semantics(
         return {"status": "skipped", "reason": "missing_api_key", "findings": []}
     if not (report_text or "").strip():
         return {"status": "skipped", "reason": "empty_report", "findings": []}
-    system_prompt, instruction = build_prompt(cfg)
     # F4 A bounded model input cannot certify the unseen suffix.
     redacted = redact(report_text)
     if cfg.max_chars <= 0:
         return {"status": "error", "reason": "invalid_max_chars", "findings": []}
+    if len(redacted) > cfg.max_chars and 2 <= cfg.max_segments <= 8:
+        return _segments(redacted, cfg, data, post)
     parts = select_parts(redacted, cfg.max_chars, data)
-    submitted = GAP.join(parts)
+    return _submit(parts, cfg, post, data is not None, total=len(redacted))
+
+
+def _submit(parts, cfg, post, strict, *, total=0, separator=GAP):
+    system_prompt, instruction = build_prompt(cfg)
+    submitted = separator.join(parts)
     payload = {
         "model": cfg.model,
         "temperature": 0,
@@ -281,21 +356,21 @@ def audit_semantics(
         content = qwen_local.audit_content(choice, submitted) if structured else choice["message"]["content"]
         if not isinstance(content, str):
             raise ValueError("invalid semantic content")
-        findings = _parse_findings(content, cfg.checks, strict=data is not None)
-        if data is not None:
-            _verify_quotes(findings, parts)
+        findings = _parse_findings(content, cfg.checks, strict=strict)
+        if strict:
+            _verify_quotes(findings, parts if separator else parts[-1:])
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         return {"status": "error", "reason": f"transport: {exc}", "findings": []}
     except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
         return {"status": "error", "reason": f"schema: {exc}", "findings": []}
     provider = "local" if model_endpoint.is_local_endpoint(cfg.base_url) else "deepseek"
     result = {"status": "ok", "provider": provider, "model": cfg.model, "findings": findings}
-    if len(submitted) < len(redacted):
+    if len(submitted) < total:
         result["truncated"] = True
         if len(parts) > 1:
             result["excerpted"] = True
         result["submitted_chars"] = sum(map(len, parts))
-        result["total_chars"] = len(redacted)
+        result["total_chars"] = total
         result["manual_review_required"] = True
     if structured and not findings:
         result["manual_review_required"] = True
