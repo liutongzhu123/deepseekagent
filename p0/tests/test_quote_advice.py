@@ -96,3 +96,15 @@ def test_f3_quantity_evidence(enabled, monkeypatch):
     monkeypatch.setattr(sa, "_post_json", lambda *a: reply([dict(FLAG, issue="quantity")]))
     assert qa.advise([dict(ROW, unit="件")]) == [qa.UNAVAILABLE]
     assert "数量" in qa.advise([dict(ROW, unit="件", quantity=1.5)])[0]
+
+
+@pytest.mark.parametrize("field,value", [("unit", "13579"), ("unit", "客户公司甲"),
+                                        ("item_name", "13579元"), ("quantity", 13579)])
+def test_f2_misclassified_columns(enabled, monkeypatch, field, value):
+    def post(url, body, *args):
+        text = json.dumps(body, ensure_ascii=False)
+        if str(value) in text:
+            pytest.fail("unexpected free text or amount")
+        return reply([])
+    monkeypatch.setattr(sa, "_post_json", post)
+    assert qa.advise([dict(ROW, **{field: value})]) == ([qa.UNAVAILABLE] if field == "unit" else [])
