@@ -297,6 +297,40 @@ def _segments(text, cfg, data, post):
                 submitted_chars=offset-skipped, skipped_delimiters=skipped, total_chars=len(text))
 
 
+# F2 Never reconcile partial/multiple verdicts or a separate overall conclusion.
+# F3 Require a complete grounded measurement. F4 Keep other model issues and
+# surface the disagreement for review. F5 Use the exact R26 comparison.
+_MEASUREMENTS = {
+    "绝缘电阻": "resistance", "电阻": "resistance", "工作电流": "current", "电流": "current",
+    "扭矩": "torque", "转动阻力矩": "torque", "紧固扭矩": "torque", "位移": "length",
+    "厚度": "length", "压力": "pressure", "密封压力": "pressure", "闭合力": "force",
+    "拔出力": "force", "电压": "voltage",
+}
+
+
+def _verified_negative(text, evidence):
+    from . import format_rules as fmt
+
+    lines = text.strip().splitlines()
+    if len(lines) == 2 and re.fullmatch(
+        r"送检样品名称为([一-龥]{2,24})，本次实际被测产品名称为\1。", lines[0]
+    ):
+        lines = lines[1:]
+    if len(lines) != 1 or len(lines[0]) > 256:
+        return False
+    line = lines[0]
+    normalized = line.translate(fmt._REQ_TRANS)
+    match = fmt._PROSE_LIMIT.fullmatch(normalized)
+    if not match or not match["result"].startswith("不"):
+        return False
+    if not match["item"].endswith("要求") or "。" in line.rstrip("。"):
+        return False
+    dimension = _MEASUREMENTS.get(match["item"][:-2])
+    if not dimension or fmt._UNIT_CONVERSIONS.get(match["unit"], (None,))[0] != dimension:
+        return False
+    return (line.rstrip("。") in evidence and fmt._prose_status(normalized) == "pass")
+
+
 def audit_semantics(
     report_text: str,
     config: SemanticConfig | None = None,
@@ -319,7 +353,15 @@ def audit_semantics(
     if len(redacted) > cfg.max_chars and 2 <= cfg.max_segments <= 8:
         return _segments(redacted, cfg, data, post)
     parts = select_parts(redacted, cfg.max_chars, data)
-    return _submit(parts, cfg, post, data is not None, total=len(redacted))
+    result = _submit(parts, cfg, post, data is not None, total=len(redacted))
+    if data is not None and parts == [redacted] and not data.tables:
+        for issue in result["findings"]:
+            if issue["rule_id"] == "S03" and _verified_negative(redacted, issue["evidence"]):
+                result["verified_negative"] = redacted.strip().splitlines()[-1]
+                result["manual_review_required"] = True
+                result["findings"].remove(issue)
+                break
+    return result
 
 
 def _submit(parts, cfg, post, strict, *, total=0, separator=GAP):

@@ -168,3 +168,32 @@ test('segmented review flags cross-section checks and interrupted calls', () => 
   assert.match(render({semantic: data}), /3 段.*跨段/);
   assert.match(render({semantic: {...data, truncated: true, reason: 'segment_failed'}}), /分段失败.*300\/300/);
 });
+
+test('verified negative carries a review reminder without a false defect', () => {
+  const html = screen().renderStage2Strip({semantic: {status: 'ok', verified_negative: true}});
+  assert.match(html, /原判定一致/);
+  assert.match(html, /复核/);
+  assert.match(html, /pill warn/);
+});
+
+// F10 Review edits must use row-specific selectors, never a CSS selector as an ID.
+test('quote confirmation reads the edited row, preserving source and excluding price', () => {
+  const page = screen();
+  page.document.getElementById = () => null;
+  const rows = [{quantity: ' 3 ', item_name: '振动'}, {quantity: '2', item_name: '冲击试验'}];
+  page.document.querySelector = selector => {
+    const [, index, field] = selector.match(/^#quoteParseReview \[data-parse-index="(\d+)"\]\[data-parse-field="(\w+)"\]$/);
+    return {value: rows[index][field] ?? '件'};
+  };
+  vm.runInContext('parsedQuoteReview = {lines:[{source_row:2},{source_row:5,unit_price:777}]}', page);
+  const edits = page.collectQuoteParseEdits();
+  assert.equal(edits[0].quantity, 3);
+  assert.equal(edits[1].quantity, 2);
+  assert.equal(edits[1].source_row, 5);
+  assert.equal(edits[1].item_name, '冲击试验');
+  assert.ok(!('unit_price' in edits[1]));
+  rows[1].quantity = '0';
+  assert.throws(() => page.collectQuoteParseEdits(), /第 2 行数量/);
+  rows[1].quantity = '';
+  assert.equal(page.collectQuoteParseEdits()[1].quantity, null);
+});

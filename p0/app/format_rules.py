@@ -640,6 +640,7 @@ _UNIT_CONVERSIONS: dict[str, tuple[str, float | None]] = {
     "MW": ("power", 1e6),
     "Ω": ("resistance", 1.0),
     "kΩ": ("resistance", 1e3),
+    "MΩ": ("resistance", 1e6),  # F1 preserve SI prefix case, mΩ is different
     "r/min": ("speed", 1.0),
     "rpm": ("speed", 1.0),
     "J": ("energy", 1.0),

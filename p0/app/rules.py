@@ -1270,7 +1270,11 @@ def _stage2_findings(
         if semantic_findings:
             findings.extend(_finding_from_dict(item) for item in semantic_findings)
         # F5 Preserve any model findings and flag partial coverage independently.
-        if "segments" in semantic:
+        if semantic.get("verified_negative"):
+            findings.append(_semantic_finding(
+                "warn", "medium", "数值复算确认实测值超限，原不合格判定一致。模型意见有分歧，请复核",
+                evidence=semantic["verified_negative"], suggestion="请核对原文和限值方向，无需据此更改判定"))
+        elif "segments" in semantic:
             message = f"语义审核已完成 {semantic['segments']} 段，送审 {semantic['submitted_chars']}/{semantic['total_chars']} 字符"
             if semantic["skipped_delimiters"]:
                 message += f"，另有 {semantic['skipped_delimiters']} 个换行用作分隔"
@@ -1310,6 +1314,8 @@ def _stage2_findings(
         **{name: semantic[name] for name in ("truncated", "excerpted", "submitted_chars", "total_chars", "segments", "skipped_delimiters") if name in semantic},
     }
 
+    if semantic.get("verified_negative"):
+        semantic_meta["verified_negative"] = True
     return findings, {
         "partial": partial_meta,
         "dsl": dsl_meta,

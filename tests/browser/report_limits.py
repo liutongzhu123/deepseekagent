@@ -106,7 +106,76 @@ def journey(browser, origin, passwords):
     expect(strip).to_contain_text("语义部分覆盖")
     expect(strip).to_contain_text("请复核其余内容")
     assert not page.page_errors()
-    page.close()
+    # F8 A verified negative must surface as manual review, not a model defect.
+    # F9 Check coverage on the saved multi-part report and the narrow layout.
+    # F10 A missed quantity must still be shown. Confirm edits without changing prices.
+    import json
+    import os
+    from openpyxl import Workbook
+
+    negative = "绝缘电阻要求≥210 MΩ，实测206 MΩ，判定不合格。"
+    calls.clear()
+
+    def reply(url, body, headers, timeout):
+        text = body["messages"][1]["content"]
+        if "报告文本" in text:
+            calls.append("report")
+            content = {"findings": [dict(rule_id="S03", status="fail", message="质疑", evidence=negative)]
+                       if negative in text else []}
+        else:
+            calls.append("quote")
+            assert "1327" not in text and "合成样品" not in text
+            content = {"flags": []}
+        return dict(choices=[dict(message=dict(content=json.dumps(content)), finish_reason="stop")])
+
+    cfg.max_segments = 4
+    page.locator("#reportProject").fill(PROJECT)
+    with patch.object(semantic_audit, "load_config", return_value=cfg), patch.object(semantic_audit, "_post_json", reply):
+        buf = io.BytesIO()
+        doc = Document()
+        doc.add_paragraph(negative)
+        doc.save(buf)
+        for name, data, expected in [("negative.docx", buf.getvalue(), "复算与原判定一致"),
+                                     ("segments.docx", sample("说明段落\n"*45 + excess), "完成 2 段")]:
+            page.locator("#reportFile").set_input_files(dict(file, name=name, buffer=data))
+            with page.expect_response(endpoint + "audit") as audit:
+                page.locator("#auditBtn").click()
+            assert audit.value.status == 200
+            rid = audit.value.json()["report_id"]
+            expect(strip).to_contain_text(expected)
+            saved = page.request.get(endpoint + rid).json()["result"]
+            assert all(x["rule_id"] != "S03" for x in saved["findings"])
+            assert any(x["rule_id"] == "SEM" and x["status"] == "warn" for x in saved["findings"])
+        page.set_viewport_size({"width": 390, "height": 900})
+        expect(strip).to_contain_text("跨段")
+        expect(strip).to_be_visible()
+        assert not page.page_errors()
+        page.close()
+
+        manager = login(browser, origin, passwords, "business_manager", "orders")
+        manager.locator('.nav-item[data-tab="quote"]').click()
+        book = Workbook()
+        book.active.append(["序号", "样品名称", "检验标准", "检验项目", "单价（元）", "数量", "单位"])
+        book.active.append([1, "合成样品", "标准甲", "耐腐蚀试验", 1327, 1.5, "件"])
+        buf = io.BytesIO()
+        book.save(buf)
+        manager.locator("#quoteFile").set_input_files(dict(file, name="review.xlsx", buffer=buf.getvalue()))
+        manager.locator("#quoteDemoProject").fill(PROJECT)
+        base = origin + "/api/v1/quotes/"
+        with patch.dict(os.environ, P0_QUOTE_AI_REVIEW="1"), manager.expect_response(base + "parse") as parsed:
+            manager.locator("#quoteParseReviewBtn").click()
+        assert parsed.value.json()["items"][0]["unit_price"] == 1327
+        expect(manager.locator("#quoteParseReview")).to_contain_text("第 1 项 · 请核对数量")
+        manager.set_viewport_size({"width": 390, "height": 900})
+        manager.locator('[data-parse-field="quantity"]').fill("2")
+        with manager.expect_response(base + "review") as reviewed:
+            manager.locator("#quoteParseReviewConfirmBtn").click()
+        assert reviewed.value.json()["lines"][0]["quantity"] == 2
+        expect(manager.locator("#quoteParseReviewStatus")).to_contain_text("已记录复核")
+        assert calls == ["report"] * 3 + ["quote"] and not manager.page_errors()
+        manager.close()
+    print("VERDICT_QUOTE_OK negative=1 segments=2 quantity_review=1 widths=1440,390")
+
 
 
 # F1 Retry the same upload after dropping the accepted response.
