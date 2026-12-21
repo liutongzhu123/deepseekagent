@@ -170,11 +170,13 @@ def _iso(value: object) -> str:
     return str(value)
 
 
-def list_recent(*, created_by: str = "", limit: int = 10) -> list[dict]:
+def list_recent(*, created_by: str = "", limit: int = 10, kind: str = "") -> list[dict]:
     db.ensure_schema()
     statement = select(db.tasks).order_by(db.tasks.c.created_at.desc()).limit(max(1, min(int(limit), 50)))
     if created_by:
         statement = statement.where(db.tasks.c.created_by == created_by)
+    if kind:
+        statement = statement.where(db.tasks.c.kind == kind)
     with db.engine().connect() as conn:
         return [public(dict(row)) for row in conn.execute(statement).mappings()]
 

@@ -930,6 +930,83 @@ async function submitReport(file, project) {
   pendingReport = null;
   return result;
 }
+// F1/F2 Only display the current owner's approved single audits. F3 newest response wins.
+// F4 Restore a server task even after losing the tab's resume marker.
+let jobsRequest = 0;
+function refreshOpenJobs() {
+  if ($('myAuditJobs')?.open) refreshAuditJobs();
+}
+function auditJobGroup(task) {
+  if (['queued', 'running'].includes(task.status)) return 'active';
+  if (['failed', 'cancelled'].includes(task.status)) return 'retry';
+  if (task.status === 'succeeded' && task.result?.report_id) return 'done';
+  return '';
+}
+function openAuditJob(task) {
+  if (auditJobGroup(task) === 'done') {
+    loadReport(task.result.report_id).catch(showError);
+    return;
+  }
+  if ($('auditBtn').disabled) {
+    $('auditJobNotice').textContent = '请先处理当前审核任务';
+    return;
+  }
+  $('reportJobName').textContent = task.file_name;
+  $('reportJobPercent').textContent = '';
+  $('reportJobProgress').value = 0;
+  watchReportJob(task.id, ++reportView, auditJobGroup(task) === 'retry' ? 'retry' : '');
+}
+async function refreshAuditJobs() {
+  const seq = ++jobsRequest;
+  const notice = $('auditJobNotice');
+  const list = $('auditJobList');
+  const filter = $('auditJobFilter').value;
+  notice.textContent = '正在获取…';
+  list.replaceChildren();
+  try {
+    const data = await jsonFetch('api/v1/reports/tasks/recent');
+    if (seq !== jobsRequest) return;
+    const mine = data.tasks.filter(t => t.kind === 'report_audit' && t.created_by === state.me.username
+      && auditJobGroup(t) && (filter === 'all' || filter === auditJobGroup(t)));
+    notice.textContent = mine.length ? `最近 50 份中有 ${mine.length} 项` : '暂无匹配任务';
+    for (const task of mine) {
+      const group = auditJobGroup(task);
+      const stage = task.cancel_requested && group === 'active' ? '正在取消' : reportStages[task.stage];
+      const row = document.createElement('div');
+      row.className = 'audit-job-row';
+      const stamp = new Date(task.created_at).toLocaleString('zh-CN', {hour12: false});
+      const status = group === 'done' ? '已生成结果' : (stage || reportStages[task.status] || '审核中');
+      const info = [task.project || '未指定项目', stamp, status, group === 'active' ? task.progress + '%' : ''].filter(Boolean);
+      row.innerHTML = `<div><b>${escapeHtml(task.file_name)}</b><span class="muted">${escapeHtml(info.join(' · '))}</span></div>`;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-secondary btn-sm';
+      btn.textContent = {active: '跟踪进度', retry: '重试审核', done: '查看结果'}[group];
+      btn.onclick = () => openAuditJob(task);
+      row.append(btn);
+      list.append(row);
+    }
+  } catch (error) {
+    if (seq !== jobsRequest) return;
+    list.replaceChildren();
+    notice.textContent = error.statusCode === 503 ? '后台任务未启用，当前使用同步审核'
+      : [403, 404].includes(error.statusCode) ? '无权查看任务' : '暂时无法获取任务，请刷新';
+  }
+}
+function bindAuditJobs() {
+  const box = $('myAuditJobs');
+  box.classList.remove('hidden');
+  box.addEventListener('toggle', () => {
+    if (box.open) refreshAuditJobs();
+    else {
+      ++jobsRequest;
+      $('auditJobList').replaceChildren();
+    }
+  });
+  $('auditJobRefresh').addEventListener('click', refreshAuditJobs);
+  $('auditJobFilter').addEventListener('change', refreshAuditJobs);
+}
+
 async function watchReportJob(id, view, action = '') {
   if (!/^task_\d{14}_[a-f0-9]{8}$/.test(id)) {
     rememberReportJob(null);
@@ -953,6 +1030,7 @@ async function watchReportJob(id, view, action = '') {
   label.textContent = '正在更新进度…';
   try {
     if (action) await jsonFetch(path + '/' + action, {method: 'POST'});
+    refreshOpenJobs();
     for (let i = 0; i < 200 && token === jobWatch; i++) {
       const task = await jsonFetch(path);
       if (token !== jobWatch) return;
@@ -964,6 +1042,7 @@ async function watchReportJob(id, view, action = '') {
       $('reportJobPercent').textContent = task.progress + '%';
       label.textContent = reportStages[task.stage] || reportStages[task.status] || '审核中';
       if (task.status === 'succeeded') {
+        refreshOpenJobs();
         const rid = task.result?.report_id;
         if (!rid) throw new Error();
         rememberReportJob(null);
@@ -976,6 +1055,7 @@ async function watchReportJob(id, view, action = '') {
       if (['failed', 'cancelled'].includes(task.status)) {
         rememberReportJob(null);
         $('auditBtn').disabled = false;
+        refreshOpenJobs();
         offer('重试审核', () => watchReportJob(id, ++reportView, 'retry'));
         return;
       }
@@ -991,6 +1071,7 @@ async function watchReportJob(id, view, action = '') {
       rememberReportJob(null);
       box.classList.add('hidden');
       $('auditBtn').disabled = false;
+      refreshOpenJobs();
       $('reportStatus').textContent = '任务不可用，请确认项目与审核权限';
       return;
     }
@@ -4702,6 +4783,7 @@ function boot() {
     if (!signedIn) return;
     switchTab(initialTab);
     if (can('report:audit') && can('report:read')) {
+      bindAuditJobs();
       const id = rememberReportJob();
       if (id) watchReportJob(id, reportView);
     }
