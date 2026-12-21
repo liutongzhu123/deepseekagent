@@ -57,7 +57,7 @@ def test_f4_transport_and_cap(enabled, monkeypatch):
     monkeypatch.setattr(sa, "_post_json", post)
     assert qa.advise([ROW]) == [qa.UNAVAILABLE]
     assert qa.advise([ROW] * 41) == [qa.UNAVAILABLE]
-    assert qa.advise([dict(ROW, standard="甲" * 500)]) == [qa.UNAVAILABLE]
+    assert qa.advise([dict(ROW, item_name="甲" * 500)]) == [qa.UNAVAILABLE]
     assert len(calls) == 1
 
 
@@ -69,3 +69,30 @@ def test_f3_empty_refused_duplicate(enabled, monkeypatch):
     monkeypatch.setattr(sa, "_post_json", lambda *a: reply([dict(FLAG, line=2, issue="duplicate")]))
     assert "重复" in qa.advise([ROW, ROW])[0]
     assert qa.advise([ROW, dict(ROW, sample_name="另一件")]) == [qa.UNAVAILABLE]
+
+
+def test_f2_dvp_does_not_forward_derived_sample_or_contacts(enabled, monkeypatch, tmp_path):
+    from app.quote import parse_quote_bytes
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.active.append(["序号", "样品名称", "检验标准", "检验项目", "单价（元）", "数量", "单位"])
+    book.active.append([1, "客户甲秘密样品", "标准甲", "振动联系13800138000老师", 1327, 2, "件"])
+    path = tmp_path / "AB1234DVP.xlsx"
+    book.save(path)
+    items = parse_quote_bytes(path.read_bytes(), path.name).to_dict()["items"]
+    assert "秘密样品" in items[0]["standard"]
+    seen = []
+
+    def post(url, body, *args):
+        seen.append(json.dumps(body, ensure_ascii=False))
+        return reply([])
+    monkeypatch.setattr(sa, "_post_json", post)
+    assert qa.advise(items) == []
+    assert not any(v in seen[0] for v in ("秘密样品", "AB1234", "13800138000", "1327"))
+
+
+def test_f3_quantity_evidence(enabled, monkeypatch):
+    monkeypatch.setattr(sa, "_post_json", lambda *a: reply([dict(FLAG, issue="quantity")]))
+    assert qa.advise([dict(ROW, unit="件")]) == [qa.UNAVAILABLE]
+    assert "数量" in qa.advise([dict(ROW, unit="件", quantity=1.5)])[0]
