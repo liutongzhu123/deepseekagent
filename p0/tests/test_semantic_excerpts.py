@@ -68,3 +68,31 @@ def test_f5_too_small_for_table_keeps_prefix_and_warning():
     prompt, meta, checks = review(data, budget=4)
     assert prompt.endswith("检查样品") and meta["truncated"] and not meta.get("excerpted")
     assert "前 4 字符" in checks["SEM"]["message"]
+
+
+@pytest.mark.parametrize("lines", [
+    ["标题", "正文"*120, BAD], ["说明"*42, BAD, "尾部"*80],
+    ["说明"*38, BAD, "尾部"*80],
+])
+def test_f6_do_not_duplicate_or_starve_opening(lines):
+    prompt, meta, _ = review(ReportData("t", paragraphs=lines))
+    content = prompt.split("报告文本：\n")[1]
+    assert content.startswith("\n".join(lines)[:80]) and content.count(BAD) == 1
+    assert 80 <= meta["submitted_chars"] <= len(content) <= 160
+
+
+@pytest.mark.parametrize("mode", ["refusal", "length", "numeric", "duplicate", "tool", "multi"])
+def test_f7_malformed_answer_cannot_pass_or_hide_behind_deduplication(mode):
+    item = dict(rule_id="S03", message="问题", status="fail", evidence=BAD)
+    rows = {"numeric": [dict(item, evidence=7)], "duplicate": [item, dict(item, evidence="无此内容")]}.get(mode, [])
+    message = {"content": json.dumps({"findings": rows})}
+    if mode == "refusal":
+        message["refusal"] = "declined"
+    if mode == "tool":
+        message["tool_calls"] = [{}]
+    choice = dict(message=message, finish_reason="length" if mode == "length" else "stop")
+    cfg = SemanticConfig(enabled=True, api_key="fixture", base_url="https://example.invalid")
+    result = audit_report(ReportData("test", paragraphs=[BAD]), stage2=True, semantic_config=cfg,
+                          semantic_post=lambda *_: {"choices": [choice] * (2 if mode == "multi" else 1)})
+    assert result["stage2"]["semantic"]["status"] == "error"
+    assert any(f["rule_id"] == "SEM" and f["status"] == "warn" for f in result["findings"])

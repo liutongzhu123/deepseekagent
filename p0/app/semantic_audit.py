@@ -122,7 +122,7 @@ def build_prompt(cfg: SemanticConfig) -> tuple[str, str]:
     return cfg.system_prompt or DEFAULT_SYSTEM_PROMPT, "\n".join(lines)
 
 
-def _parse_findings(content: str, allowed: dict[str, str]) -> list[dict]:
+def _parse_findings(content: str, allowed: dict[str, str], *, strict=False) -> list[dict]:
     cleaned = content.strip()
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.S)
@@ -138,6 +138,8 @@ def _parse_findings(content: str, allowed: dict[str, str]) -> list[dict]:
         rule_id = str(item.get("rule_id") or "")
         if rule_id not in allowed:
             raise ValueError(f"unknown semantic rule {rule_id}")
+        if strict and (rule_id in seen or not isinstance(item.get("evidence"), str)):
+            raise ValueError("重复规则或无效证据格式")
         if rule_id in seen:
             # One finding per check keeps rule_id a stable review key in the workbench.
             continue
@@ -190,23 +192,33 @@ def select_parts(full: str, limit: int, data: ReportData | None) -> list[str]:
     """Use only slices of the redacted report. Reserve at least half for its opening."""
     if len(full) <= limit or data is None:
         return [full[:limit]]
+    # F6 Assign each source character to at most one excerpt. A line break
+    # near the start must not shrink the opening below half the budget.
     remaining = limit
-    tail = []
+    floor = (limit + 1) // 2
+    ranges = []
     for candidate in _candidates(data):
         part = redact(candidate)
         cost = len(GAP) + len(part)
-        if not part or part in tail or remaining - cost < limit // 2:
+        if not part or remaining - cost < floor:
             continue
-        if part in full[:limit // 2] or part not in full:
+        start = full.find(part)
+        end = start + len(part)
+        if start < 0 or any(start < b and end > a for a, b in ranges):
             continue
-        tail.append(part)
+        if start < floor:
+            floor = max(floor, end)
+            continue
+        ranges.append((start, end))
         remaining -= cost
-        if len(tail) >= 5:
+        if len(ranges) >= 5:
             break
-    if not tail:
+    if not ranges:
         return [full[:limit]]
-    split = full.rfind("\n", 0, remaining + 1)
-    return [full[:split if split > 0 else remaining], *tail]
+    ranges.sort()
+    remaining = min(remaining, ranges[0][0])
+    split = full.rfind("\n", floor, remaining + 1)
+    return [full[:split if split >= floor else remaining], *(full[a:b] for a, b in ranges)]
 
 
 def _verify_quotes(findings: list[dict], parts: list[str]) -> None:
@@ -257,11 +269,19 @@ def audit_semantics(
             {"Authorization": f"Bearer {cfg.api_key}"},
             cfg.timeout_seconds,
         )
-        choice = response["choices"][0]
+        # F7 Refusals and incomplete generations are not clean reviews.
+        choices = response["choices"]
+        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+            raise ValueError("模型应只返回一份结果")
+        choice = choices[0]
+        message = choice.get("message")
+        if (not isinstance(message, dict) or choice.get("finish_reason", "stop") != "stop"
+                or message.get("refusal") or message.get("tool_calls")):
+            raise ValueError("模型拒答或输出不完整")
         content = qwen_local.audit_content(choice, submitted) if structured else choice["message"]["content"]
         if not isinstance(content, str):
             raise ValueError("invalid semantic content")
-        findings = _parse_findings(content, cfg.checks)
+        findings = _parse_findings(content, cfg.checks, strict=data is not None)
         if data is not None:
             _verify_quotes(findings, parts)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
