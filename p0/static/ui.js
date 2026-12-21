@@ -1637,7 +1637,7 @@ async function beginQuoteParseReview() {
 function collectQuoteParseEdits() {
   if (!parsedQuoteReview) throw new Error('请先解析文件');
   return parsedQuoteReview.lines.map((line, index) => {
-    const value = (field) => $(`#quoteParseReview [data-parse-index="${index}"][data-parse-field="${field}"]`).value.trim();
+    const value = (field) => document.querySelector(`#quoteParseReview [data-parse-index="${index}"][data-parse-field="${field}"]`).value.trim();
     const quantityText = value('quantity');
     const quantity = quantityText ? Number(quantityText) : null;
     if (quantity !== null && (!Number.isFinite(quantity) || quantity <= 0)) throw new Error(`第 ${index + 1} 行数量必须大于 0，或留空待补`);
