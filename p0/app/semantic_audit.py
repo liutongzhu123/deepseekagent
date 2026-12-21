@@ -177,7 +177,11 @@ def audit_semantics(
     if not (report_text or "").strip():
         return {"status": "skipped", "reason": "empty_report", "findings": []}
     system_prompt, instruction = build_prompt(cfg)
-    submitted = redact(report_text)[:cfg.max_chars]
+    # F4 A bounded model input cannot certify the unseen suffix.
+    redacted = redact(report_text)
+    if cfg.max_chars <= 0:
+        return {"status": "error", "reason": "invalid_max_chars", "findings": []}
+    submitted = redacted[:cfg.max_chars]
     payload = {
         "model": cfg.model,
         "temperature": 0,
@@ -208,6 +212,11 @@ def audit_semantics(
         return {"status": "error", "reason": f"schema: {exc}", "findings": []}
     provider = "local" if model_endpoint.is_local_endpoint(cfg.base_url) else "deepseek"
     result = {"status": "ok", "provider": provider, "model": cfg.model, "findings": findings}
+    if len(submitted) < len(redacted):
+        result["truncated"] = True
+        result["submitted_chars"] = len(submitted)
+        result["total_chars"] = len(redacted)
+        result["manual_review_required"] = True
     if structured and not findings:
         result["manual_review_required"] = True
     return result
