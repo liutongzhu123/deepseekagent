@@ -111,7 +111,7 @@ def test_f2_misclassified_columns(enabled, monkeypatch, field, value):
 
 
 @pytest.mark.parametrize("qty,unit,issues", [(1.5, "件", ["数量"]), (2, "公里", ["单位"]),
-                                            (2, "件", []), (1.5, "小时", []), (0, "米", ["数量"])])
+                                            (2, "件", []), (1.5, "小时", []), (0, "米", ["数量", "单位"])])
 def test_f5_empty_model_fallback(enabled, monkeypatch, qty, unit, issues):
     monkeypatch.setattr(sa, "_post_json", lambda *a: reply([]))
     hints = qa.advise([dict(ROW, item_name="绝缘电阻测试", unit=unit, quantity=qty)])
