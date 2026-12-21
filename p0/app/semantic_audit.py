@@ -300,6 +300,14 @@ def _segments(text, cfg, data, post):
 # F2 Never reconcile partial/multiple verdicts or a separate overall conclusion.
 # F3 Require a complete grounded measurement. F4 Keep other model issues and
 # surface the disagreement for review. F5 Use the exact R26 comparison.
+_MEASUREMENTS = {
+    "绝缘电阻": "resistance", "电阻": "resistance", "工作电流": "current", "电流": "current",
+    "扭矩": "torque", "转动阻力矩": "torque", "紧固扭矩": "torque", "位移": "length",
+    "厚度": "length", "压力": "pressure", "密封压力": "pressure", "闭合力": "force",
+    "拔出力": "force", "电压": "voltage",
+}
+
+
 def _verified_negative(text, evidence):
     from . import format_rules as fmt
 
@@ -315,9 +323,10 @@ def _verified_negative(text, evidence):
     match = fmt._PROSE_LIMIT.fullmatch(normalized)
     if not match or not match["result"].startswith("不"):
         return False
-    if not re.fullmatch(r"[一-龥]{1,24}要求", match["item"]) or "。" in line.rstrip("。"):
+    if not match["item"].endswith("要求") or "。" in line.rstrip("。"):
         return False
-    if re.search(r"无效|参考|条件|作废|模拟|示例|假设|结论|判定|仅供|可能|撤销", match["item"]):
+    dimension = _MEASUREMENTS.get(match["item"][:-2])
+    if not dimension or fmt._UNIT_CONVERSIONS.get(match["unit"], (None,))[0] != dimension:
         return False
     return (line.rstrip("。") in evidence and fmt._prose_status(normalized) == "pass")
 

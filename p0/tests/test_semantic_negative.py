@@ -69,3 +69,14 @@ def test_f5_exact_boundary(text, verified):
     findings, meta = run(text, evidence=text)
     assert ("S03" not in findings) == verified
     assert bool(meta.get("verified_negative")) == verified
+
+
+@pytest.mark.parametrize("prefix", ["所有项目合格但", "原始数据已失效", "试样已报废", "整体验收通过但"])
+def test_f2_extra_verdict_in_measurement(prefix):
+    text = prefix + BAD
+    assert "S03" in run(text, evidence=text)[0]
+
+
+def test_f2_wrong_physical_dimension():
+    text = BAD.replace("MΩ", "A")
+    assert "S03" in run(text, evidence=text)[0]
