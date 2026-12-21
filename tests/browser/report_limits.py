@@ -82,6 +82,29 @@ def journey(browser, origin, passwords):
     row, = [r for r in book["问题清单"].values if r[1] == "R26"]
     assert row[3] == "失败" and "第2段" in row[5] and excess in row[7] and row[9] == "采纳"
     book.close()
+    # F7 An extracted tail remains a partial review, including after a history reload.
+    from app import semantic_audit
+    from unittest.mock import patch
+
+    calls = []
+    def local_reply(url, payload, headers, timeout):
+        submitted = payload["messages"][1]["content"].split("报告文本：\n")[-1]
+        calls.append(excess in submitted and len(submitted) <= 160)
+        return {"choices": [{"message": {"content": '{"findings":[]}'}, "finish_reason": "stop"}]}
+
+    cfg = semantic_audit.SemanticConfig(enabled=True, base_url=origin + "/v1", api_key="fixture", max_chars=160)
+    with patch.object(semantic_audit, "load_config", return_value=cfg), patch.object(semantic_audit, "_post_json", local_reply):
+        page.locator("#reportFile").set_input_files(dict(file, name="tail.docx", buffer=sample("说明段落\n"*80 + excess)))
+        with page.expect_response(endpoint + "audit") as audit:
+            page.locator("#auditBtn").click()
+        assert audit.value.status == 200 and calls == [True]
+        rid = audit.value.json()["report_id"]
+    strip = page.locator("#reportResult .stage2-strip")
+    expect(strip).to_contain_text("已摘录送审")
+    page.reload()
+    page.locator(f'#reportHistory [data-report-id="{rid}"]').click()
+    expect(strip).to_contain_text("语义部分覆盖")
+    expect(strip).to_contain_text("请复核其余内容")
     assert not page.page_errors()
     page.close()
 
