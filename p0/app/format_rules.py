@@ -822,7 +822,11 @@ def _select_case(text, target):
 
 # F1 A numbered trial may introduce a measurement with a neutral process description.
 # Keep conditional, conflicting or example text in manual review.
-_TRIAL = re.compile(r"^(?:试验|检验|检测)记录第[1-9]\d{0,5}组,\s*(?:([\u4e00-\u9fff]{1,36}后(?:复测|测量|检测)),\s*)?")
+_TRIAL = re.compile(r"^(?:试验|检验|检测)记录第[1-9]\d{0,5}组,\s*")
+_PROCESS = re.compile(
+    r"([\u4e00-\u9fff]{1,16})经过(?:装配|压缩|拉伸|弯折|冷却|静置|浸泡|振动)"
+    r"(?:与(?:回弹|冷却|静置|恢复))?后(?:复测|测量|检测),\s*"
+)
 
 
 def _prose_cases(text):
@@ -830,10 +834,14 @@ def _prose_cases(text):
         return ["warn"]
     prefix = _TRIAL.match(text)
     if prefix:
-        if (_AMBIGUOUS.search(prefix[0]) or _CONDITION.search(prefix[0])
-                or re.search("如|则|当|需|才|可|仅|适用|应|要求|限值|判定|实测|假|参考|预期|模拟|说明|反例|作废|无效|舍弃|忽略|重测前", prefix[0])):
-            return ["warn"]
         text = text[prefix.end():]
+        process = _PROCESS.match(text)
+        if process:
+            subject = process[1]
+            if (_AMBIGUOUS.search(subject) or _CONDITION.search(subject)
+                    or re.search("如|则|当|需|才|可|仅|应|假|参考|模拟|反例|无效|撤销|失效|报废|必要|忽略|舍弃", subject)):
+                return ["warn"]
+            text = text[process.end():]
     if text.count("实测") > 1:
         # No splitting on decimals, or sharing the last verdict with another item.
         parts = re.split(r"(?<=合格|符合|通过|要求)[。；;]\s*", text.rstrip("。；;"))
@@ -910,7 +918,7 @@ def r26_value_range(data: ReportData):
 
 # F6 Table discovery and column lookup must agree for unit-bearing and abbreviated headers.
 _RESULT_HEADERS = ("检验结果", "检测结果", "实测结果")
-_LIMIT_HEADERS = ("限值", "判定要求", "技术要求")
+_LIMIT_HEADERS = ("限值", "判定要求", "技术要求", "上限", "下限")
 
 
 def _header_indexes(header, tokens):
@@ -969,16 +977,19 @@ def _r26_rows(rows):
     def column(*names: str) -> int | None:
         return next((index for index, name in enumerate(header) if any(token in _norm_cell(name) for token in names)), None)
 
-    for tokens in (_RESULT_HEADERS, _LIMIT_HEADERS):
-        if len(_header_indexes(header, tokens)) > 1:
-            return _finding("R26", title, "warn", "medium", "检验结果或限值列不唯一，请人工核对",
-                            "、".join(header)[:360], section="检验结果表", cell="表头")
+    results = _header_indexes(header, _RESULT_HEADERS)
+    limits = _header_indexes(header, _LIMIT_HEADERS)
+    judgments = [i for i in _header_indexes(header, ("判定", "结论")) if i not in limits + results
+                 and "要求" not in header[i]]
+    if any(len(cols) > 1 for cols in (results, limits, judgments)) or set(results).intersection(limits):
+        return _finding("R26", title, "warn", "medium", "检验结果、限值或判定列不唯一，请人工核对",
+                        "、".join(header)[:360], section="检验结果表", cell="表头")
     columns = {
-        "result": column(*_RESULT_HEADERS),
+        "result": results[0] if results else None,
         "mean": column("检验均值", "平均值", "均值"),
-        "limit": column(*_LIMIT_HEADERS),
+        "limit": limits[0] if limits else None,
         # 「判定要求」是限值列，不能被当成判定列；判定列名不能含「要求」。
-        "judgment": next((index for index, name in enumerate(header) if "判定" in _norm_cell(name) and "要求" not in _norm_cell(name)), None),
+        "judgment": judgments[0] if judgments else None,
         "unit": column("单位"),
         "item": column("检验项目", "检测项目"),
         "sample": column("样品编号"),
@@ -1086,7 +1097,7 @@ def _r26_rows(rows):
                 )
             else:
                 uncovered.append(f"单位「{value_unit}」与「{requirement_unit}」无法可靠换算")
-        if requirement is None and re.search(rf"{_BOUND_OP}|以上|以下|±|~", _norm_cell(limit_text).translate(_REQ_TRANS)):
+        if requirement is None and re.search(rf"\d|{_BOUND_OP}|以上|以下|±|~", _norm_cell(limit_text).translate(_REQ_TRANS)):
             uncovered.append("判定要求存在歧义或格式不支持")
         if requirement is not None:
             limit_label = header[columns["limit"]] if columns["limit"] is not None else "判定要求"

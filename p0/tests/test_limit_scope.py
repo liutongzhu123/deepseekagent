@@ -203,3 +203,24 @@ def test_f6_ambiguous_header_and_conditional_prefix():
     assert r26_value_range(ReportData(file_name="demo", result_cells=rows)).status == "warn"
     text = "试验记录第3组，如有异常则在冷却后复测，位移≤2mm，实测3mm，判定合格。"
     assert r26_value_range(ReportData(file_name="demo", paragraphs=[text])).status == "warn"
+
+
+@pytest.mark.parametrize("headers,values,expected", [
+    (["下限", "上限"], ["≥1mm", "≤2mm"], "warn"),
+    (["下限值", "上限（mm）"], ["≥1mm", "≤2"], "warn"),
+    (["上限值"], ["2mm"], "warn"),
+    (["判定限值"], ["≤2mm"], "pass"),
+])
+def test_f6_limit_column_cannot_supply_verdict(tmp_path, headers, values, expected):
+    from app.docx_parser import Cell
+    data = result_tables(tmp_path, ["1mm"])
+    verdict = "不合格" if "判定限值" in headers else "合格"
+    data.tables.append([[Cell(s) for s in row] for row in [
+        ["检验结果", *headers, "判定"], ["3mm", *values, verdict]]])
+    assert r26_value_range(data).status == expected
+
+
+@pytest.mark.parametrize("process", ["必要时加热后测量", "数据已撤销后复测", "试样报废后复测"])
+def test_f1_unsuitable_context(process):
+    text = f"试验记录第3组，{process}，位移≤2mm，实测3mm，判定合格。"
+    assert r26_value_range(ReportData(file_name="demo", paragraphs=[text])).status == "warn"
