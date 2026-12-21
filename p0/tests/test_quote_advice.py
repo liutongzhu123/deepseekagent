@@ -1,0 +1,71 @@
+import json
+import pytest
+
+from app import quote_advice as qa, semantic_audit as sa
+
+
+ROW = dict(item_name="振动", standard="标准甲", quantity=2, unit="次", unit_price=13579,
+           source_row=11, sample_name="客户甲", note="不要上传")
+FLAG = dict(line=1, issue="unit", item="振动")
+
+
+@pytest.fixture
+def enabled(monkeypatch):
+    monkeypatch.setenv("P0_ENV", "test")
+    monkeypatch.setenv("P0_LOCAL_MODEL_ONLY", "0")
+    monkeypatch.setenv("P0_QUOTE_AI_REVIEW", "1")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "fixture")
+    monkeypatch.setenv("P0_SEMANTIC_ENABLED", "1")
+    monkeypatch.setenv("P0_SEMANTIC_BASE_URL", "https://example.invalid")
+
+
+def reply(flags, finish="stop"):
+    return {"choices": [{"finish_reason": finish, "message": {"content": json.dumps({"flags": flags})}}]}
+
+
+def test_f1_gate(enabled, monkeypatch):
+    monkeypatch.setattr(sa, "_post_json", lambda *a: pytest.fail("must not call"))
+    for key in ("P0_QUOTE_AI_REVIEW", "P0_SEMANTIC_ENABLED", "DEEPSEEK_API_KEY", "P0_ENV"):
+        with monkeypatch.context() as patch:
+            patch.setenv(key, "production" if key == "P0_ENV" else "")
+            assert bool(qa.advise([ROW])) == (key != "P0_QUOTE_AI_REVIEW")
+
+
+def test_f2_allowlist(enabled, monkeypatch):
+    def post(url, payload, headers, timeout):
+        body = json.dumps(payload, ensure_ascii=False)
+        assert not any(s in body for s in ("客户甲", "13579", "不要上传", "13800138000", "fixture"))
+        return reply([FLAG])
+    monkeypatch.setattr(sa, "_post_json", post)
+    row = dict(ROW, standard="联系 13800138000")
+    assert "第 1 项" in qa.advise([row])[0]
+    assert row["unit_price"] == 13579 and row["quantity"] == 2
+
+
+@pytest.mark.parametrize("bad", [dict(line=True), dict(line=2), dict(item="错"), dict(price=3),
+                                  dict(issue="price"), dict(issue="duplicate")])
+def test_f3_reject_invalid(enabled, monkeypatch, bad):
+    monkeypatch.setattr(sa, "_post_json", lambda *a: reply([{**FLAG, **bad}]))
+    assert qa.advise([ROW]) == [qa.UNAVAILABLE]
+
+
+def test_f4_transport_and_cap(enabled, monkeypatch):
+    calls = []
+    def post(*args):
+        calls.append(1)
+        raise TimeoutError("secret")
+    monkeypatch.setattr(sa, "_post_json", post)
+    assert qa.advise([ROW]) == [qa.UNAVAILABLE]
+    assert qa.advise([ROW] * 41) == [qa.UNAVAILABLE]
+    assert qa.advise([dict(ROW, standard="甲" * 500)]) == [qa.UNAVAILABLE]
+    assert len(calls) == 1
+
+
+def test_f3_empty_refused_duplicate(enabled, monkeypatch):
+    monkeypatch.setattr(sa, "_post_json", lambda *a: reply([], "length"))
+    assert qa.advise([ROW]) == [qa.UNAVAILABLE]
+    monkeypatch.setattr(sa, "_post_json", lambda *a: reply([]))
+    assert qa.advise([ROW]) == []
+    monkeypatch.setattr(sa, "_post_json", lambda *a: reply([dict(FLAG, line=2, issue="duplicate")]))
+    assert "重复" in qa.advise([ROW, ROW])[0]
+    assert qa.advise([ROW, dict(ROW, sample_name="另一件")]) == [qa.UNAVAILABLE]
