@@ -70,3 +70,23 @@ def test_f4_multi():
     assert meta["findings"] == 1 and len(calls) == 3
     assert checks["S03"]["status"] == "fail" and checks["S03"]["severity"] == "high"
     assert all(s in checks["S03"]["evidence"] for s in ["首异常", "末异常"])
+
+
+def test_f2_exact_row_and_header_fit():
+    data = ReportData("t", tables=[[[Cell(s)] for s in ("表头", "1"*12, "2"*12)]])
+    calls, meta, _ = run(data, limit=3, size=12)
+    assert calls == ["表头\n", "1"*12, "2"*12]
+    assert not meta["truncated"] and meta["skipped_delimiters"] == 1
+    data = ReportData("t", tables=[[[Cell(s)] for s in ("表头", "1"*8, "2"*9)]])
+    assert run(data, size=12)[0][-1] == "表头\n" + "2"*9
+
+
+def test_f2_oversize_header_memory():
+    import tracemalloc
+    data = ReportData("t", tables=[[[Cell("表" * 4000)]] + [[Cell("甲")]] * 1500])
+    tracemalloc.start()
+    try:
+        run(data, limit=2, size=2000)
+        assert tracemalloc.get_traced_memory()[1] < 6_000_000
+    finally:
+        tracemalloc.stop()

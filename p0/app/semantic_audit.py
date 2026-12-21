@@ -248,20 +248,23 @@ def _segments(text, cfg, data, post):
                 break
             start -= len(block)
             offset = start + len(rows[0]) + 1
+            header = rows[0] + "\n"
             for row in rows[1:]:
-                headers[offset] = rows[0] + "\n"
+                if len(header) >= cfg.max_chars or offset >= cfg.max_chars * cfg.max_segments + 8:
+                    break
+                headers[offset] = header
                 offset += len(row) + 1
             start -= 1
-    offset = count = 0
+    offset = count = skipped = 0
     merged = {}
     reason = ""
     while offset < len(text) and count < cfg.max_segments:
         header = headers.get(offset, "")
         size = cfg.max_chars
-        if len(header) + len(text[offset:offset + size].split("\n", 1)[0]) + 1 > size:
+        if len(header) + len(text[offset:offset + size].split("\n", 1)[0]) > size:
             header = ""
         end = min(len(text), offset + size - len(header))
-        if end < len(text):
+        if end < len(text) and text[end] != "\n":
             boundary = text.rfind("\n", offset, end)
             if boundary >= offset and text[offset:boundary].strip():
                 end = boundary + 1
@@ -272,6 +275,9 @@ def _segments(text, cfg, data, post):
             break
         count += 1
         offset = end
+        if text[offset:offset+1] == "\n":
+            offset += 1
+            skipped += 1
         for item in result["findings"]:
             key = item["rule_id"]
             if key not in merged:
@@ -288,7 +294,7 @@ def _segments(text, cfg, data, post):
             current["severity"] = max(current["severity"], item["severity"], key=levels.index)
     return dict(status="ok" if count else "error", model=cfg.model, segments=count, reason=reason,
                 findings=list(merged.values()), manual_review_required=True, truncated=offset < len(text),
-                submitted_chars=offset, total_chars=len(text))
+                submitted_chars=offset-skipped, skipped_delimiters=skipped, total_chars=len(text))
 
 
 def audit_semantics(
