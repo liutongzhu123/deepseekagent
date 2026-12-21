@@ -681,9 +681,10 @@ function renderStage2Strip(stage2) {
   const dsl = stage2.dsl || {};
   const semantic = stage2.semantic || {};
   const statuses = partial.statuses || {};
-  const semanticTone = semantic.truncated || semantic.segments ? 'warn' : semantic.status === 'ok' ? 'success' : semantic.status === 'error' ? 'warn' : 'neutral';
+  const semanticTone = semantic.truncated || semantic.segments || semantic.verified_negative ? 'warn' : semantic.status === 'ok' ? 'success' : semantic.status === 'error' ? 'warn' : 'neutral';
   const semanticText = semantic.reason === 'segment_failed' ? '分段失败' : semantic.truncated ? '部分覆盖' : semantic.status === 'ok' ? '已运行' : semantic.status === 'error' ? '调用失败' : '未启用';
-  const semanticReason = semantic.segments != null
+  const semanticReason = semantic.verified_negative ? ' · 数值复算与原判定一致，模型有异议，请复核'
+    : semantic.segments != null
     ? ` · 完成 ${semantic.segments} 段 · ${semantic.submitted_chars}/${semantic.total_chars} 字符${semantic.skipped_delimiters ? `（另有 ${semantic.skipped_delimiters} 个分隔换行）` : ''}，请复核跨段关联${semantic.truncated ? '与未覆盖内容' : ''}`
     : semantic.truncated ? ` · ${semantic.excerpted ? '已摘录送审' : '已送审'} ${semantic.submitted_chars}/${semantic.total_chars} 字符，请复核其余内容`
     : semantic.status === 'ok' ? '' : ` · ${semantic.reason || '未配置'}`;

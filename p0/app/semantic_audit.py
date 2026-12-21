@@ -297,6 +297,31 @@ def _segments(text, cfg, data, post):
                 submitted_chars=offset-skipped, skipped_delimiters=skipped, total_chars=len(text))
 
 
+# F2 Never reconcile partial/multiple verdicts or a separate overall conclusion.
+# F3 Require a complete grounded measurement. F4 Keep other model issues and
+# surface the disagreement for review. F5 Use the exact R26 comparison.
+def _verified_negative(text, evidence):
+    from . import format_rules as fmt
+
+    lines = text.strip().splitlines()
+    if len(lines) == 2 and re.fullmatch(
+        r"送检样品名称为([一-龥]{2,24})，本次实际被测产品名称为\1。", lines[0]
+    ):
+        lines = lines[1:]
+    if len(lines) != 1 or len(lines[0]) > 256:
+        return False
+    line = lines[0]
+    normalized = line.translate(fmt._REQ_TRANS)
+    match = fmt._PROSE_LIMIT.fullmatch(normalized)
+    if not match or not match["result"].startswith("不"):
+        return False
+    if not re.fullmatch(r"[一-龥]{1,24}要求", match["item"]) or "。" in line.rstrip("。"):
+        return False
+    if re.search(r"无效|参考|条件|作废|模拟|示例|假设|结论|判定|仅供|可能|撤销", match["item"]):
+        return False
+    return (line.rstrip("。") in evidence and fmt._prose_status(normalized) == "pass")
+
+
 def audit_semantics(
     report_text: str,
     config: SemanticConfig | None = None,
@@ -319,7 +344,15 @@ def audit_semantics(
     if len(redacted) > cfg.max_chars and 2 <= cfg.max_segments <= 8:
         return _segments(redacted, cfg, data, post)
     parts = select_parts(redacted, cfg.max_chars, data)
-    return _submit(parts, cfg, post, data is not None, total=len(redacted))
+    result = _submit(parts, cfg, post, data is not None, total=len(redacted))
+    if data is not None and parts == [redacted] and not data.tables:
+        for issue in result["findings"]:
+            if issue["rule_id"] == "S03" and _verified_negative(redacted, issue["evidence"]):
+                result["verified_negative"] = redacted.strip().splitlines()[-1]
+                result["manual_review_required"] = True
+                result["findings"].remove(issue)
+                break
+    return result
 
 
 def _submit(parts, cfg, post, strict, *, total=0, separator=GAP):

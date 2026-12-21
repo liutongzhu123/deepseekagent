@@ -168,3 +168,10 @@ test('segmented review flags cross-section checks and interrupted calls', () => 
   assert.match(render({semantic: data}), /3 段.*跨段/);
   assert.match(render({semantic: {...data, truncated: true, reason: 'segment_failed'}}), /分段失败.*300\/300/);
 });
+
+test('verified negative carries a review reminder without a false defect', () => {
+  const html = screen().renderStage2Strip({semantic: {status: 'ok', verified_negative: true}});
+  assert.match(html, /原判定一致/);
+  assert.match(html, /复核/);
+  assert.match(html, /pill warn/);
+});
