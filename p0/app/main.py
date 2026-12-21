@@ -49,6 +49,9 @@ from . import customer_service_desk
 from . import customer_service_preview
 from . import customer_service_export
 from . import customer_business_rules
+from starlette.concurrency import run_in_threadpool
+
+from . import quote_advice
 from . import quote as quote_service
 from . import report_batch
 from . import crm, monitoring, quote_store, store, task_worker
@@ -2759,6 +2762,8 @@ async def parse_quote_file(
         result = quote_service.parse_quote_bytes(
             data, filename, rule_config=quote_config
         ).to_dict()
+        if project:
+            result["warnings"].extend(await run_in_threadpool(quote_advice.advise, result["items"]))
         result["source_sha256"] = hashlib.sha256(data).hexdigest()
         result["parse_token"] = _issue_quote_parse_token(
             user, result["source_sha256"], filename, project, quote_config

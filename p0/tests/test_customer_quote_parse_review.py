@@ -336,3 +336,19 @@ def test_crm_preview_accepts_only_exact_audited_review_rows(monkeypatch, tmp_pat
     assert response.status_code == 200, response.text
     assert response.json()["lines"][0]["price_status"] == "matched"
     assert review_id in response.json()["lines"][0]["line_id"]
+
+
+def test_advice_requires_authorized_project_and_preserves_price(monkeypatch, tmp_path):
+    from app import quote_advice
+    client = _client(monkeypatch, tmp_path)
+    content = _quote_bytes(tmp_path)
+    calls = []
+    monkeypatch.setattr(quote_advice, "advise", lambda rows: calls.append(len(rows)) or ["人工核对单位"])
+    for project, status in [("项目乙", 403), ("", 200), ("项目甲", 200)]:
+        result = client.post("/api/v1/quotes/parse", data={"project": project},
+                             files={"file": ("客户报价单.xlsx", content)})
+        assert result.status_code == status
+        assert calls == ([1] if project == "项目甲" else [])
+    assert "人工核对单位" in result.json()["warnings"]
+    assert result.json()["items"][0]["unit_price"] == 1200
+    assert result.json()["parse_token"]
