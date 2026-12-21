@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import model_endpoint, qwen_local
+from .docx_parser import ReportData
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config" / "semantic.yaml"
@@ -113,6 +114,10 @@ def build_prompt(cfg: SemanticConfig) -> tuple[str, str]:
         "2. 每个缺陷只报一条，选择最具体的 rule_id；不要把同一问题拆成多条。",
         "3. 只输出 JSON：{\"findings\":[{\"rule_id\":\"S01|S02|S03|S04\",\"status\":\"fail|warn\",\"severity\":\"high|medium|low\",\"message\":\"...\",\"evidence\":\"...\",\"suggestion\":\"...\"}]}。",
         "4. 同一处文本不一致只报一条；如果既像产品名称不一致又像检验项目不对应，优先报 S04（项目对应），不要重复报 S02。",
+        "5. S03 先按同一项目的单位、方向及边界比较，再核对原判定。≤、≥含等号。"
+        "超限且判不合格、符合限值且判合格均一致，不报错。不能只因数值超限就报错。",
+        "6. 表格优先按竖线分隔的同一行及表头核对。重复出现的单元格只报一次。"
+        "每个规则最多一条，evidence 逐字复制连续原文，表格保留竖线，禁止拼接不同摘录。",
     ]
     return cfg.system_prompt or DEFAULT_SYSTEM_PROMPT, "\n".join(lines)
 
@@ -162,10 +167,60 @@ def _parse_findings(content: str, allowed: dict[str, str]) -> list[dict]:
     return parsed
 
 
+# F1 Compare the verdict, not just the measurement (see prompt).
+# F2/F3 Keep intact evidence from beyond the prefix, without forwarding rule labels.
+# F4 Never accept a quote stitched across excerpts. F5 Fall back to a bounded prefix.
+GAP = "\n【非连续摘录】\n"
+
+
+def _candidates(data: ReportData):
+    from . import format_rules as fmt
+    from .docx_parser import _expand_table
+
+    for status, start, end, _ in fmt._paragraph_checks(data):
+        if status == "fail":
+            yield "\n".join(p.strip() for p in data.paragraphs[start:end+1] if p.strip())
+    for table in data.tables:
+        if table and fmt._r26_rows(_expand_table(table)).status == "fail":
+            lines = [" | ".join(c.text.strip() for c in row if c and c.text.strip()) for row in table]
+            yield "\n".join(filter(None, lines))
+
+
+def select_parts(full: str, limit: int, data: ReportData | None) -> list[str]:
+    """Use only slices of the redacted report. Reserve at least half for its opening."""
+    if len(full) <= limit or data is None:
+        return [full[:limit]]
+    remaining = limit
+    tail = []
+    for candidate in _candidates(data):
+        part = redact(candidate)
+        cost = len(GAP) + len(part)
+        if not part or part in tail or remaining - cost < limit // 2:
+            continue
+        if part in full[:limit // 2] or part not in full:
+            continue
+        tail.append(part)
+        remaining -= cost
+        if len(tail) >= 5:
+            break
+    if not tail:
+        return [full[:limit]]
+    split = full.rfind("\n", 0, remaining + 1)
+    return [full[:split if split > 0 else remaining], *tail]
+
+
+def _verify_quotes(findings: list[dict], parts: list[str]) -> None:
+    for finding in findings:
+        quote = finding["evidence"].strip()
+        if not quote or not any(quote in part for part in parts):
+            raise ValueError("语义证据无法在单段送审原文中定位，请人工复核")
+
+
 def audit_semantics(
     report_text: str,
     config: SemanticConfig | None = None,
     post: Callable[[str, dict, dict, int], dict] | None = None,
+    *, data: ReportData | None = None,
 ) -> dict:
     cfg = config or load_config()
     if not cfg.enabled:
@@ -181,7 +236,8 @@ def audit_semantics(
     redacted = redact(report_text)
     if cfg.max_chars <= 0:
         return {"status": "error", "reason": "invalid_max_chars", "findings": []}
-    submitted = redacted[:cfg.max_chars]
+    parts = select_parts(redacted, cfg.max_chars, data)
+    submitted = GAP.join(parts)
     payload = {
         "model": cfg.model,
         "temperature": 0,
@@ -206,6 +262,8 @@ def audit_semantics(
         if not isinstance(content, str):
             raise ValueError("invalid semantic content")
         findings = _parse_findings(content, cfg.checks)
+        if data is not None:
+            _verify_quotes(findings, parts)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         return {"status": "error", "reason": f"transport: {exc}", "findings": []}
     except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -214,7 +272,9 @@ def audit_semantics(
     result = {"status": "ok", "provider": provider, "model": cfg.model, "findings": findings}
     if len(submitted) < len(redacted):
         result["truncated"] = True
-        result["submitted_chars"] = len(submitted)
+        if len(parts) > 1:
+            result["excerpted"] = True
+        result["submitted_chars"] = sum(map(len, parts))
         result["total_chars"] = len(redacted)
         result["manual_review_required"] = True
     if structured and not findings:

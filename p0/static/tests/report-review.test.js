@@ -153,3 +153,11 @@ test('F5 a truncated semantic review is labelled incomplete', () => {
   assert.match(html, /12\/36/);
   assert.doesNotMatch(html, /语义已运行/);
 });
+
+test('F3 a noncontiguous selection remains partial in the workbench', () => {
+  const html = screen().renderStage2Strip({semantic: {
+    status: 'ok', truncated: true, excerpted: true, submitted_chars: 44, total_chars: 812,
+  }});
+  assert.match(html, /已摘录送审 44\/812 字符，请复核其余内容/);
+  assert.match(html, /部分覆盖/);
+});

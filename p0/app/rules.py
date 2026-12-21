@@ -1261,7 +1261,7 @@ def _stage2_findings(
     }
 
     semantic = semantic_audit.audit_semantics(
-        report_text(data),
+        report_text(data), data=data,
         config=semantic_config,  # type: ignore[arg-type]
         post=semantic_post,  # type: ignore[arg-type]
     )
@@ -1271,9 +1271,10 @@ def _stage2_findings(
             findings.extend(_finding_from_dict(item) for item in semantic_findings)
         # F5 Preserve any model findings and flag partial coverage independently.
         if semantic.get("truncated"):
-            message = f"语义审核仅覆盖脱敏文本前 {semantic['submitted_chars']} 字符，共 {semantic['total_chars']} 字符"
+            scope = "摘录" if semantic.get("excerpted") else "前"
+            message = f"语义审核仅覆盖脱敏文本{scope} {semantic['submitted_chars']} 字符，共 {semantic['total_chars']} 字符"
             findings.append(_semantic_finding("warn", "medium", message,
-                                              suggestion="请人工复核未送审的后续段落与表格"))
+                                              suggestion="请人工复核未送审的段落与表格"))
         elif not semantic_findings and semantic.get("manual_review_required"):
             # F6: an empty local trial result cannot certify a report.
             findings.append(_semantic_finding("warn", "medium", "本地试验模型未返回缺陷，需人工复核",
@@ -1296,7 +1297,7 @@ def _stage2_findings(
         "reason": semantic.get("reason", ""),
         "model": semantic.get("model", ""),
         "findings": len(semantic_findings),
-        **{name: semantic[name] for name in ("truncated", "submitted_chars", "total_chars") if name in semantic},
+        **{name: semantic[name] for name in ("truncated", "excerpted", "submitted_chars", "total_chars") if name in semantic},
     }
 
     return findings, {
