@@ -77,22 +77,38 @@ def _validate(reply, rows, items):
     return warnings
 
 
+# F5 A model may omit review prompts or time out. Keep checkable local
+# hints separate, never correct source amounts or assert a pricing error.
+def _local_hints(rows):
+    hints = []
+    for row in rows:
+        prefix = f"规则提示 · 第 {row['line']} 项 · "
+        if row["quantity"] == "非正数" or (row["quantity"] == "正小数" and row["unit"] == "件"):
+            hints.append(prefix + LABELS["quantity"])
+        if row["item"] == "绝缘电阻测试" and row["unit"] in {"公里", "米"}:
+            hints.append(prefix + LABELS["unit"])
+    return hints
+
+
 def advise(items):
     if os.getenv("P0_QUOTE_AI_REVIEW") != "1":
         return []
+    local = []
     try:
         cfg = semantic_audit.load_config()
         if not cfg.enabled or not cfg.api_key or not model_endpoint.endpoint_allowed(cfg.base_url):
-            return [UNAVAILABLE]
+            return local + [UNAVAILABLE]
         rows = _rows(items)
+        local = _local_hints(rows)
         content = json.dumps(rows, ensure_ascii=False, allow_nan=False)
         if len(content) > 8000:
-            return [UNAVAILABLE]
+            return local + [UNAVAILABLE]
         body = dict(model=cfg.model, temperature=0, response_format={"type": "json_object"},
                     max_tokens=1200, messages=[dict(role="system", content=PROMPT),
                                                dict(role="user", content=content)])
         reply = semantic_audit._post_json(cfg.base_url.rstrip("/") + "/chat/completions", body,
                                          {"Authorization": f"Bearer {cfg.api_key}"}, min(30, cfg.timeout_seconds))
-        return _validate(reply, rows, items)
+        ai = _validate(reply, rows, items)
+        return ai + [hint for hint in local if hint.replace("规则提示", "AI 提示") not in ai]
     except Exception:  # Fail closed without reflecting provider errors or model text.
-        return [UNAVAILABLE]
+        return local + [UNAVAILABLE]

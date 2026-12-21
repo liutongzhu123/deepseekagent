@@ -108,3 +108,26 @@ def test_f2_misclassified_columns(enabled, monkeypatch, field, value):
         return reply([])
     monkeypatch.setattr(sa, "_post_json", post)
     assert qa.advise([dict(ROW, **{field: value})]) == ([qa.UNAVAILABLE] if field == "unit" else [])
+
+
+@pytest.mark.parametrize("qty,unit,issues", [(1.5, "件", ["数量"]), (2, "公里", ["单位"]),
+                                            (2, "件", []), (1.5, "小时", []), (0, "米", ["数量"])])
+def test_f5_empty_model_fallback(enabled, monkeypatch, qty, unit, issues):
+    monkeypatch.setattr(sa, "_post_json", lambda *a: reply([]))
+    hints = qa.advise([dict(ROW, item_name="绝缘电阻测试", unit=unit, quantity=qty)])
+    assert len(hints) == len(issues)
+    for hint, field in zip(hints, issues):
+        assert "规则提示" in hint and field in hint
+
+
+def test_f5_preserve_fallback_on_timeout(enabled, monkeypatch):
+    def offline(*args):
+        raise TimeoutError
+    monkeypatch.setattr(sa, "_post_json", offline)
+    hints = qa.advise([dict(ROW, unit="件", quantity=1.5)])
+    assert hints == ["规则提示 · 第 1 项 · 请核对数量", qa.UNAVAILABLE]
+
+
+def test_f5_matching_ai_not_duplicated(enabled, monkeypatch):
+    monkeypatch.setattr(sa, "_post_json", lambda *a: reply([dict(FLAG, issue="quantity")]))
+    assert qa.advise([dict(ROW, unit="件", quantity=1.5)]) == ["AI 提示 · 第 1 项 · 请核对数量"]
