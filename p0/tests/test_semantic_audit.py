@@ -94,3 +94,28 @@ def test_prompt_payload_is_redacted():
     text = captured["payload"]["messages"][1]["content"]
     assert "LSVAA4187N2N12345" not in text
     assert "13800138000" not in text
+
+
+def test_long_f4_invalid_limit_sends_nothing():
+    for limit in (0, -1):
+        result = audit_semantics("正文", config=_config(max_chars=limit), post=lambda *_: 1/0)
+        assert result["status"] == "error" and result["reason"] == "invalid_max_chars"
+
+
+def test_long_f5_partial_text_never_grants_full_coverage():
+    from app.docx_parser import ReportData
+    from app.rules import audit_report
+
+    data = ReportData(file_name="long.docx", paragraphs=["检查样品", "位移≤2mm，实测3mm，判定合格。"])
+    issue = dict(rule_id="S01", status="warn", message="用词复核", evidence="检查样品")
+    for rows in ([], [issue]):
+        post = _ok_post(json.dumps({"findings": rows}))
+        result = audit_report(data, stage2=True, semantic_config=_config(max_chars=4), semantic_post=post)
+        checks = {f["rule_id"]: f for f in result["findings"]}
+        assert ("S01" in checks) == bool(rows)
+        assert checks["R26"]["status"] == "fail"
+        assert checks["SEM"]["status"] == "warn" and "前 4 字符" in checks["SEM"]["message"]
+        meta = result["stage2"]["semantic"]
+        assert meta["truncated"] and meta["submitted_chars"] == 4 < meta["total_chars"]
+    exact = audit_semantics("完整", config=_config(max_chars=2), post=_ok_post('{"findings":[]}'))
+    assert "truncated" not in exact and exact["status"] == "ok"

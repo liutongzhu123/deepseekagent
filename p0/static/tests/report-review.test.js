@@ -145,3 +145,11 @@ test('F3 another task cannot replace an active submission', () => {
   for (const status of ['queued', 'running', 'failed', 'cancelled']) page.openAuditJob({status});
   assert.match(nodes.auditJobNotice.textContent, /当前审核/);
 });
+
+test('F5 a truncated semantic review is labelled incomplete', () => {
+  const page = screen();
+  const html = page.renderStage2Strip({semantic: {status: 'ok', truncated: true, submitted_chars: 12, total_chars: 36}});
+  assert.match(html, /语义部分覆盖/);
+  assert.match(html, /12\/36/);
+  assert.doesNotMatch(html, /语义已运行/);
+});

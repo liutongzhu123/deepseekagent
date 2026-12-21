@@ -1269,11 +1269,16 @@ def _stage2_findings(
     if semantic.get("status") == "ok":
         if semantic_findings:
             findings.extend(_finding_from_dict(item) for item in semantic_findings)
-        elif semantic.get("manual_review_required"):
+        # F5 Preserve any model findings and flag partial coverage independently.
+        if semantic.get("truncated"):
+            message = f"语义审核仅覆盖脱敏文本前 {semantic['submitted_chars']} 字符，共 {semantic['total_chars']} 字符"
+            findings.append(_semantic_finding("warn", "medium", message,
+                                              suggestion="请人工复核未送审的后续段落与表格"))
+        elif not semantic_findings and semantic.get("manual_review_required"):
             # F6: an empty local trial result cannot certify a report.
             findings.append(_semantic_finding("warn", "medium", "本地试验模型未返回缺陷，需人工复核",
                                               suggestion="请核对原报告的限值、实测值和结论"))
-        else:
+        elif not semantic_findings:
             findings.append(_semantic_finding("pass", "info", "语义审核完成，未发现明确问题"))
     else:
         reason = str(semantic.get("reason") or "semantic_unavailable")
@@ -1291,6 +1296,7 @@ def _stage2_findings(
         "reason": semantic.get("reason", ""),
         "model": semantic.get("model", ""),
         "findings": len(semantic_findings),
+        **{name: semantic[name] for name in ("truncated", "submitted_chars", "total_chars") if name in semantic},
     }
 
     return findings, {

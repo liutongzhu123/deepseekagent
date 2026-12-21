@@ -132,3 +132,95 @@ def test_f4_counts_and_unique_evidence(tmp_path):
     second = "厚度≤1mm，实测2mm，判定合格。"
     finding = r26_value_range(docx(tmp_path, [text.replace("≥2N", "≥4N"), second]))
     assert "超限判合格 3 处" in finding.message and second in finding.evidence
+
+
+# Long reports F1 numbered context, F2 distinct tables, F3 conservative aggregation.
+@pytest.mark.parametrize("prefix,expected", [
+    ("试验记录第158组，", "fail"),
+    ("检验记录第42组，橡胶垫片经过压缩后测量，", "fail"),
+    ("检测记录第9组，若高温后复测，", "warn"),
+    ("试验记录第2组，作废后复测，", "warn"),
+    ("反面示例试验记录第1组，", "warn"),
+])
+def test_long_f1_record_prefix(prefix, expected):
+    data = ReportData(file_name="record", paragraphs=[prefix + "厚度≤2mm，实测3mm，判定合格。"])
+    assert r26_value_range(data).status == expected
+
+
+def result_tables(tmp_path, values, primary=False):
+    doc = Document()
+    doc.add_table(rows=1, cols=1)
+    for i, value in enumerate(values):
+        extra = ["评价员"] if primary and i == 0 else []
+        header = ["检验项目", "检验结果", "技术要求", "符合性判定"] + extra
+        line = ["位移", value, "≤2mm", "合格"] + (["甲"] if extra else [])
+        tbl = doc.add_table(rows=0, cols=len(header))
+        for row in [header, line]:
+            for cell, text in zip(tbl.add_row().cells, row, strict=True):
+                cell.text = text
+    path = tmp_path / "many.docx"
+    doc.save(path)
+    return parse_docx(path)
+
+
+@pytest.mark.parametrize("primary", [False, True])
+def test_long_f2_every_table_once(tmp_path, primary):
+    data = result_tables(tmp_path, ["1mm", "1.0mm", "3mm"], primary)
+    f = r26_value_range(data)
+    assert f.status == "fail" and "第4表" in f.location["cell"]
+    assert "检查 3 张" in f.message and "3mm" in f.evidence
+    assert "小数位数不一致" not in f.message
+
+
+@pytest.mark.parametrize("values,expected", [
+    (["1mm", "1.0mm"], "pass"), (["1mm", "待测"], "warn"),
+    (["3mm", "待测"], "fail"), (["待测", "待测"], "skip"),
+    (["1mm"] * 8 + ["4mm"], "fail"),
+])
+def test_long_f3_aggregate(tmp_path, values, expected):
+    f = r26_value_range(result_tables(tmp_path, values))
+    assert f.status == expected
+    if len(values) > 5:
+        assert "第10表" in f.evidence and "4mm" in f.evidence and "前 5 张" in f.evidence
+
+
+@pytest.mark.parametrize("heading,limit,value", [
+    ("检验结果（mm）", "技术要求", "3"),
+    ("检测结果(mm)", "技术要求", "3"),
+    ("实测结果", "限值", "3mm"),
+])
+def test_f6_units_and_short_headers(tmp_path, heading, limit, value):
+    from app.docx_parser import Cell
+    data = result_tables(tmp_path, ["1mm"])
+    data.tables.append([[Cell(s) for s in row] for row in [
+        ["检验项目", heading, limit, "判定"], ["位移", value, "≤2mm", "合格"], ["位移", value, "≤2mm", "合格"]]])
+    finding = r26_value_range(data)
+    assert finding.status == "fail" and "第3表" in finding.location["cell"]
+
+
+def test_f6_ambiguous_header_and_conditional_prefix():
+    rows = [["检验结果", "下限值", "上限值"], ["3mm", "≥1mm", "≤2mm"]]
+    assert r26_value_range(ReportData(file_name="demo", result_cells=rows)).status == "warn"
+    text = "试验记录第3组，如有异常则在冷却后复测，位移≤2mm，实测3mm，判定合格。"
+    assert r26_value_range(ReportData(file_name="demo", paragraphs=[text])).status == "warn"
+
+
+@pytest.mark.parametrize("headers,values,expected", [
+    (["下限", "上限"], ["≥1mm", "≤2mm"], "warn"),
+    (["下限值", "上限（mm）"], ["≥1mm", "≤2"], "warn"),
+    (["上限值"], ["2mm"], "warn"),
+    (["判定限值"], ["≤2mm"], "pass"),
+])
+def test_f6_limit_column_cannot_supply_verdict(tmp_path, headers, values, expected):
+    from app.docx_parser import Cell
+    data = result_tables(tmp_path, ["1mm"])
+    verdict = "不合格" if "判定限值" in headers else "合格"
+    data.tables.append([[Cell(s) for s in row] for row in [
+        ["检验结果", *headers, "判定"], ["3mm", *values, verdict]]])
+    assert r26_value_range(data).status == expected
+
+
+@pytest.mark.parametrize("process", ["必要时加热后测量", "数据已撤销后复测", "试样报废后复测"])
+def test_f1_unsuitable_context(process):
+    text = f"试验记录第3组，{process}，位移≤2mm，实测3mm，判定合格。"
+    assert r26_value_range(ReportData(file_name="demo", paragraphs=[text])).status == "warn"
