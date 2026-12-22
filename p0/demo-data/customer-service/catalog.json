@@ -68,6 +68,69 @@
         "record_id": "SYN-PRICE-003",
         "revision": "fixture-v1"
       }
+    },
+    {
+      "record_id": "SYN-TIER-A1",
+      "project_id": "SYN-PROJECT-ODOR",
+      "project_name": "合成内饰气味试验",
+      "sample_name": "合成饰板甲",
+      "item_name": "合成气味测试",
+      "standard": "SYN-STD-ODOR-001",
+      "unit": "件·次",
+      "minimum_quantity": 1,
+      "unit_price": 100,
+      "currency": "CNY",
+      "tax_inclusive": true,
+      "valid_from": "2000-01-01",
+      "valid_until": "2999-12-31",
+      "source": {
+        "system": "synthetic-fixture",
+        "record_id": "SYN-TIER-A1",
+        "revision": "fixture-v1"
+      },
+      "tier_group": "SYN-ODOR-A"
+    },
+    {
+      "record_id": "SYN-TIER-A5",
+      "project_id": "SYN-PROJECT-ODOR",
+      "project_name": "合成内饰气味试验",
+      "sample_name": "合成饰板甲",
+      "item_name": "合成气味测试",
+      "standard": "SYN-STD-ODOR-001",
+      "unit": "件·次",
+      "minimum_quantity": 5,
+      "unit_price": 80,
+      "currency": "CNY",
+      "tax_inclusive": true,
+      "valid_from": "2000-01-01",
+      "valid_until": "2999-12-31",
+      "source": {
+        "system": "synthetic-fixture",
+        "record_id": "SYN-TIER-A5",
+        "revision": "fixture-v1"
+      },
+      "tier_group": "SYN-ODOR-A"
+    },
+    {
+      "record_id": "SYN-TIER-B1",
+      "project_id": "SYN-PROJECT-ODOR",
+      "project_name": "合成内饰气味试验",
+      "sample_name": "合成饰板乙",
+      "item_name": "合成气味测试",
+      "standard": "SYN-STD-ODOR-001",
+      "unit": "件·次",
+      "minimum_quantity": 1,
+      "unit_price": 120,
+      "currency": "CNY",
+      "tax_inclusive": true,
+      "valid_from": "2000-01-01",
+      "valid_until": "2999-12-31",
+      "source": {
+        "system": "synthetic-fixture",
+        "record_id": "SYN-TIER-B1",
+        "revision": "fixture-v1"
+      },
+      "tier_group": "SYN-ODOR-B"
     }
   ],
   "schedules": [

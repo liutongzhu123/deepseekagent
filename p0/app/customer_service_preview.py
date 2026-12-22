@@ -81,6 +81,13 @@ def _mapping_for(catalog: dict, item_name: str) -> tuple[str, list[dict], bool]:
     return canonical, [_source_ref("name_mapping", item) for item in matches], False
 
 
+# F5 JSON booleans and overflowing numbers are not usable prices.
+def _price_number(value):
+    if isinstance(value, bool):
+        raise ValueError("无效单价")
+    return float(value)
+
+
 def _resolve_price(
     catalog: dict, request: dict, item_name: str, today: date
 ) -> tuple[str, dict | None, list[dict], list[dict]]:
@@ -93,7 +100,6 @@ def _resolve_price(
         and str(row.get("item_name") or "").strip() == item_name
         and str(row.get("standard") or "").strip() == str(request.get("standard") or "").strip()
         and str(row.get("unit") or "").strip() == unit
-        and (is_crm or float(row.get("minimum_quantity") or 0) <= quantity)
     ]
     sample_name = str(request.get("sample_name") or "").strip()
     sample_match_level = "not_provided"
@@ -110,12 +116,50 @@ def _resolve_price(
             # manual review; it is not an exact sample-level match.
             sample_match_level = "fallback"
     valid = [row for row in candidates if _valid_on(row, today)]
+    # F1–F4 Only explicit synthetic tiers use all-units pricing, per line.
+    if not is_crm:
+        applicable = []
+        floors = []
+        for row in candidates:
+            named = str(row.get("sample_name") or "").strip()
+            if (named and sample_name and named != sample_name) or (
+                    "tier_group" in row and (not named or named != sample_name)):
+                continue
+            floor = row.get("minimum_quantity", 0)
+            if not _valid_quantity(floor) and not (
+                    "tier_group" not in row and type(floor) in (int, float) and floor == 0):
+                if _valid_on(row, today):
+                    return "ambiguous", None, [_source_ref("crm_price", row)], []
+                continue
+            if floor <= quantity:
+                applicable.append(row)
+                if _valid_on(row, today):
+                    floors.append((floor, row))
+        candidates = applicable
+        valid = [row for _, row in floors]
+        if any("tier_group" in row for row in valid):
+            first = valid[0]
+            group = first.get("tier_group")
+            keys = ("tier_group", "currency", "tax_inclusive", "project_id", "project_name", "sample_name")
+            ids = {_source_ref("crm_price", row)["record_id"].strip() for row in valid}
+            consistent = (
+                "" not in ids and len(ids) == len(valid) and
+                isinstance(group, str) and group.strip()
+                and isinstance(first.get("currency"), str) and first["currency"].strip()
+                and all(isinstance(row.get("tax_inclusive"), bool)
+                        and all(row.get(k) == first.get(k) for k in keys) for row in valid)
+                and len({floor for floor, _ in floors}) == len(valid)
+            )
+            if consistent:
+                valid = [max(floors, key=lambda entry: entry[0])[1]]
+            elif len(valid) == 1:
+                return "ambiguous", None, [_source_ref("crm_price", first)], []
     if len(valid) > 1:
         price_candidates = []
         for row in valid:
             try:
-                candidate_price = float(row.get("unit_price"))
-            except (TypeError, ValueError):
+                candidate_price = _price_number(row.get("unit_price"))
+            except (TypeError, ValueError, OverflowError):
                 candidate_price = None
             if candidate_price is not None and (not math.isfinite(candidate_price) or candidate_price <= 0):
                 candidate_price = None
@@ -132,8 +176,8 @@ def _resolve_price(
     if len(valid) == 1:
         row = valid[0]
         try:
-            unit_price = float(row.get("unit_price") or 0)
-        except (TypeError, ValueError):
+            unit_price = _price_number(row.get("unit_price") or 0)
+        except (TypeError, ValueError, OverflowError):
             return "ambiguous", None, [_source_ref("crm_price", row)], []
         if not math.isfinite(unit_price) or unit_price <= 0:
             return "missing", None, [_source_ref("crm_price", row)], []
@@ -414,7 +458,7 @@ def resolve_preview(catalog: dict, requests: dict, today: date | None = None) ->
     warnings = (
         [
             "全量数据均为合成演示值，不得用于真实报价。",
-            "本预览只匹配事实来源，不计算总价、不评估阈值，也不应用折扣规则。",
+            "合成阶梯价按单行数量取已达到的最高起订档，不合并样品，不计算总价或额外折扣。",
         ]
         if is_synthetic
         else [
