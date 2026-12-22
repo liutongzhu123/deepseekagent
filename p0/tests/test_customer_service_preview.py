@@ -616,3 +616,61 @@ def test_price_review_does_not_claim_success_when_audit_write_fails(monkeypatch,
 
     assert response.status_code == 503
     assert "未能写入审计记录" in response.json()["detail"]
+
+
+# F1 each line has its own sample, threshold and composite unit. F2 tiers must agree.
+# F3 invalid floors never select a price. F4 CRM quantities are historical only.
+def tier(sample, floor, price, **changes):
+    rid = f"{sample}-{floor}"
+    return {**_line(sample_name=sample, unit="件·次"), "tier_group": "T1",
+            "minimum_quantity": floor, "unit_price": price, "currency": "CNY",
+            "tax_inclusive": True, "valid_until": "2099-12-31",
+            "source": {"system": "synthetic-fixture", "record_id": rid}, **changes}
+
+
+def resolve_tiers(catalog, prices, *lines):
+    return customer_service_preview.resolve_preview(
+        {**catalog, "prices": prices}, {**_requests({}), "lines": list(lines)},
+        today=date(2026, 1, 1))["lines"]
+
+
+def test_tiers_per_sample_and_unit(catalog):
+    prices = [tier("甲", 1, 100), tier("甲", 5, 80), tier("乙", 1, 200),
+              tier("甲", 6, 50, valid_until="2025-12-31")]
+    lines = [_line(sample_name=s, quantity=q, unit=u) for s, q, u in (
+        ("甲", 4.5, "件·次"), ("甲", 5, "件·次"), ("乙", 6, "件·次"),
+        ("甲", 6, "件·次"), ("甲", 6, "件"), ("丙", 6, "件·次"), ("", 5, "件·次"))]
+    result = resolve_tiers(catalog, prices, *lines)
+    assert [r["price_preview"]["unit_price"] for r in result[:4]] == [100, 80, 200, 80]
+    assert result[1]["source_refs"][0]["record_id"] == "甲-5"
+    assert all(r["price_status"] == "missing" for r in result[4:])
+
+
+@pytest.mark.parametrize("change", [
+    {"tier_group": ""}, {"tier_group": "T2"}, {"currency": "USD"},
+    {"tax_inclusive": False}, {"project_id": "different"}, {"minimum_quantity": 1},
+    {"minimum_quantity": None}, {"minimum_quantity": -1}, {"minimum_quantity": True},
+    {"minimum_quantity": "bad"}, {"minimum_quantity": float("inf")},
+])
+def test_conflicting_tiers_need_review(catalog, change):
+    row, = resolve_tiers(catalog, [tier("甲", 1, 100), tier("甲", 5, 80, **change)],
+                         _line(sample_name="甲", unit="件·次", quantity=5))
+    assert row["price_status"] == "ambiguous" and row["action"] == "manual_review"
+    assert row["price_preview"] is None
+
+
+def test_crm_never_uses_tiers(catalog):
+    catalog = {"dataset": {"kind": "crm_snapshot", "mode": "csv", "demo_only": False,
+                           "production_usable": False}, "schedules": [], "qualifications": [], "name_mappings": []}
+    prices = [tier("甲", f, 80, source={"system": "crm-readonly"}) for f in (1, 5)]
+    row, = resolve_tiers(catalog, prices, _line(sample_name="甲", unit="件·次", quantity=6))
+    assert row["price_status"] == "ambiguous"
+
+
+def test_demo_catalog_tiers():
+    requests = [_line(project_name="合成内饰气味试验", item_name="合成气味测试",
+                      standard="SYN-STD-ODOR-001", sample_name="合成饰板"+name,
+                      unit="件·次", quantity=q) for name, q in (("甲", 4), ("甲", 5), ("乙", 5))]
+    result = customer_service_preview.resolve_preview(
+        main._s1_demo_catalog(), {**_requests({}), "lines": requests})
+    assert [row["price_preview"]["unit_price"] for row in result["lines"]] == [100, 80, 120]
