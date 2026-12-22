@@ -674,3 +674,14 @@ def test_demo_catalog_tiers():
     result = customer_service_preview.resolve_preview(
         main._s1_demo_catalog(), {**_requests({}), "lines": requests})
     assert [row["price_preview"]["unit_price"] for row in result["lines"]] == [100, 80, 120]
+
+
+@pytest.mark.parametrize("change", [
+    {"unit_price": True}, {"unit_price": 10**400},
+    {"source": {"system": "synthetic-fixture", "record_id": "甲-1"}},
+    {"source": {"system": "synthetic-fixture", "record_id": " "}},
+])
+def test_invalid_tier_facts(catalog, change):
+    row, = resolve_tiers(catalog, [tier("甲", 1, 100), tier("甲", 5, 80, **change)],
+                         _line(sample_name="甲", unit="件·次", quantity=5))
+    assert row["action"] == "manual_review" and row["price_preview"] is None

@@ -81,6 +81,13 @@ def _mapping_for(catalog: dict, item_name: str) -> tuple[str, list[dict], bool]:
     return canonical, [_source_ref("name_mapping", item) for item in matches], False
 
 
+# F5 JSON booleans and overflowing numbers are not usable prices.
+def _price_number(value):
+    if isinstance(value, bool):
+        raise ValueError("无效单价")
+    return float(value)
+
+
 def _resolve_price(
     catalog: dict, request: dict, item_name: str, today: date
 ) -> tuple[str, dict | None, list[dict], list[dict]]:
@@ -134,7 +141,9 @@ def _resolve_price(
             first = valid[0]
             group = first.get("tier_group")
             keys = ("tier_group", "currency", "tax_inclusive", "project_id", "project_name", "sample_name")
+            ids = {_source_ref("crm_price", row)["record_id"].strip() for row in valid}
             consistent = (
+                "" not in ids and len(ids) == len(valid) and
                 isinstance(group, str) and group.strip()
                 and isinstance(first.get("currency"), str) and first["currency"].strip()
                 and all(isinstance(row.get("tax_inclusive"), bool)
@@ -149,8 +158,8 @@ def _resolve_price(
         price_candidates = []
         for row in valid:
             try:
-                candidate_price = float(row.get("unit_price"))
-            except (TypeError, ValueError):
+                candidate_price = _price_number(row.get("unit_price"))
+            except (TypeError, ValueError, OverflowError):
                 candidate_price = None
             if candidate_price is not None and (not math.isfinite(candidate_price) or candidate_price <= 0):
                 candidate_price = None
@@ -167,8 +176,8 @@ def _resolve_price(
     if len(valid) == 1:
         row = valid[0]
         try:
-            unit_price = float(row.get("unit_price") or 0)
-        except (TypeError, ValueError):
+            unit_price = _price_number(row.get("unit_price") or 0)
+        except (TypeError, ValueError, OverflowError):
             return "ambiguous", None, [_source_ref("crm_price", row)], []
         if not math.isfinite(unit_price) or unit_price <= 0:
             return "missing", None, [_source_ref("crm_price", row)], []
