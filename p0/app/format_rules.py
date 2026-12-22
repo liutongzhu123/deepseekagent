@@ -885,7 +885,84 @@ def _paragraph_checks(data):
         yield status, i, i+2, " / ".join(lines)
 
 
+# F1–F5 in test_verdict_links. Compare explicit item verdicts only, never an
+# overall conclusion. Duplicate names can belong to different samples.
+_NAMED_CLOSE = re.compile(r"(?:分项|检验|检测)?结论\s*[:：]\s*(.+?)。?")
+_ITEM_CLOSE = re.compile(r"([\u4e00-\u9fffA-Za-z0-9·()（）_-]{1,40}?)\s*[:：]?\s*(不?合格)")
+
+
+def _named_sources(data):
+    for n, table in enumerate(data.tables, 1):
+        if not table:
+            continue
+        header, *rows = _expand_table(table)
+        items = [i for i, h in enumerate(header) if h in ("检测项目", "检验项目", "项目")]
+        if not items or not _header_indexes(header, _RESULT_HEADERS):
+            continue
+        judgments = [i for i, h in enumerate(header) if h in ("判定", "符合性判定", "结论", "单项判定")]
+        unique = len(items) == len(judgments) == len(_header_indexes(header, _RESULT_HEADERS)) == 1
+        for r, row in enumerate(rows, 2):
+            for col in items:
+                verdict = row[judgments[0]] if unique else ""
+                yield row[col], verdict, f"第{n}表第{r}行"
+    for i, text in enumerate(data.paragraphs):
+        line = text.strip().translate(_REQ_TRANS)
+        m = _PROSE_LIMIT.fullmatch(line)
+        if m:
+            name = re.sub(r"(?:限值|要求|[:：])+$", "", m["item"])
+            body = i < len(data.paragraph_styles) and data.paragraph_styles[i].get("body_position") is not None
+            yield name, m["result"] if body and _prose_status(line) != "warn" else "", f"第{i+1}段"
+
+
 def r26_value_range(data: ReportData):
+    base = _r26_values(data)
+    claims = []
+    for i, text in enumerate(data.paragraphs):
+        m = _NAMED_CLOSE.fullmatch(text.strip())
+        if not m:
+            continue
+        parts = [p.strip() for p in re.split("[;；]", m[1].rstrip("；;"))]
+        matches = [_ITEM_CLOSE.fullmatch(p) for p in parts]
+        if not any(matches) or m[1].rstrip("；;") in ("合格", "不合格"):
+            continue
+        body = i < len(data.paragraph_styles) and data.paragraph_styles[i].get("body_position") is not None
+        for match, part in zip(matches, parts):
+            if match:
+                claims.append((match[1], match[2], f"第{i+1}段", body))
+            else:
+                claims.append((part[:40], "", f"第{i+1}段", False))
+    if not claims:
+        return base
+    excluded = any(re.search(r"示例|举例|反例|不适用|作废|无需判定|仅供参考", p) for p in data.paragraphs)
+    sources = {}
+    for name, verdict, span in _named_sources(data):
+        sources.setdefault(name, []).append((verdict, span))
+    totals = Counter(name for name, *_ in claims)
+    checks = {"fail": [], "warn": [], "pass": []}
+    for name, result, span, body in claims:
+        rows = sources.get(name, [])
+        source = "、".join(f"{pos}「{val[:24]}」" for val, pos in rows[:3]) or "无唯一来源"
+        status = "warn"
+        if (body and not excluded and totals[name] == len(rows) == 1
+                and rows[0][0] in ("合格", "不合格")):
+            status = "pass" if result == rows[0][0] else "fail"
+        checks[status].append((span, f"{span}「{name}{result}」对应{source}"))
+    bad, manual, ok = checks.values()
+    summary = f"分项结论冲突 {len(bad)}，待复核 {len(manual)}，一致 {len(ok)}"
+    details = "；".join(detail for group in checks.values() for _, detail in group[:3])
+    if base.status == "fail" or (not bad and (not manual or base.status == "warn")):
+        base.message += "；" + summary
+        base.evidence += "；" + details
+        return base
+    _, detail = (bad or manual)[0]
+    linked = _finding("R26", base.title, "fail" if bad else "warn", "medium", summary,
+                      f"{details}；{base.message}；{base.evidence}", "核对分项判定、样品及结论原文",
+                      section="分项结论", cell=detail[:100])
+    linked.location["page"] = 0
+    return linked
+
+
+def _r26_values(data: ReportData):
     table = _r26_table(data)
     results = {"fail": [], "warn": [], "pass": []}
     for status, start, end, line in _paragraph_checks(data):
