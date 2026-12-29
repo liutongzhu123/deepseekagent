@@ -17,7 +17,7 @@ const ROLE_NAMES = { customer: '新客户/小微客户', business_manager: '业�
 const ROLE_DESCRIPTIONS = {
   customer: '通过小程序办理本人企业的报价与委托',
   business_manager: '报价、委托审核、客户沟通与 CRM 报价维护',
-  admin: '知识库、基础资料、全局规则、账号与统计管理',
+  admin: '拥有全部功能：报告审核、标准解析与复核、报价助手、知识问答、客服与系统管理',
   technical: '排期项目库、加急规则与技术支持',
 };
 const FIELD_NAMES = { name: '实检项目', requirement: '技术要求', method: '试验方法' };

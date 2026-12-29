@@ -90,7 +90,8 @@ def test_synthetic_customer_workspace_journey(monkeypatch, tmp_path):
     pending = post(manager, f"{INQUIRIES}/{iid}/submit", {}, "submit-inquiry")["inquiry"]
     assert pending["status"] == "needs_human" and pending["preview"] is None
     queue = INQUIRIES + "/admin/queue"
-    assert admin.get(queue).status_code == 403
+    # The administrator role now reaches every queue; project scope still binds the managers.
+    assert [item["inquiry_id"] for item in admin.get(queue).json()["inquiries"]] == [iid]
     assert other.get(queue).json()["inquiries"] == []
     assert manager.get(queue).json()["inquiries"][0]["inquiry_id"] == iid
     base = f"{INQUIRIES}/admin/{iid}"
@@ -104,13 +105,12 @@ def test_synthetic_customer_workspace_journey(monkeypatch, tmp_path):
     replay = post(customer, DEMO + "/orders", order, "order", token=token, expected=201)
     assert replay["idempotent_replay"] and replay["order"]["order_id"] == oid
     orders = DEMO + "/admin/orders"
-    assert admin.get(orders).status_code == 403
-    row, = manager.get(orders).json()["orders"]
+    row, = admin.get(orders).json()["orders"]
+    assert manager.get(orders).json()["orders"][0]["order_id"] == oid
     review = {
         "decision": "approved", "reason": "合成委托复核", "expected_revision": row["revision"],
     }
-    post(admin, f"{orders}/{oid}/review", review, "forbidden-order", expected=403)
-    reviewed = post(manager, f"{orders}/{oid}/review", review, "order-approval")
+    reviewed = post(admin, f"{orders}/{oid}/review", review, "order-approval")
     assert reviewed["order"]["status"] == "approved"
     response = post(customer, f"{DEMO}/orders/{oid}/confirmation?registration_id={rid}",
                     {"decision": "accepted", "note": "合成确认"}, "confirm", token=token)
@@ -131,7 +131,7 @@ def test_synthetic_customer_workspace_journey(monkeypatch, tmp_path):
                              headers={"X-Demo-Access-Token": second["access_token"]})
     assert forbidden.status_code == 404
     desk = DEMO + "/admin/conversations"
-    assert admin.get(desk).status_code == 403
+    assert admin.get(desk).json()["conversations"][0]["conversation_id"] == cid
     assert manager.get(desk).json()["conversations"][0]["conversation_id"] == cid
     claimed = post(manager, f"{desk}/{cid}/claim", {"reason": "演示接单"}, "desk-claim")
     assert claimed["conversation"]["status"] == "assigned"
