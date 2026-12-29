@@ -1091,6 +1091,26 @@
   </div>
 </dialog>
 
+<dialog id="modalReviewGrant" class="modal">
+  <div class="modal-head">
+    <div><h2>审核授权</h2><p id="reviewGrantSub">为账号单独开通报告或标准相关权限。</p></div>
+    <button type="button" class="icon-btn" data-close="modalReviewGrant" aria-label="关闭"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="modal-body">
+    <div class="review-grant-choices" id="reviewGrantChoices">
+      <label><input type="checkbox" id="rgReportRead"><span><b>查看报告</b><small>打开报告列表，查看历史审核结果与导出。</small></span></label>
+      <label><input type="checkbox" id="rgReportAudit"><span><b>审核报告</b><small>上传报告并执行 AI 审核、作出采纳或驳回。</small></span></label>
+      <label><input type="checkbox" id="rgStandardReview"><span><b>复核标准</b><small>复核标准解析结果，确认后发布入库。</small></span></label>
+    </div>
+    <div class="field"><label for="reviewGrantReason">授权依据（必填）</label><input type="text" id="reviewGrantReason" autocomplete="off" placeholder="例如：质检部委托，承担报告审核职责"><span class="hint">授权会记入审计日志，请填写确认依据。</span></div>
+    <div class="muted" id="reviewGrantStatus"></div>
+  </div>
+  <div class="modal-foot">
+    <button type="button" class="btn btn-secondary" data-close="modalReviewGrant">取消</button>
+    <button type="button" class="btn btn-primary" id="reviewGrantSave">保存授权</button>
+  </div>
+</dialog>
+
 <dialog id="modalReset" class="modal small">
   <div class="modal-head">
     <div><h2>重置密码</h2><p id="resetSub">生成一次性临时密码。</p></div>
