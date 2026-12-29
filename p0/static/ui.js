@@ -1993,7 +1993,7 @@ function renderUsers() {
       <td>${projects}</td>
       <td>${status}${user.locked ? '<span class="pill danger">锁定</span>' : ''}</td>
       <td class="actions">
-        <button type="button" class="btn btn-secondary btn-sm" data-act="review-permissions" data-user="${username}" data-permissions="${escapeHtml((user.review_permissions || []).join(','))}">审核授权${(user.review_permissions || []).length ? ` (${user.review_permissions.length})` : ''}</button>
+        ${user.role === 'admin' ? '<span class="muted">管理员默认拥有全部权限</span>' : `<button type="button" class="btn btn-secondary btn-sm" data-act="review-permissions" data-user="${username}" data-permissions="${escapeHtml((user.review_permissions || []).join(','))}">审核授权${(user.review_permissions || []).length ? ` (${user.review_permissions.length})` : ''}</button>`}
         <button type="button" class="btn btn-secondary btn-sm" data-act="oidc" data-user="${username}" data-issuers="${escapeHtml((user.oidc_issuers || []).join('|'))}">SSO${user.oidc_linked ? '已绑定' : '未绑定'}</button>
         <button type="button" class="btn btn-secondary btn-sm" data-act="projects" data-user="${username}" data-projects="${escapeHtml((user.projects || []).join(','))}">${ic('folder')}项目</button>
         <button type="button" class="btn btn-secondary btn-sm" data-act="reset" data-user="${username}">${ic('key')}重置</button>
@@ -2725,8 +2725,21 @@ function openProjectModal(username, projects) {
   $('projectPresets').innerHTML = known.map((project) => `<button type="button" data-project="${escapeHtml(project)}">${escapeHtml(project)}</button>`).join('');
   openModal('modalProject');
 }
-function openResetModal(username) {
-  state.resetUser = username;
+const REVIEW_GRANT_FIELDS = [
+  ['report:read', 'rgReportRead'],
+  ['report:audit', 'rgReportAudit'],
+  ['standard:review', 'rgStandardReview'],
+];
+function openReviewGrantModal(username, permissions) {
+  state.reviewGrantUser = username;
+  const current = new Set((permissions || '').split(',').map((item) => item.trim()).filter(Boolean));
+  for (const [code, field] of REVIEW_GRANT_FIELDS) $(field).checked = current.has(code);
+  $('reviewGrantReason').value = '';
+  $('reviewGrantStatus').textContent = '';
+  $('reviewGrantSub').textContent = `为 @${username} 勾选要开通的权限；全部取消勾选并保存即撤销全部授权。`;
+  openModal('modalReviewGrant');
+}
+function openResetModal(username) {  state.resetUser = username;
   $('resetSub').textContent = `为 ${username} 生成一次性临时密码。`;
   $('resetResult').classList.add('hidden');
   $('resetNotice').classList.remove('hidden');
@@ -4599,25 +4612,7 @@ function bindEvents() {
         await loadAdmin();
       } catch (error) { showError(error); }
     } else if (button.dataset.act === 'review-permissions') {
-      const choices = ['report:read', 'report:audit', 'standard:review'];
-      const current = button.dataset.permissions || '';
-      const selected = window.prompt(`逐账号设置审核权限，输入逗号分隔的权限代码；留空撤销。\n可选：${choices.join(', ')}`, current);
-      if (selected === null) return;
-      const permissions = selected.split(/[,，\s]+/).filter(Boolean);
-      if (permissions.some((permission) => !choices.includes(permission))) {
-        toast('仅可设置列出的报告审核/标准复核权限', 'error');
-        return;
-      }
-      const reason = window.prompt('填写逐账号确认依据（必填）');
-      if (reason === null) return;
-      try {
-        await jsonFetch(`api/v1/auth/users/${encodeURIComponent(username)}/review-permissions`, {
-          method: 'PUT', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ permissions, reason }),
-        });
-        toast(`已更新 ${username} 的审核权限`);
-        await loadAdmin();
-      } catch (error) { showError(error); }
+      openReviewGrantModal(username, button.dataset.permissions || '');
     } else if (button.dataset.act === 'projects') {
       openProjectModal(username, button.dataset.projects || '');
     } else if (button.dataset.act === 'reset') {
@@ -4684,6 +4679,29 @@ function bindEvents() {
     const current = $('projectInput').value.split(/[,，\s]+/).filter(Boolean);
     if (!current.includes(button.dataset.project)) current.push(button.dataset.project);
     $('projectInput').value = current.join(', ');
+  });
+  $('reviewGrantSave').addEventListener('click', async () => {
+    if (!state.reviewGrantUser) return;
+    const permissions = REVIEW_GRANT_FIELDS.filter(([, field]) => $(field).checked).map(([code]) => code);
+    const reason = $('reviewGrantReason').value.trim();
+    if (!reason) {
+      $('reviewGrantStatus').textContent = '请填写授权依据（必填）。';
+      return;
+    }
+    busy($('reviewGrantSave'), true, '保存中…');
+    try {
+      await jsonFetch(`api/v1/auth/users/${encodeURIComponent(state.reviewGrantUser)}/review-permissions`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permissions, reason }),
+      });
+      closeModal('modalReviewGrant');
+      toast(permissions.length ? `已更新 ${state.reviewGrantUser} 的审核授权` : `已撤销 ${state.reviewGrantUser} 的全部审核授权`);
+      await loadAdmin();
+    } catch (error) {
+      $('reviewGrantStatus').textContent = error.message;
+    } finally {
+      busy($('reviewGrantSave'), false);
+    }
   });
   $('projectSave').addEventListener('click', async () => {
     if (!state.projectUser) return;

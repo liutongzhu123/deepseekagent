@@ -951,6 +951,12 @@ dialog.modal[open] { animation: modalIn .16s ease-out; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 22px 22px; }
 .project-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 10px; }
 .project-presets button { padding: 4px 9px; color: var(--brand); font-size: 11px; border: 1px solid #b2ddff; border-radius: 999px; background: #f5faff; }
+.review-grant-choices { display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px; }
+.review-grant-choices label { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.review-grant-choices label:hover { border-color: #b2ddff; background: #f5faff; }
+.review-grant-choices input[type="checkbox"] { margin-top: 2px; }
+.review-grant-choices b { display: block; font-size: 13px; }
+.review-grant-choices small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .temp-password { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid #b2ddff; border-radius: 9px; background: #f5faff; }
 .temp-password code { flex: 1; color: var(--ink); font-size: 15px; font-weight: 700; letter-spacing: .04em; }
 .toast-stack { position: fixed; right: 22px; bottom: 22px; z-index: 1000; display: flex; flex-direction: column; gap: 8px; width: min(380px, calc(100vw - 32px)); }
