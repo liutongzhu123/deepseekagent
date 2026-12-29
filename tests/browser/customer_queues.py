@@ -1,6 +1,7 @@
 """Synthetic four-queue smoke test with real Chromium + loopback FastAPI.
 F1 keep all writes in a disposable store, including customer-side API actions.
-F2 the admin and manager must not inherit each other's queue access.
+F2 the administrator holds full queue access; the manager must not inherit
+   admin-only views (registration review stays admin-only).
 F3 verify each click by response and by a subsequent authenticated read.
 F4 mobile navigation and the two confirmation filters must agree with the API.
 F5 no external delivery or credential-bearing diagnostics.
@@ -125,7 +126,8 @@ def journey(browser, customer, origin, passwords):
     post(customer, f"{DEMO}/registrations/{rid}/submit", {}, 200, token)
     registrations = origin + DEMO + "/admin/registrations"
     admin = login(browser, origin, passwords, "admin", "registrations")
-    assert admin.request.get(origin + DEMO + "/admin/orders").status == 403
+    # The administrator now holds full queue access (see role_policy.ADMIN_ALL_PERMISSIONS).
+    assert admin.request.get(origin + DEMO + "/admin/orders").status == 200
     click(admin, f"{registrations}/{rid}/review", "registration-decision", "approved", "registration", "approved")
     read(admin, registrations, "registrations", "approved")
     admin.close()
@@ -193,7 +195,7 @@ def run():
             browser = pw.chromium.launch(channel="chrome", args=["--no-proxy-server", "--disable-background-networking"])
             journey(browser, client, origin, passwords)
             browser.close()
-    print("QUEUES_OK queues=4 staff_ui_writes=7 denied=2 widths=1440,390")
+    print("QUEUES_OK queues=4 staff_ui_writes=7 denied=1 widths=1440,390")
 
 
 if __name__ == "__main__":

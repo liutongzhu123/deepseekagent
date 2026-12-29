@@ -1,5 +1,7 @@
 """R26 regression against a disposable workbench with real Chromium.
-F1 No audit before a named review grant. Never use a production account or store.
+F1 No audit before a named review grant. The administrator holds report
+   permissions by default, so the denial phase uses the manager account.
+   Never use a production account or store.
 F2 A stale result or lost evidence must not count as the uploaded document's verdict.
 F3 A local UI update alone does not prove that the review survived reload.
 F4 Downloaded Excel must preserve original evidence, location and review.
@@ -34,7 +36,9 @@ def journey(browser, origin, passwords):
 
     endpoint = origin + "/api/v1/reports/"
     excess = "质量损失率应不超过 2%，实测 3.5%，判定合格。"
-    page = login(browser, origin, passwords, "admin", "registrations")
+    auth.set_review_permissions("test-business_manager", ["report:read"],
+                                granted_by="fixture", reason="Synthetic report check")
+    page = login(browser, origin, passwords, "business_manager", "orders")
     page.locator('.nav-item[data-tab="report"]').click()
     expect(page.locator("#reportRoleNotice")).to_be_visible()
     expect(page.locator("#reportUploadCard")).to_be_hidden()
@@ -42,9 +46,9 @@ def journey(browser, origin, passwords):
     assert page.request.post(endpoint + "audit", multipart={"file": file}).status == 403
     assert not page.page_errors()
     page.close()
-    auth.set_review_permissions("test-admin", ["report:read", "report:audit"],
+    auth.set_review_permissions("test-business_manager", ["report:read", "report:audit"],
                                 granted_by="fixture", reason="Synthetic report check")
-    page = login(browser, origin, passwords, "admin", "registrations")
+    page = login(browser, origin, passwords, "business_manager", "orders")
     page.locator('.nav-item[data-tab="report"]').click()
     page.locator("#reportProject").fill(PROJECT)
     # F6 Cross-paragraph evidence and explicitly selected conditions must survive upload.
@@ -82,6 +86,8 @@ def journey(browser, origin, passwords):
     row, = [r for r in book["问题清单"].values if r[1] == "R26"]
     assert row[3] == "失败" and "第2段" in row[5] and excess in row[7] and row[9] == "采纳"
     book.close()
+    # A reload clears the project field; a restricted account must refill it.
+    page.locator("#reportProject").fill(PROJECT)
     # F7 An extracted tail remains a partial review, including after a history reload.
     from app import semantic_audit
     from unittest.mock import patch
@@ -186,9 +192,9 @@ def jobs_journey(browser, origin, passwords):
     from app import auth, task_worker
     from app.store import tasks
 
-    auth.set_review_permissions("test-admin", ["report:read", "report:audit"],
+    auth.set_review_permissions("test-business_manager", ["report:read", "report:audit"],
                                 granted_by="fixture", reason="Synthetic job check")
-    page = login(browser, origin, passwords, "admin", "registrations")
+    page = login(browser, origin, passwords, "business_manager", "orders")
     page.locator('.nav-item[data-tab="report"]').click()
     page.locator("#reportProject").fill(PROJECT)
     audit = origin + "/api/v1/reports/audit"
@@ -230,7 +236,7 @@ def jobs_journey(browser, origin, passwords):
     expect(jobs).to_contain_text("first.docx")
     jobs.get_by_text("重试审核").click()
     expect(button).to_have_text("取消任务")
-    page.evaluate("sessionStorage.removeItem('report-job:test-admin')")
+    page.evaluate("sessionStorage.removeItem('report-job:test-business_manager')")
     page.reload()
     expect(page.locator("#reportJob")).to_be_hidden()
     page.locator("#myAuditJobs summary").click()
@@ -271,7 +277,7 @@ def jobs_journey(browser, origin, passwords):
     button.click()
     expect(page.locator(f'[data-report-export="{rid2}"]')).to_be_visible()
     page.route(path, lambda route: route.fulfill(json=dict(tasks.public(tasks.get(tid)), created_by="other")))
-    page.evaluate("id => sessionStorage.setItem('report-job:test-admin', id)", tid)
+    page.evaluate("id => sessionStorage.setItem('report-job:test-business_manager', id)", tid)
     page.reload()
     expect(page.locator("#reportStatus")).to_contain_text("任务不可用")
     expect(page.locator("#reportJob")).to_be_hidden()
