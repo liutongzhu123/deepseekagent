@@ -17,8 +17,10 @@ ROLE_LABELS = {
 }
 
 # Default access reflects the duties provided by the customer. Report review
-# and standard review are account-specific exceptions because the customer did
-# not assign those historical duties to any one of the four roles.
+# and standard review are account-specific exceptions for staff accounts
+# because the customer did not assign those historical duties to any one of
+# the four roles. The administrator is the only role that holds them by
+# default (see ADMIN_ALL_PERMISSIONS below).
 ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
     "customer": frozenset(),
     "business_manager": frozenset(
@@ -92,6 +94,23 @@ ACCOUNT_REVIEW_EXCEPTIONS = frozenset(
         "standard:review",
     }
 )
+
+
+# The system administrator must reach every function module (confirmed by the
+# product owner on 2026-12-29). The role therefore holds every permission that
+# any role may hold, plus the review exceptions. Failure scenes covered by
+# p0/tests/test_role_policy.py:
+#   F1 a permission granted to another role but missing from admin (no module
+#      may be closed to the administrator)
+#   F2 a review exception missing from admin (the review button vanished and
+#      the administrator could not self-grant it, see update_review_permissions)
+#   F3 customer/manager/technical permissions drifting when admin is widened
+#   F4 an inactive administrator still being refused
+#   F5 a permission checked in main.py that no role holds (silent dead gate)
+ADMIN_ALL_PERMISSIONS = (
+    frozenset().union(*ROLE_PERMISSIONS.values()) | ACCOUNT_REVIEW_EXCEPTIONS
+)
+ROLE_PERMISSIONS["admin"] = ADMIN_ALL_PERMISSIONS
 
 
 def valid_account_review_grants(user: Mapping[str, object] | None) -> frozenset[str]:

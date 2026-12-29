@@ -30,7 +30,7 @@ jobs:
           set -euo pipefail
           python -m pip install -q -r p0/requirements.txt playwright==1.58.0
           python tests/browser/customer_queues.py | tee "$RUNNER_TEMP/queues.log"
-          grep -Fxq 'QUEUES_OK queues=4 staff_ui_writes=7 denied=2 widths=1440,390' "$RUNNER_TEMP/queues.log"
+          grep -Fxq 'QUEUES_OK queues=4 staff_ui_writes=7 denied=1 widths=1440,390' "$RUNNER_TEMP/queues.log"
       - name: Check report audit, review and Excel evidence
         run: |
           set -euo pipefail

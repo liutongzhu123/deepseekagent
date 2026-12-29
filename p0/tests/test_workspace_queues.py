@@ -26,7 +26,9 @@ def test_queue_availability(monkeypatch, production, register, order, desk, quot
     assert data["workspace_queues"] == {
         key: key in available for key in ("registrations", "orders", "conversations", "quote-inquiries")
     }
-    assert "customer-service:order:review" not in data["user"]["permissions"]
+    # The administrator role holds every permission. Queue visibility follows
+    # the opt-in flags only, so production stays closed even for that role.
+    assert "customer-service:order:review" in data["user"]["permissions"]
 
 
 def test_queue_status_never_swallows_unexpected_errors(monkeypatch):
